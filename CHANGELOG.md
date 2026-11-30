@@ -18,11 +18,6 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
-- `apply_publish` on an agent version retires the key's published versions numbered below it, in the same tenant
-  and transaction, through the resource's `retire` action (`AshAgent.AgentVersion.Changes.RetireSuperseded`), so a
-  key has one published version once its latest is published. Runs pinned to a retired version carry on, as before.
-  A published version numbered above the one being published is left alone. Hosts that kept several published
-  versions of a key side by side retire nothing by hand any more; nothing to migrate.
 - Approval postures (`AshAgent.Approval.Posture`): which person decides an approval is now the package's rule,
   so small organizations, and organizations being set up, do not need a second person for every act. Hosts name
   an `AshAgent.Approval.Authority` implementation as `authority` in the `invocation` section (required, checked
@@ -62,6 +57,9 @@ Requires Elixir 1.20 or later.
 
 ### Features:
 
+- `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
+  version is the live one, so publishing retires the key's earlier published versions in the same transaction. Runs
+  pinned to a retired version carry on. Not for a host where a separate release step chooses the live version.
 - `request` accepts `rejection_details`, so a host can encrypt it with `ash_cloak` like `args` and `result`:
   `ash_cloak` turns an accepted attribute into an argument, and the request change writes its refusal to
   whichever the resource has. A caller's value is discarded; only the request's own refusal writes it.
