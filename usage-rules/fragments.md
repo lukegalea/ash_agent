@@ -199,7 +199,8 @@ changes (`documentation/topics/approval-postures.md`). The fragment declares no 
 
 One immutable, numbered definition of an agent, which a run pins: `key` and `version`, `instructions` (plain text),
 `model_profile`, `toolset` (each target with its digest when the version was written), `limits`, `output_type`, and
-`content_hash` over them. Lifecycle `draft → published → retired`, one way. Declare an agent in code with
+`content_hash` over them. Lifecycle `draft → published → retired`, one way. Publishing a version retires the key's
+published versions numbered below it, in the same transaction. Declare an agent in code with
 `use AshAgent.Agent` (key, instructions, model profile, tools as `{resource, action}`, limits, output type) and sync it
 with `register_from_code`.
 
