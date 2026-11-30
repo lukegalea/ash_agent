@@ -3,7 +3,8 @@
 
 defmodule AshAgent.AgentVersion.Changes.RetireSuperseded do
   @moduledoc """
-  On `apply_publish`: retires the key's published versions numbered below the one being
+  For a host to add to `apply_publish` (see "Retiring superseded versions" in
+  `AshAgent.AgentVersion`); the fragment does not. On `apply_publish`: retires the key's published versions numbered below the one being
   published, in the same tenant and the same transaction, through the resource's own
   `retire` action. A key therefore has at most one published version once its latest is
   published, and the versions it replaced start no new run.
