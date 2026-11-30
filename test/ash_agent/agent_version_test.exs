@@ -223,7 +223,7 @@ defmodule AshAgent.AgentVersionTest do
   end
 
   describe "pinning" do
-    test "a run pinned to version 1 carries on after version 2 is published" do
+    test "publishing version 2 retires version 1, and a run pinned to version 1 carries on" do
       v1 = Domain.register_agent!(LicenceReader) |> Domain.publish_agent_version!()
       change_prompt("Read the licence and say when it lapses.")
       v2 = Domain.register_agent!(LicenceReader) |> Domain.publish_agent_version!()
@@ -232,8 +232,34 @@ defmodule AshAgent.AgentVersionTest do
 
       pinned = Domain.get_agent_version!(v1.id)
       assert {:ok, ^pinned} = Definition.check_pinned(pinned)
-      assert pinned.status == :published
+      assert pinned.status == :retired
+      assert %DateTime{} = pinned.retired_at
       assert pinned.instructions == v1.instructions
+    end
+
+    test "publishing an earlier draft leaves a later published version as it is" do
+      v1 = Domain.register_agent!(LicenceReader)
+      change_prompt("Read the licence and say when it lapses.")
+      v2 = Domain.register_agent!(LicenceReader) |> Domain.publish_agent_version!()
+
+      assert Domain.publish_agent_version!(v1).status == :published
+      assert Domain.get_agent_version!(v2.id).status == :published
+      assert Domain.latest_published_agent_version!(@reader).id == v2.id
+    end
+
+    test "publishing retires only the same key's versions" do
+      reader = Domain.register_agent!(LicenceReader) |> Domain.publish_agent_version!()
+
+      Domain.create_agent_draft!(%{
+        key: "clinic.licence_checker",
+        instructions: reader.instructions,
+        model_profile: reader.model_profile,
+        toolset: reader.toolset,
+        limits: reader.limits
+      })
+      |> Domain.publish_agent_version!()
+
+      assert Domain.get_agent_version!(reader.id).status == :published
     end
 
     test "a retired version starts nothing new, and a run pinned to it carries on" do

@@ -46,7 +46,9 @@ defmodule AshAgent.AgentVersion do
       numbered one past the key's latest version.
     * `revise_draft` (update): changes a draft's content. Refused on any other status.
     * `apply_publish` (update): `draft → published`, with the publish-time choices
-      `authority` and `requesterless`. Refused when the version cannot be published
+      `authority` and `requesterless`. It retires the key's published versions numbered
+      below it, in the same transaction (`AshAgent.AgentVersion.Changes.RetireSuperseded`).
+      Refused when the version cannot be published
       (`AshAgent.AgentVersion.Definition.publish_problems/1`): a toolset target that
       declares no effects (`AshAgent.Effects.Info`) or whose declaration changed since
       the draft was written, or a limit that is missing. Who may publish, and the
@@ -63,9 +65,9 @@ defmodule AshAgent.AgentVersion do
   retired (a run that is not live may pin a draft, to try it), and each toolset target must still resolve to the digest it had when the
   version was written. A target whose input schema or effects declaration has changed
   since is `AshAgent.AgentVersion.DefinitionDrift`, and the run fails closed rather than
-  offer the model a tool that is not the one that was approved. Publishing a later
-  version changes nothing about an earlier one, so a run pinned to version 1 carries on
-  after version 2 is published.
+  offer the model a tool that is not the one that was approved. Publishing version 2
+  retires version 1, so no new run starts on it, but a run already pinned to version 1
+  carries on.
 
   ## What the fragment does not declare
 
@@ -169,6 +171,7 @@ defmodule AshAgent.AgentVersion do
       change AshAgent.AgentVersion.Changes.Publish
       change transition_state(:published)
       change set_attribute(:published_at, &DateTime.utc_now/0)
+      change AshAgent.AgentVersion.Changes.RetireSuperseded
     end
 
     update :retire do
