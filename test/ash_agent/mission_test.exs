@@ -132,6 +132,31 @@ defmodule AshAgent.MissionTest do
       refute Approval.current?(revised)
     end
 
+    test "the approval binds the write scope and the agent version", %{nurse: nurse} do
+      version = published!()
+      approved = approved!(mission!(version, %{write_scope: %{"paths" => ["lib/**"]}}), nurse)
+      assert Approval.current?(approved)
+
+      assert %{
+               "write_scope" => %{"paths" => ["lib/**"]},
+               "agent" => %{"key" => @agent, "version_id" => version_id}
+             } = Approval.bound(approved)
+
+      assert version_id == version.id
+
+      # The fragment has no action that changes these; this stands in for a host action
+      # that would, after which the approval must no longer hold.
+      for changes <- [
+            %{write_scope: %{"paths" => ["**"]}},
+            %{agent_version_id: Ash.UUID.generate()},
+            %{agent_key: "clinic.other_agent"}
+          ] do
+        changed = struct(approved, changes)
+
+        refute Approval.current?(changed), "still current after #{inspect(Map.keys(changes))}"
+      end
+    end
+
     test "a mission without a goal is not a mission", %{nurse: _nurse} do
       assert {:error, error} =
                Domain.define_mission(
@@ -510,6 +535,30 @@ defmodule AshAgent.MissionTest do
       assert {:ok, :waiting} = step(run)
       assert %{"verdict" => "insufficient", "criteria" => [entry]} = reload(run).verdict
       assert hd(entry["reasons"]) =~ "no evidence store"
+    end
+
+    test "a judge may return the {:ok, entry} / {:error, reason} shape as is", %{nurse: nurse} do
+      done_condition(
+        judge: fn criterion, _run, _mission, _opts ->
+          {:ok, %{"id" => criterion["id"], "verdict" => "met", "reasons" => ["SYNTHETIC"]}}
+        end
+      )
+
+      version = published!()
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      assert {:ok, :completed} = step(run)
+      assert %{"verdict" => "met"} = reload(run).verdict
+
+      done_condition(
+        judge: fn _criterion, _run, _mission, _opts -> {:error, "SYNTHETIC: judge offline"} end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      assert {:ok, :waiting} = step(run)
+      assert %{"verdict" => "insufficient", "criteria" => [entry]} = reload(run).verdict
+      assert hd(entry["reasons"]) =~ "judge offline"
     end
 
     test "an unknown verdict from the evaluator is insufficient", %{nurse: nurse} do

@@ -32,7 +32,7 @@ defmodule AshAgent.Mission do
   | Field | Content |
   |---|---|
   | goal | `goal_item` (the acceptance item's id) and `goal_version`, the `criteria` themselves as data, and `criteria_lock`, the digest of the criteria's lock entries as the host's acceptance tooling computes it |
-  | envelope | four meters: `max_prompt_tokens`, `max_output_tokens`, `max_tool_calls`, and `deadline` (seconds from a run's start) |
+  | envelope | four meters: `max_prompt_tokens`, `max_output_tokens`, `max_tool_calls`, and `deadline` (seconds from a run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
   | write scope | `write_scope`: what the mission may change, `%{"actions" => [...], "paths" => [...]}` |
   | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |
   | subject | `subject_type` and `subject_id`: the record the mission is about, as a run's |
@@ -47,7 +47,9 @@ defmodule AshAgent.Mission do
   `define` writes a `:draft`. `approve` is a person's act over the digest they were shown,
   and makes it `:approved`. `revise` changes the goal, the lock or the envelope; a change
   to what the approval bound returns it to `:draft`. The write scope and the agent version
-  have no action that changes them: a mission that needs others is a new mission. `retire`
+  have no action that changes them: a mission that needs others is a new mission. The
+  approval binds them too (`AshAgent.Mission.Approval`), so a host action that changed
+  them would leave the approval stale. `retire`
   ends it: no run starts under a retired mission.
 
   A run starts under a mission only while its approval holds
