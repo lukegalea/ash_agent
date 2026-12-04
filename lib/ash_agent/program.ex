@@ -38,7 +38,11 @@ defmodule AshAgent.Program do
     @moduledoc "What a program run returns: its value, its digest and the verdict it ran under."
     defstruct [:value, :digest, :verdict]
 
-    @type t :: %__MODULE__{value: term(), digest: String.t(), verdict: AshAgent.Program.Preflight.Verdict.t()}
+    @type t :: %__MODULE__{
+            value: term(),
+            digest: String.t(),
+            verdict: AshAgent.Program.Preflight.Verdict.t()
+          }
   end
 
   @type document :: map()
@@ -99,7 +103,8 @@ defmodule AshAgent.Program do
 
       run_options = Keyword.take(options, [:max_concurrency, :timeout])
 
-      reactor_inputs = Map.new(reactor_inputs, fn {name, value} -> {Map.fetch!(compiled.inputs, name), value} end)
+      reactor_inputs =
+        Map.new(reactor_inputs, fn {name, value} -> {Map.fetch!(compiled.inputs, name), value} end)
 
       case Reactor.run(compiled.reactor, reactor_inputs, context, run_options) do
         {:ok, value} -> {:ok, %Result{value: value, digest: spec.digest, verdict: verdict}}

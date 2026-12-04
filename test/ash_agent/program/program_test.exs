@@ -23,11 +23,19 @@ defmodule AshAgent.ProgramTest.Host do
   end
 
   defp tool("list_visits", %{"clinic" => clinic}) do
-    ids = @visits |> Map.values() |> Enum.filter(&(&1["clinic"] == clinic)) |> Enum.map(& &1["id"]) |> Enum.sort()
+    ids =
+      @visits
+      |> Map.values()
+      |> Enum.filter(&(&1["clinic"] == clinic))
+      |> Enum.map(& &1["id"])
+      |> Enum.sort()
+
     {:ok, %{"ids" => ids, "count" => length(ids)}}
   end
 
-  defp tool("list_visits", _), do: {:ok, %{"ids" => @visits |> Map.keys() |> Enum.sort(), "count" => 3}}
+  defp tool("list_visits", _),
+    do: {:ok, %{"ids" => @visits |> Map.keys() |> Enum.sort(), "count" => 3}}
+
   defp tool("read_visit", %{"id" => id}), do: {:ok, Map.fetch!(@visits, id)}
   defp tool("close_visit", %{"id" => id}), do: {:ok, %{"closed" => id}}
   defp tool(other, _), do: {:error, "no tool #{other}"}
@@ -61,7 +69,10 @@ defmodule AshAgent.ProgramTest.Host do
   end
 
   defp record(%{host_context: agent, path: path}, call),
-    do: Agent.update(agent, fn state -> Map.update(state, :calls, [{path, call}], &[{path, call} | &1]) end)
+    do:
+      Agent.update(agent, fn state ->
+        Map.update(state, :calls, [{path, call}], &[{path, call} | &1])
+      end)
 
   defp fail?(%{host_context: agent, path: path}) do
     Agent.get_and_update(agent, fn state ->
@@ -84,7 +95,12 @@ defmodule AshAgent.ProgramTest do
   @long_notes %{
     "inputs" => %{"clinic" => %{"type" => "string"}},
     "steps" => [
-      %{"id" => "visits", "kind" => "tool", "tool" => "list_visits", "args" => %{"clinic" => "clinic"}},
+      %{
+        "id" => "visits",
+        "kind" => "tool",
+        "tool" => "list_visits",
+        "args" => %{"clinic" => "clinic"}
+      },
       %{
         "id" => "notes",
         "kind" => "map",
@@ -92,8 +108,17 @@ defmodule AshAgent.ProgramTest do
         "as" => "visit_id",
         "max" => 50,
         "steps" => [
-          %{"id" => "visit", "kind" => "tool", "tool" => "read_visit", "args" => %{"id" => "visit_id"}},
-          %{"id" => "entry", "kind" => "reduce", "expr" => "{id: visit.id, length: string length(visit.notes), clinic: clinic}"}
+          %{
+            "id" => "visit",
+            "kind" => "tool",
+            "tool" => "read_visit",
+            "args" => %{"id" => "visit_id"}
+          },
+          %{
+            "id" => "entry",
+            "kind" => "reduce",
+            "expr" => "{id: visit.id, length: string length(visit.notes), clinic: clinic}"
+          }
         ]
       },
       %{"id" => "long", "kind" => "filter", "over" => "notes", "where" => "item.length > 1000"},
@@ -123,7 +148,9 @@ defmodule AshAgent.ProgramTest do
     assert "notes[1].visit" in paths
   end
 
-  test "every input name and outer result reaches a map's body (closure over clinic)", %{agent: agent} do
+  test "every input name and outer result reaches a map's body (closure over clinic)", %{
+    agent: agent
+  } do
     document =
       put_in(@long_notes, ["steps", Access.at(3), "value"], "for n in notes return n.clinic")
 
@@ -139,8 +166,16 @@ defmodule AshAgent.ProgramTest do
             "id" => "route",
             "kind" => "switch",
             "cases" => [
-              %{"when" => "n > 2", "steps" => [%{"id" => "many", "kind" => "reduce", "expr" => "\"many\""}]},
-              %{"when" => "n = 1", "steps" => [%{"id" => "one", "kind" => "reduce", "expr" => "\"one: \" + string(n)"}]}
+              %{
+                "when" => "n > 2",
+                "steps" => [%{"id" => "many", "kind" => "reduce", "expr" => "\"many\""}]
+              },
+              %{
+                "when" => "n = 1",
+                "steps" => [
+                  %{"id" => "one", "kind" => "reduce", "expr" => "\"one: \" + string(n)"}
+                ]
+              }
             ]
           }
         ]
@@ -176,10 +211,19 @@ defmodule AshAgent.ProgramTest do
               "cases" => [
                 %{
                   "when" => "item = \"v3\"",
-                  "steps" => [%{"id" => "closed", "kind" => "tool", "tool" => "close_visit", "args" => %{"id" => "item"}}]
+                  "steps" => [
+                    %{
+                      "id" => "closed",
+                      "kind" => "tool",
+                      "tool" => "close_visit",
+                      "args" => %{"id" => "item"}
+                    }
+                  ]
                 }
               ],
-              "default" => %{"steps" => [%{"id" => "kept", "kind" => "reduce", "expr" => "{kept: item}"}]}
+              "default" => %{
+                "steps" => [%{"id" => "kept", "kind" => "reduce", "expr" => "{kept: item}"}]
+              }
             }
           ]
         }
@@ -194,8 +238,18 @@ defmodule AshAgent.ProgramTest do
   test "decide, ask and program steps go through the host", %{agent: agent} do
     document = %{
       "steps" => [
-        %{"id" => "visit", "kind" => "tool", "tool" => "read_visit", "args" => %{"id" => "\"v3\""}},
-        %{"id" => "route", "kind" => "decide", "table" => "triage", "inputs" => %{"length" => "string length(visit.notes)"}},
+        %{
+          "id" => "visit",
+          "kind" => "tool",
+          "tool" => "read_visit",
+          "args" => %{"id" => "\"v3\""}
+        },
+        %{
+          "id" => "route",
+          "kind" => "decide",
+          "table" => "triage",
+          "inputs" => %{"length" => "string length(visit.notes)"}
+        },
         %{"id" => "summary", "kind" => "ask", "prompt" => "Summarise", "value" => "[visit.id]"},
         %{"id" => "north", "kind" => "program", "ref" => "count_north"},
         %{"kind" => "return", "value" => "[route, summary, north]"}
@@ -227,7 +281,9 @@ defmodule AshAgent.ProgramTest do
       assert {:error, {:failed, _}} = run(@long_notes, %{"clinic" => "north"}, agent, options)
       failed_calls = calls(agent)
 
-      assert {:ok, %{value: %{"ids" => ["v1"]}}} = run(@long_notes, %{"clinic" => "north"}, agent, options)
+      assert {:ok, %{value: %{"ids" => ["v1"]}}} =
+               run(@long_notes, %{"clinic" => "north"}, agent, options)
+
       resumed = Enum.drop(calls(agent), length(failed_calls))
 
       # Only the step that failed runs again.
@@ -239,13 +295,18 @@ defmodule AshAgent.ProgramTest do
       options = [journal: {Journal.Memory, journal}]
       assert {:ok, _} = run(@long_notes, %{"clinic" => "north"}, agent, options)
       before = length(calls(agent))
-      assert {:ok, %{value: %{"ids" => ["v3"]}}} = run(@long_notes, %{"clinic" => "south"}, agent, options)
+
+      assert {:ok, %{value: %{"ids" => ["v3"]}}} =
+               run(@long_notes, %{"clinic" => "south"}, agent, options)
+
       assert length(calls(agent)) > before
     end
   end
 
   describe "pre-flight and the gate" do
-    test "a tool outside the allowed set refuses the whole program before any call", %{agent: agent} do
+    test "a tool outside the allowed set refuses the whole program before any call", %{
+      agent: agent
+    } do
       assert {:error, {:refused, verdict, [problem]}} =
                run(@long_notes, %{"clinic" => "north"}, agent, tools: ["list_visits"])
 
@@ -270,7 +331,12 @@ defmodule AshAgent.ProgramTest do
       {:ok, spec} =
         Program.parse(%{
           "steps" => [
-            %{"id" => "a", "kind" => "tool", "tool" => "read_visit", "args" => %{"id" => "\"v1\""}},
+            %{
+              "id" => "a",
+              "kind" => "tool",
+              "tool" => "read_visit",
+              "args" => %{"id" => "\"v1\""}
+            },
             %{"id" => "b", "kind" => "tool", "tool" => "close_visit", "args" => %{"id" => "a.id"}}
           ]
         })
@@ -281,7 +347,10 @@ defmodule AshAgent.ProgramTest do
     end
 
     test "the host's gate rules once on the whole program", %{agent: agent} do
-      Agent.update(agent, &Map.put(&1, :gate, fn verdict -> {:deny, {:writes, verdict.writes}} end))
+      Agent.update(
+        agent,
+        &Map.put(&1, :gate, fn verdict -> {:deny, {:writes, verdict.writes}} end)
+      )
 
       assert {:error, {:refused, _verdict, {:deny, {:writes, ["list_visits", "read_visit"]}}}} =
                run(@long_notes, %{"clinic" => "north"}, agent)
@@ -292,7 +361,9 @@ defmodule AshAgent.ProgramTest do
 
   test "inputs are checked against their declarations", %{agent: agent} do
     assert {:error, {:inputs, ["clinic is required"]}} = run(@long_notes, %{}, agent)
-    assert {:error, {:inputs, ["clinic must be a string"]}} = run(@long_notes, %{"clinic" => 3}, agent)
+
+    assert {:error, {:inputs, ["clinic must be a string"]}} =
+             run(@long_notes, %{"clinic" => 3}, agent)
   end
 
   test "an invalid document is refused with every problem", %{agent: agent} do
@@ -304,7 +375,13 @@ defmodule AshAgent.ProgramTest do
     document = %{
       "steps" => [
         %{"id" => "n", "kind" => "reduce", "expr" => "[1, 2]"},
-        %{"id" => "big", "kind" => "map", "over" => "n", "max" => 1, "steps" => [%{"id" => "x", "kind" => "reduce", "expr" => "item"}]}
+        %{
+          "id" => "big",
+          "kind" => "map",
+          "over" => "n",
+          "max" => 1,
+          "steps" => [%{"id" => "x", "kind" => "reduce", "expr" => "item"}]
+        }
       ]
     }
 

@@ -127,7 +127,9 @@ defmodule AshAgent.Program.Preflight do
   defp count_step(%Step{kind: :switch} = step, factor) do
     (Enum.map(step.cases, & &1.body) ++ List.wrap(step.default))
     |> Enum.map(&count(&1.steps, factor))
-    |> Enum.reduce(@zero, fn counts, acc -> Map.merge(acc, counts, fn _k, a, b -> max(a, b) end) end)
+    |> Enum.reduce(@zero, fn counts, acc ->
+      Map.merge(acc, counts, fn _k, a, b -> max(a, b) end)
+    end)
   end
 
   defp count_step(%Step{}, _factor), do: @zero
@@ -135,31 +137,41 @@ defmodule AshAgent.Program.Preflight do
   defp add(a, b), do: Map.merge(a, b, fn _k, x, y -> x + y end)
 
   defp names(steps) do
-    Enum.reduce(steps, %{tools: MapSet.new(), programs: MapSet.new(), tables: MapSet.new()}, fn step, acc ->
-      acc =
-        case step.kind do
-          :tool -> %{acc | tools: MapSet.put(acc.tools, step.tool)}
-          :program -> %{acc | programs: MapSet.put(acc.programs, step.ref)}
-          :decide -> %{acc | tables: MapSet.put(acc.tables, step.table)}
-          _ -> acc
-        end
+    Enum.reduce(
+      steps,
+      %{tools: MapSet.new(), programs: MapSet.new(), tables: MapSet.new()},
+      fn step, acc ->
+        acc =
+          case step.kind do
+            :tool -> %{acc | tools: MapSet.put(acc.tools, step.tool)}
+            :program -> %{acc | programs: MapSet.put(acc.programs, step.ref)}
+            :decide -> %{acc | tables: MapSet.put(acc.tables, step.table)}
+            _ -> acc
+          end
 
-      bodies =
-        case step.kind do
-          :map -> [step.steps]
-          :switch -> Enum.map(step.cases, & &1.body.steps) ++ if(step.default, do: [step.default.steps], else: [])
-          _ -> []
-        end
+        bodies =
+          case step.kind do
+            :map ->
+              [step.steps]
 
-      Enum.reduce(bodies, acc, fn body, acc ->
-        inner = names(body)
+            :switch ->
+              Enum.map(step.cases, & &1.body.steps) ++
+                if(step.default, do: [step.default.steps], else: [])
 
-        %{
-          tools: MapSet.union(acc.tools, inner.tools),
-          programs: MapSet.union(acc.programs, inner.programs),
-          tables: MapSet.union(acc.tables, inner.tables)
-        }
-      end)
-    end)
+            _ ->
+              []
+          end
+
+        Enum.reduce(bodies, acc, fn body, acc ->
+          inner = names(body)
+
+          %{
+            tools: MapSet.union(acc.tools, inner.tools),
+            programs: MapSet.union(acc.programs, inner.programs),
+            tables: MapSet.union(acc.tables, inner.tables)
+          }
+        end)
+      end
+    )
   end
 end

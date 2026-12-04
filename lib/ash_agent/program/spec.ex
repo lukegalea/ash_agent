@@ -201,7 +201,10 @@ defmodule AshAgent.Program.Spec do
 
         Map.get(decl, "type", "any") not in @input_types ->
           {acc,
-           [problem(path <> ".type", "must be one of #{Enum.join(@input_types, ", ")}") | problems]}
+           [
+             problem(path <> ".type", "must be one of #{Enum.join(@input_types, ", ")}")
+             | problems
+           ]}
 
         true ->
           input = %{
@@ -226,29 +229,31 @@ defmodule AshAgent.Program.Spec do
     {steps, return, _visible, state} =
       list
       |> Enum.with_index()
-      |> Enum.reduce({[], nil, visible, state}, fn {raw, index}, {steps, return, visible, state} ->
+      |> Enum.reduce({[], nil, visible, state}, fn {raw, index},
+                                                   {steps, return, visible, state} ->
         path = "steps[#{index}]"
 
-        if is_map(raw) and Map.get(raw, "kind") == "return" do
-          cond do
-            index != last ->
-              {steps, return, visible, add(state, path, "a return must be the last step")}
+        cond do
+          return_step?(raw) and index != last ->
+            {steps, return, visible, add(state, path, "a return must be the last step")}
 
-            true ->
-              case expression(raw, "value", path, visible, state, required: true) do
-                {nil, state} -> {steps, return, visible, state}
-                {expr, state} -> {steps, expr, visible, state}
-              end
-          end
-        else
-          {step, state} = parse_step(raw, path, visible, state)
-          visible = if step && step.id, do: MapSet.put(visible, step.id), else: visible
-          {if(step, do: [step | steps], else: steps), return, visible, state}
+          return_step?(raw) ->
+            case expression(raw, "value", path, visible, state, required: true) do
+              {nil, state} -> {steps, return, visible, state}
+              {expr, state} -> {steps, expr, visible, state}
+            end
+
+          true ->
+            {step, state} = parse_step(raw, path, visible, state)
+            visible = if step && step.id, do: MapSet.put(visible, step.id), else: visible
+            {if(step, do: [step | steps], else: steps), return, visible, state}
         end
       end)
 
     {Enum.reverse(steps), return, state}
   end
+
+  defp return_step?(raw), do: is_map(raw) and Map.get(raw, "kind") == "return"
 
   # A body (map or switch case): no return; returns the steps, their emit and the
   # names they bind.
@@ -261,7 +266,7 @@ defmodule AshAgent.Program.Spec do
           |> Enum.reduce({[], visible, state}, fn {raw, index}, {steps, visible, state} ->
             step_path = "#{path}[#{index}]"
 
-            if is_map(raw) and Map.get(raw, "kind") == "return" do
+            if return_step?(raw) do
               {steps, visible,
                add(state, step_path, "return is only allowed as the program's last step")}
             else
@@ -296,7 +301,12 @@ defmodule AshAgent.Program.Spec do
          )}
 
       kind not in @kinds ->
-        {nil, add(state, path <> ".kind", "must be one of #{Enum.join(@kinds -- ["delegate", "return"], ", ")}")}
+        {nil,
+         add(
+           state,
+           path <> ".kind",
+           "must be one of #{Enum.join(@kinds -- ["delegate", "return"], ", ")}"
+         )}
 
       true ->
         step = %Step{id: id, kind: String.to_existing_atom(kind), path: path}
@@ -333,26 +343,41 @@ defmodule AshAgent.Program.Spec do
     {over, state} = expression(raw, "over", step.path, visible, state, required: true)
     {as, state} = binder(raw, step.path, visible, state)
     {max, state} = bounded_integer(raw, "max", step.path, @max_map, nil, state)
-    {concurrency, state} = bounded_integer(raw, "concurrency", step.path, @max_concurrency, 4, state)
+
+    {concurrency, state} =
+      bounded_integer(raw, "concurrency", step.path, @max_concurrency, 4, state)
+
     inner = MapSet.put(visible, as)
     {steps, state} = parse_body(raw["steps"], step.path <> ".steps", inner, state)
     {emit, state} = emit(raw, step.path, steps, state)
     bound = MapSet.new([as | Enum.map(steps, & &1.id)])
     deps = MapSet.union(expr_deps(over), MapSet.difference(body_deps(steps), bound))
 
-    {%{step | over: over, as: as, max: max, concurrency: concurrency, steps: steps, emit: emit, deps: deps},
-     state}
+    {%{
+       step
+       | over: over,
+         as: as,
+         max: max,
+         concurrency: concurrency,
+         steps: steps,
+         emit: emit,
+         deps: deps
+     }, state}
   end
 
   defp parse_kind(%Step{kind: :filter} = step, raw, visible, state) do
     {over, state} = expression(raw, "over", step.path, visible, state, required: true)
     {as, state} = binder(raw, step.path, visible, state)
-    {where, state} = expression(raw, "where", step.path, MapSet.put(visible, as), state, required: true)
+
+    {where, state} =
+      expression(raw, "where", step.path, MapSet.put(visible, as), state, required: true)
+
     deps = MapSet.union(expr_deps(over), MapSet.delete(expr_deps(where), as))
     {%{step | over: over, as: as, where: where, deps: deps}, state}
   end
 
-  defp parse_kind(%Step{kind: kind} = step, raw, visible, state) when kind in [:reduce, :collect] do
+  defp parse_kind(%Step{kind: kind} = step, raw, visible, state)
+       when kind in [:reduce, :collect] do
     {expr, state} = expression(raw, "expr", step.path, visible, state, required: true)
     {%{step | expr: expr, deps: expr_deps(expr)}, state}
   end
@@ -367,7 +392,9 @@ defmodule AshAgent.Program.Spec do
             path = "#{step.path}.cases[#{index}]"
 
             if is_map(case_raw) do
-              {condition, state} = expression(case_raw, "when", path, visible, state, required: true)
+              {condition, state} =
+                expression(case_raw, "when", path, visible, state, required: true)
+
               {steps, state} = parse_body(case_raw["steps"], path <> ".steps", visible, state)
               {emit, state} = emit(case_raw, path, steps, state)
               {[%{when: condition, body: %{steps: steps, emit: emit}} | cases], state}
@@ -387,7 +414,9 @@ defmodule AshAgent.Program.Spec do
           {nil, state}
 
         default when is_map(default) ->
-          {steps, state} = parse_body(default["steps"], step.path <> ".default.steps", visible, state)
+          {steps, state} =
+            parse_body(default["steps"], step.path <> ".default.steps", visible, state)
+
           {emit, state} = emit(default, step.path <> ".default", steps, state)
           {%{steps: steps, emit: emit}, state}
 
@@ -456,11 +485,16 @@ defmodule AshAgent.Program.Spec do
         unknown = MapSet.difference(expr.refs, visible)
 
         if MapSet.size(unknown) == 0 do
-          {%{expr | refs: MapSet.intersection(expr.refs, visible),
-                    lenient_refs: MapSet.intersection(expr.lenient_refs, visible)}, state}
+          {%{
+             expr
+             | refs: MapSet.intersection(expr.refs, visible),
+               lenient_refs: MapSet.intersection(expr.lenient_refs, visible)
+           }, state}
         else
           names = unknown |> Enum.sort() |> Enum.join(", ")
-          {nil, add(state, path, "names nothing in scope: #{names} (inputs, earlier steps, map names)")}
+
+          {nil,
+           add(state, path, "names nothing in scope: #{names} (inputs, earlier steps, map names)")}
         end
 
       {:error, message} ->
@@ -474,8 +508,11 @@ defmodule AshAgent.Program.Spec do
         Enum.reduce(Enum.sort_by(map, &elem(&1, 0)), {%{}, MapSet.new(), state}, fn
           {name, source}, {acc, deps, state} when is_binary(source) ->
             case parse_expr(source, "#{path}.#{key}.#{name}", visible, state) do
-              {nil, state} -> {acc, deps, state}
-              {expr, state} -> {Map.put(acc, name, {:expr, expr}), MapSet.union(deps, Feel.names(expr)), state}
+              {nil, state} ->
+                {acc, deps, state}
+
+              {expr, state} ->
+                {Map.put(acc, name, {:expr, expr}), MapSet.union(deps, Feel.names(expr)), state}
             end
 
           {name, literal}, {acc, deps, state} ->
@@ -495,7 +532,8 @@ defmodule AshAgent.Program.Spec do
         {"item", add(state, path <> ".as", "must be a name")}
 
       MapSet.member?(visible, as) ->
-        {as, add(state, path <> ".as", "#{inspect(as)} is already a name in scope; choose another")}
+        {as,
+         add(state, path <> ".as", "#{inspect(as)} is already a name in scope; choose another")}
 
       as == "item" or valid_id?(as) ->
         {as, state}
@@ -522,9 +560,16 @@ defmodule AshAgent.Program.Spec do
     ids = Enum.map(steps, & &1.id)
 
     case Map.get(raw, "emit") do
-      nil -> {List.last(ids), state}
-      emit when is_binary(emit) -> if emit in ids, do: {emit, state}, else: {List.last(ids), add(state, path <> ".emit", "must name a step of this body")}
-      _ -> {List.last(ids), add(state, path <> ".emit", "must name a step of this body")}
+      nil ->
+        {List.last(ids), state}
+
+      emit when is_binary(emit) ->
+        if emit in ids,
+          do: {emit, state},
+          else: {List.last(ids), add(state, path <> ".emit", "must name a step of this body")}
+
+      _ ->
+        {List.last(ids), add(state, path <> ".emit", "must name a step of this body")}
     end
   end
 
@@ -542,9 +587,12 @@ defmodule AshAgent.Program.Spec do
 
   defp valid_id?(_), do: false
 
-  defp id_rule, do: "lowercase, starts with a letter, letters, digits and _ only, no __, not a FEEL keyword"
+  defp id_rule,
+    do: "lowercase, starts with a letter, letters, digits and _ only, no __, not a FEEL keyword"
 
-  defp add(state, path, message), do: %{state | problems: [problem(path, message) | state.problems]}
+  defp add(state, path, message),
+    do: %{state | problems: [problem(path, message) | state.problems]}
+
   defp problem(path, message), do: %{path: path, message: message}
 
   defp stringify(map) when is_map(map) and not is_struct(map),

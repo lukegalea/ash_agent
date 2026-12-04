@@ -23,10 +23,12 @@ defmodule AshAgent.Program.Host do
         }
 
   @doc "Calls the tool named `tool` with `args` (string keys)."
-  @callback call_tool(tool :: String.t(), args :: map(), call()) :: {:ok, term()} | {:error, term()}
+  @callback call_tool(tool :: String.t(), args :: map(), call()) ::
+              {:ok, term()} | {:error, term()}
 
   @doc "Evaluates the decision table `table` with `inputs`."
-  @callback decide(table :: String.t(), inputs :: map(), call()) :: {:ok, term()} | {:error, term()}
+  @callback decide(table :: String.t(), inputs :: map(), call()) ::
+              {:ok, term()} | {:error, term()}
 
   @doc "A tool-free model call: `prompt` about `value` (nil when the step gives none)."
   @callback ask(prompt :: String.t(), value :: term(), call()) :: {:ok, term()} | {:error, term()}

@@ -135,7 +135,8 @@ defmodule AshAgent.Program.Steps.Source do
       {:ok, list} when is_list(list) ->
         if length(list) <= max,
           do: {:ok, list},
-          else: Steps.error(context, "the list has #{length(list)} elements; the map allows #{max}")
+          else:
+            Steps.error(context, "the list has #{length(list)} elements; the map allows #{max}")
 
       {:ok, nil} ->
         {:ok, []}
@@ -184,7 +185,8 @@ defmodule AshAgent.Program.Steps.Tool do
 
   @impl true
   def run(arguments, context, options) do
-    with {:ok, args} <- Steps.evaluate_values(options[:args], Steps.feel_context(arguments, context)) do
+    with {:ok, args} <-
+           Steps.evaluate_values(options[:args], Steps.feel_context(arguments, context)) do
       tool = options[:tool]
 
       Steps.journaled(context, %{"tool" => tool, "args" => args}, fn host, call ->
@@ -209,14 +211,17 @@ defmodule AshAgent.Program.Steps.Decide do
     host = Steps.program(context).host
 
     if Steps.optional(host, :decide, 3) do
-      with {:ok, inputs} <- Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
+      with {:ok, inputs} <-
+             Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
            {:ok, value} <-
-             Steps.journaled(context, %{"table" => options[:table], "inputs" => inputs}, fn host, call ->
+             Steps.journaled(context, %{"table" => options[:table], "inputs" => inputs}, fn host,
+                                                                                            call ->
                host.decide(options[:table], inputs, call)
              end) do
         {:ok, value}
       else
-        {:error, reason} -> Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
+        {:error, reason} ->
+          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
       end
     else
       Steps.error(context, "the host evaluates no decision tables (decide/3)")
@@ -242,12 +247,14 @@ defmodule AshAgent.Program.Steps.Ask do
 
       with {:ok, value} <- value_result,
            {:ok, answer} <-
-             Steps.journaled(context, %{"prompt" => options[:prompt], "value" => value}, fn host, call ->
+             Steps.journaled(context, %{"prompt" => options[:prompt], "value" => value}, fn host,
+                                                                                            call ->
                host.ask(options[:prompt], value, call)
              end) do
         {:ok, answer}
       else
-        {:error, reason} -> Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
+        {:error, reason} ->
+          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
       end
     else
       Steps.error(context, "the host offers no model calls (ask/3)")
@@ -265,14 +272,17 @@ defmodule AshAgent.Program.Steps.CallProgram do
     host = Steps.program(context).host
 
     if Steps.optional(host, :run_program, 3) do
-      with {:ok, inputs} <- Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
+      with {:ok, inputs} <-
+             Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
            {:ok, value} <-
-             Steps.journaled(context, %{"program" => options[:ref], "inputs" => inputs}, fn host, call ->
+             Steps.journaled(context, %{"program" => options[:ref], "inputs" => inputs}, fn host,
+                                                                                            call ->
                host.run_program(options[:ref], inputs, call)
              end) do
         {:ok, value}
       else
-        {:error, reason} -> Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
+        {:error, reason} ->
+          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
       end
     else
       Steps.error(context, "the host runs no saved programs (run_program/3)")
@@ -372,10 +382,17 @@ defmodule AshAgent.Program.Steps.Each do
       timeout: :infinity
     )
     |> Enum.reduce_while({:ok, []}, fn
-      {:ok, {:ok, value}}, {:ok, acc} -> {:cont, {:ok, [value | acc]}}
-      {:ok, {:error, errors}}, _ -> {:halt, {:error, errors}}
-      {:ok, other}, _ -> {:halt, Steps.error(context, "an element did not finish: #{inspect(other, limit: 5)}")}
-      {:exit, reason}, _ -> {:halt, Steps.error(context, "an element exited: #{inspect(reason, limit: 5)}")}
+      {:ok, {:ok, value}}, {:ok, acc} ->
+        {:cont, {:ok, [value | acc]}}
+
+      {:ok, {:error, errors}}, _ ->
+        {:halt, {:error, errors}}
+
+      {:ok, other}, _ ->
+        {:halt, Steps.error(context, "an element did not finish: #{inspect(other, limit: 5)}")}
+
+      {:exit, reason}, _ ->
+        {:halt, Steps.error(context, "an element exited: #{inspect(reason, limit: 5)}")}
     end)
     |> case do
       {:ok, values} -> {:ok, Enum.reverse(values)}

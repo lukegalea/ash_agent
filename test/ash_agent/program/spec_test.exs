@@ -21,7 +21,15 @@ defmodule AshAgent.Program.SpecTest do
     }
 
     assert {:ok, spec} = Spec.parse(document)
-    assert {:ok, again} = Spec.parse(%{steps: [%{tool: "list_visits", kind: "tool", id: "a"}, %{value: "a", kind: "return"}]})
+
+    assert {:ok, again} =
+             Spec.parse(%{
+               steps: [
+                 %{tool: "list_visits", kind: "tool", id: "a"},
+                 %{value: "a", kind: "return"}
+               ]
+             })
+
     assert spec.digest == again.digest
   end
 
@@ -34,7 +42,12 @@ defmodule AshAgent.Program.SpecTest do
           %{"id" => "a", "kind" => "reduce", "expr" => "1"},
           %{"id" => "b", "kind" => "reduce", "expr" => "missing + 1"},
           %{"id" => "c", "kind" => "reduce", "expr" => "1 +"},
-          %{"id" => "d", "kind" => "map", "over" => "[1]", "steps" => [%{"id" => "e", "kind" => "reduce", "expr" => "item"}]},
+          %{
+            "id" => "d",
+            "kind" => "map",
+            "over" => "[1]",
+            "steps" => [%{"id" => "e", "kind" => "reduce", "expr" => "item"}]
+          },
           %{"id" => "f", "kind" => "delegate"},
           %{"kind" => "return", "value" => "a"},
           %{"id" => "g", "kind" => "reduce", "expr" => "1"}
@@ -55,7 +68,13 @@ defmodule AshAgent.Program.SpecTest do
     found =
       problems(%{
         "steps" => [
-          %{"id" => "m", "kind" => "map", "over" => "[1, 2]", "max" => 2, "steps" => [%{"id" => "inner", "kind" => "reduce", "expr" => "item * 2"}]},
+          %{
+            "id" => "m",
+            "kind" => "map",
+            "over" => "[1, 2]",
+            "max" => 2,
+            "steps" => [%{"id" => "inner", "kind" => "reduce", "expr" => "item * 2"}]
+          },
           %{"id" => "after", "kind" => "reduce", "expr" => "inner"}
         ]
       })
@@ -65,7 +84,13 @@ defmodule AshAgent.Program.SpecTest do
     assert {:ok, _} =
              Spec.parse(%{
                "steps" => [
-                 %{"id" => "m", "kind" => "map", "over" => "[1, 2]", "max" => 2, "steps" => [%{"id" => "inner", "kind" => "reduce", "expr" => "item * 2"}]},
+                 %{
+                   "id" => "m",
+                   "kind" => "map",
+                   "over" => "[1, 2]",
+                   "max" => 2,
+                   "steps" => [%{"id" => "inner", "kind" => "reduce", "expr" => "item * 2"}]
+                 },
                  %{"id" => "after", "kind" => "reduce", "expr" => "sum(m)"}
                ]
              })
@@ -80,7 +105,15 @@ defmodule AshAgent.Program.SpecTest do
             "kind" => "map",
             "over" => "[[1]]",
             "max" => 1,
-            "steps" => [%{"id" => "inner", "kind" => "map", "over" => "item", "max" => 1, "steps" => [%{"id" => "x", "kind" => "reduce", "expr" => "item"}]}]
+            "steps" => [
+              %{
+                "id" => "inner",
+                "kind" => "map",
+                "over" => "item",
+                "max" => 1,
+                "steps" => [%{"id" => "x", "kind" => "reduce", "expr" => "item"}]
+              }
+            ]
           }
         ]
       })
@@ -99,7 +132,10 @@ defmodule AshAgent.Program.SpecTest do
 
   test "FEEL values come back as plain Elixir data" do
     {:ok, expr} = Feel.parse("{n: count(xs), avg: mean(xs), names: for x in xs return string(x)}")
-    assert {:ok, %{"n" => 3, "avg" => 2, "names" => ["1", "2", "3"]}} = Feel.evaluate(expr, %{"xs" => [1, 2, 3]})
+
+    assert {:ok, %{"n" => 3, "avg" => 2, "names" => ["1", "2", "3"]}} =
+             Feel.evaluate(expr, %{"xs" => [1, 2, 3]})
+
     assert {:ok, 2.5} = Feel.evaluate(elem(Feel.parse("x / 2"), 1), %{x: 5})
   end
 
@@ -115,12 +151,26 @@ defmodule AshAgent.Program.SpecTest do
           "as" => "row",
           "max" => 5,
           "steps" => [
-            %{"id" => "inner", "kind" => "map", "over" => "row", "as" => "cell", "max" => 5, "steps" => [%{"id" => "scaled", "kind" => "reduce", "expr" => "cell * limit"}]},
+            %{
+              "id" => "inner",
+              "kind" => "map",
+              "over" => "row",
+              "as" => "cell",
+              "max" => 5,
+              "steps" => [%{"id" => "scaled", "kind" => "reduce", "expr" => "cell * limit"}]
+            },
             %{
               "id" => "pick",
               "kind" => "switch",
-              "cases" => [%{"when" => "count(inner) > 1", "steps" => [%{"id" => "total", "kind" => "reduce", "expr" => "sum(inner)"}]}],
-              "default" => %{"steps" => [%{"id" => "single", "kind" => "reduce", "expr" => "inner[1]"}]}
+              "cases" => [
+                %{
+                  "when" => "count(inner) > 1",
+                  "steps" => [%{"id" => "total", "kind" => "reduce", "expr" => "sum(inner)"}]
+                }
+              ],
+              "default" => %{
+                "steps" => [%{"id" => "single", "kind" => "reduce", "expr" => "inner[1]"}]
+              }
             }
           ]
         },
@@ -137,7 +187,9 @@ defmodule AshAgent.Program.SpecTest do
 
       for impl <- impls do
         assert is_atom(impl), "step implementation #{inspect(impl)} is not a module"
-        assert impl == Reactor.Step.Map or String.starts_with?(inspect(impl), "AshAgent.Program.Steps.")
+
+        assert impl == Reactor.Step.Map or
+                 String.starts_with?(inspect(impl), "AshAgent.Program.Steps.")
       end
 
       refute Enum.any?(impls, &(&1 == Reactor.Step.AnonFn))
@@ -157,7 +209,11 @@ defmodule AshAgent.Program.SpecTest do
 
     test "the JSON Schema names every step kind but delegate" do
       schema = Program.json_schema()
-      kinds = for variant <- schema["$defs"]["step"]["oneOf"], do: variant["properties"]["kind"]["const"]
+
+      kinds =
+        for variant <- schema["$defs"]["step"]["oneOf"],
+            do: variant["properties"]["kind"]["const"]
+
       assert Enum.sort(kinds) == Enum.sort(Spec.kinds() -- ["delegate", "return"])
     end
   end

@@ -31,14 +31,22 @@ defmodule AshAgent.Program.Schema do
             }
           }
         },
-        "steps" => %{"type" => "array", "minItems" => 1, "items" => %{"$ref" => "#/$defs/top_step"}}
+        "steps" => %{
+          "type" => "array",
+          "minItems" => 1,
+          "items" => %{"$ref" => "#/$defs/top_step"}
+        }
       },
       "$defs" => defs()
     }
   end
 
   defp defs do
-    feel = %{"type" => "string", "description" => "A FEEL expression; quote literal strings in FEEL."}
+    feel = %{
+      "type" => "string",
+      "description" => "A FEEL expression; quote literal strings in FEEL."
+    }
+
     values = %{"type" => "object", "additionalProperties" => true}
     body = %{"type" => "array", "minItems" => 1, "items" => %{"$ref" => "#/$defs/step"}}
     id = %{"type" => "string", "pattern" => @id_pattern}
@@ -68,7 +76,11 @@ defmodule AshAgent.Program.Schema do
                "properties" => %{"when" => feel, "steps" => body, "emit" => id}
              }
            },
-           "default" => %{"type" => "object", "required" => ["steps"], "properties" => %{"steps" => body, "emit" => id}}
+           "default" => %{
+             "type" => "object",
+             "required" => ["steps"],
+             "properties" => %{"steps" => body, "emit" => id}
+           }
          }, ["cases"]},
       "decide" => {%{"table" => %{"type" => "string"}, "inputs" => values}, ["table"]},
       "ask" => {%{"prompt" => %{"type" => "string"}, "value" => feel}, ["prompt"]},
