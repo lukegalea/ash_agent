@@ -83,7 +83,19 @@ Requires Elixir 1.20 or later.
   its criteria lock is not the run's, the run waits on a person instead. The done-condition sees the run with the
   model call that gave the answer counted.
 - A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
-
+- Extract, then verify (`AshAgent.Preparations.VerifyWith`): a declared verifier question on a generic action,
+  typically a prompt-backed one, judged over the result after the action succeeds and recorded with it. The verdict
+  vocabulary is `met | not_met | review | insufficient`; only `met` passes, and a judge that fails or answers outside
+  the vocabulary is `insufficient`. `on_low` is `:record` (advisory, default), `:flag` (the entry under
+  `:verification` on a map result) or `{:route, action}` (a declared review action); the action is never failed.
+  The judge is a behaviour (`AshAgent.VerifyWith.Judge`); the default judges through `ash_acceptance`'s judged
+  criteria when that package is loaded (it is not a dependency). The host records the entry
+  (`AshAgent.VerifyWith.Recorder`); it carries the calling run's lineage. Telemetry:
+  `[:ash_agent, :verify_with, :verdict]`.
+- `AshAgent.Lineage.from_context/1`: the run, step, tool call and invocation an action was called from, read from
+  `context.ash_agent` (an invocation's key `run:<run id>:<step seq>:<tool call id>`, or a direct governed read's run
+  id). A host stamps it on whatever it records on an agent's behalf, so the record traces back to the run.
+  `parse_invocation_key/1` is the inverse of `AshAgent.Run.Stepper.invocation_key/3`.
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
   version is the live one, so publishing retires the key's earlier published versions in the same transaction. Runs
   pinned to a retired version carry on. Not for a host where a separate release step chooses the live version.
