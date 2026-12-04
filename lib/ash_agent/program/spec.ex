@@ -309,7 +309,13 @@ defmodule AshAgent.Program.Spec do
          )}
 
       true ->
-        step = %Step{id: id, kind: String.to_existing_atom(kind), path: path, deps: MapSet.new([])}
+        step = %Step{
+          id: id,
+          kind: String.to_existing_atom(kind),
+          path: path,
+          deps: MapSet.new([])
+        }
+
         {step, state} = parse_kind(step, raw, visible, state)
         {%{step | deps: MapSet.intersection(step.deps, visible)}, state}
     end
