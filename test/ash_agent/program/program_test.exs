@@ -51,6 +51,8 @@ defmodule AshAgent.ProgramTest.Host do
   end
 
   @impl true
+  def gate(_verdict, nil), do: :allow
+
   def gate(verdict, agent) do
     case Agent.get(agent, &Map.get(&1, :gate)) do
       nil -> :allow
