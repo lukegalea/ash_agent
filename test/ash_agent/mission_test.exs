@@ -665,4 +665,66 @@ defmodule AshAgent.MissionTest do
       assert Verdict.fold([]) == "insufficient"
     end
   end
+  describe "the verdict event" do
+    setup do
+      ref = :telemetry_test.attach_event_handlers(self(), [AshAgent.Mission.Verdict.event()])
+      on_exit(fn -> :telemetry.detach(ref) end)
+      :ok
+    end
+
+    test "is emitted when the done-condition moves a run on its verdict", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 3})}, {:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+      mission_id = run.mission_id
+
+      assert {:ok, :queued} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, %{system_time: _},
+                       %{
+                         verdict: "not_met",
+                         outcome: :queued,
+                         source: :done_condition,
+                         mission_id: ^mission_id,
+                         run: %{verdict: %{"verdict" => "not_met"}}
+                       }}
+
+      assert {:ok, :completed} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{verdict: "met", outcome: :completed, source: :done_condition}}
+    end
+
+    test "is emitted when a person decides a run under review", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+      run =
+        published!()
+        |> mission!(%{criteria: [@judged]})
+        |> approved!(nurse)
+        |> start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{outcome: :waiting, source: :done_condition}}
+
+      Domain.decide_run!(reload(run), :accept, actor: nurse)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{
+                         outcome: :completed,
+                         source: :decision,
+                         run: %{verdict: %{"decision" => %{"decision" => "accept"}}}
+                       }}
+    end
+
+    test "a run with no mission emits none", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      published!()
+      run = Domain.start_run!(@agent, "SYNTHETIC: check RN-1", actor: nurse)
+
+      assert {:ok, :completed} = step(run)
+      refute_received {[:ash_agent, :mission, :verdict], _, _, _}
+    end
+  end
 end

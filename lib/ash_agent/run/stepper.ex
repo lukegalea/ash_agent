@@ -623,7 +623,7 @@ defmodule AshAgent.Run.Stepper do
 
   defp route(run, _version, output, %{"verdict" => "met"} = verdict, counts, opts),
     do:
-      record(
+      record_verdict(
         run,
         Map.merge(counts, %{outcome: :completed, output: output, verdict: verdict}),
         opts
@@ -633,13 +633,13 @@ defmodule AshAgent.Run.Stepper do
     if run.repair_count < max_repairs(version) do
       repair = Journal.user_step(Verdict.repair_prompt(verdict))
 
-      record(
+      record_verdict(
         run,
         Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1, verdict: verdict}),
         opts
       )
     else
-      record(
+      record_verdict(
         run,
         Map.merge(counts, %{
           outcome: :failed,
@@ -654,7 +654,7 @@ defmodule AshAgent.Run.Stepper do
   end
 
   defp route(run, _version, output, verdict, counts, opts) do
-    record(
+    record_verdict(
       run,
       Map.merge(counts, %{
         outcome: :waiting,
@@ -667,6 +667,19 @@ defmodule AshAgent.Run.Stepper do
   end
 
   # --- records -------------------------------------------------------------
+
+  # A record that moves a run under a mission on its verdict: as `record/3`, and once the
+  # write holds, the verdict event (`AshAgent.Mission.Verdict.emit/2`).
+  defp record_verdict(run, input, opts) do
+    case record_step(run, input, opts) do
+      {:ok, recorded} ->
+        Verdict.emit(recorded, :done_condition)
+        {:ok, recorded.status}
+
+      {:stop, result} ->
+        result
+    end
+  end
 
   # A record that ends the step: its outcome is the step's.
   defp record(run, input, opts) do
