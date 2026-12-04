@@ -14,7 +14,11 @@ defmodule AshAgent.Mission.DoneCondition do
   | `insufficient`, `review`, or anything else | the run waits on a person (`blocked_on: :review`) with its answer held, until the host's `decide` |
 
   The verdict is recorded on the run in the same write that moves it. A run with no
-  mission never reaches a done-condition: its answer completes it, as before.
+  mission never reaches a done-condition: its answer completes it, as before. A run whose
+  mission's approval no longer holds, or whose criteria lock is not the mission's, is not
+  checked: its verdict is `insufficient` and a person decides. The run a done-condition is
+  given has the model call that gave the answer counted (`step_count`, `tool_call_count`
+  and the token counters).
 
   ## Implementing one
 

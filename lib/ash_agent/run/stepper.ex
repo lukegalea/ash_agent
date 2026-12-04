@@ -64,7 +64,7 @@ defmodule AshAgent.Run.Stepper do
 
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Invocation.Failure
-  alias AshAgent.Mission.Verdict
+  alias AshAgent.Mission.{Approval, Verdict}
   alias AshAgent.Run.{Budget, Info, Journal, Output, Toolset}
 
   @outcomes [
@@ -501,7 +501,7 @@ defmodule AshAgent.Run.Stepper do
         case self_check(condition, run, mission) do
           nil ->
             with {:ok, run} <- renew(condition, run, mission, opts) do
-              verdict = verdict(condition, run, mission, output, opts)
+              verdict = bound_verdict(condition, run, mission, output, counts, opts)
               route(run, version, output, verdict, counts, opts)
             end
 
@@ -565,6 +565,33 @@ defmodule AshAgent.Run.Stepper do
   # `function_exported?/3` is false for a module nothing has called yet.
   defp exported?(module, function, arity),
     do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
+
+  # A run is judged against the goal that was approved when it started. A mission whose
+  # approval no longer holds (revised, or retired, since), or whose criteria lock is not the
+  # one the run started under, decides nothing: a person does. The done-condition sees the
+  # run with this step's model call and tool calls counted, as its evidence must.
+  defp bound_verdict(condition, run, mission, output, counts, opts) do
+    cond do
+      not Approval.current?(mission) ->
+        unchecked(run, "the mission's approval no longer holds: it changed after the run started")
+
+      mission.criteria_lock != run.criteria_lock ->
+        unchecked(run, "the mission's criteria lock is not the one the run started under")
+
+      true ->
+        verdict(condition, counted(run, counts), mission, output, opts)
+    end
+  end
+
+  defp counted(run, counts) do
+    %{
+      run
+      | step_count: run.step_count + counts.model_calls,
+        tool_call_count: run.tool_call_count + counts.tool_calls,
+        prompt_tokens_used: run.prompt_tokens_used + counts.prompt_tokens,
+        output_tokens_used: run.output_tokens_used + counts.output_tokens
+    }
+  end
 
   # The done-condition's verdict; one that cannot be had is `insufficient`, never a pass.
   defp verdict(condition, run, mission, output, opts) do
