@@ -79,6 +79,9 @@ Requires Elixir 1.20 or later.
   `recover`.
   The run's evidence is gathered once per check and shared: a judge gets it, with the final answer, in its
   `opts` (`evidence`, `output`), so judging never re-runs the host's checks.
+  A run is judged only against the goal approved when it started: when the mission's approval no longer holds, or
+  its criteria lock is not the run's, the run waits on a person instead. The done-condition sees the run with the
+  model call that gave the answer counted.
 - A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
 
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
