@@ -56,7 +56,7 @@ defmodule AshAgent.Program.Feel do
 
   @doc "Every name the expression may read: its strict and its lenient references."
   @spec names(Expr.t()) :: MapSet.t(String.t())
-  def names(%Expr{refs: refs, lenient_refs: lenient}), do: MapSet.union(refs, lenient)
+  def names(%Expr{refs: refs, lenient_refs: lenient}), do: Enum.into(lenient, refs)
 
   @doc """
   Evaluates `expr` against `context` (names to Elixir values). Returns the result as

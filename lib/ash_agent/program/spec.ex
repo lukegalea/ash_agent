@@ -460,7 +460,9 @@ defmodule AshAgent.Program.Spec do
 
   defp body_deps(steps), do: Enum.reduce(steps, MapSet.new([]), &MapSet.union(&2, &1.deps))
 
-  defp expr_deps(nil), do: MapSet.new([])
+  # Built through `Enum.into/2` so that dialyzer keeps the set opaque (a literal
+  # `%MapSet{}` and `MapSet.union/2`'s inferred type expose its representation).
+  defp expr_deps(nil), do: Enum.into([], MapSet.new([]))
   defp expr_deps(expr), do: Feel.names(expr)
 
   defp expression(raw, key, path, visible, state, required: required?) do
