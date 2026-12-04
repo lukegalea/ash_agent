@@ -158,7 +158,7 @@ defmodule AshAgent.Run.Stepper do
 
     case Info.execution_identity(run.__struct__).actor_for(run) do
       {:ok, actor} ->
-        toolset = Toolset.build(version, actor, opts[:tenant])
+        toolset = Toolset.build(version, actor, opts[:tenant], run.narrowing)
 
         with {:ok, steps} <- Journal.steps(run, opts) do
           case Journal.messages(Journal.value(run, :input, opts), steps) do
