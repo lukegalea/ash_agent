@@ -63,6 +63,10 @@ Requires Elixir 1.20 or later.
 
 ### Features:
 
+- The verdict event: `[:ash_agent, :mission, :verdict]` (`AshAgent.Mission.Verdict.event/0`) is emitted after a
+  run under a mission is moved on its verdict, by its done-condition or by a person's `decide`, with the run, its
+  mission, the verdict, the status it moved to and the source. A host can route on the verdict, not just the status.
+
 - Missions (`AshAgent.Mission`): the goal-bound unit of agent work. A mission binds a goal held as acceptance
   criteria and their lock, an envelope of four meters (prompt tokens, output tokens, tool calls, a deadline), a
   write scope, an agent version and a subject; a person approves it over a digest of the goal, the lock and the
