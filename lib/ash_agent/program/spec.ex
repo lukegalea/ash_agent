@@ -89,7 +89,7 @@ defmodule AshAgent.Program.Spec do
       inputs: %{},
       steps: [],
       cases: [],
-      deps: MapSet.new()
+      deps: nil
     ]
 
     @type value_source :: {:expr, AshAgent.Program.Feel.Expr.t()} | {:literal, term()}
@@ -309,7 +309,7 @@ defmodule AshAgent.Program.Spec do
          )}
 
       true ->
-        step = %Step{id: id, kind: String.to_existing_atom(kind), path: path}
+        step = %Step{id: id, kind: String.to_existing_atom(kind), path: path, deps: MapSet.new()}
         {step, state} = parse_kind(step, raw, visible, state)
         {%{step | deps: MapSet.intersection(step.deps, visible)}, state}
     end

@@ -27,7 +27,7 @@ defmodule AshAgent.Program.Feel do
   defmodule Expr do
     @moduledoc "A parsed FEEL expression: its source, syntax tree and free names."
     @enforce_keys [:source, :ast]
-    defstruct [:source, :ast, refs: MapSet.new(), lenient_refs: MapSet.new()]
+    defstruct [:source, :ast, :refs, :lenient_refs]
 
     @type t :: %__MODULE__{
             source: String.t(),
@@ -105,8 +105,7 @@ defmodule AshAgent.Program.Feel do
 
   def from_feel(value), do: value
 
-  defp message(%{message: message}) when is_binary(message), do: message
-  defp message(other), do: inspect(other)
+  defp message(%{message: message}), do: message
 
   # Free names of a FEEL syntax tree. `bound` holds names a surrounding
   # construct binds (for, some/every, function parameters, earlier context
