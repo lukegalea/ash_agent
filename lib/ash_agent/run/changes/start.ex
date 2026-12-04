@@ -198,7 +198,11 @@ defmodule AshAgent.Run.Changes.Start do
   defp narrowing(changeset, version) do
     run_variables = Ash.Changeset.get_attribute(changeset, :variables) || %{}
 
-    case Narrowing.validate(Ash.Changeset.get_argument(changeset, :narrowing), version, run_variables) do
+    case Narrowing.validate(
+           Ash.Changeset.get_argument(changeset, :narrowing),
+           version,
+           run_variables
+         ) do
       {:ok, narrowing} ->
         {:ok, narrowing}
 
@@ -277,5 +281,4 @@ defmodule AshAgent.Run.Changes.Start do
     do: DateTime.add(DateTime.utc_now(), seconds, :second)
 
   defp deadline(_none), do: nil
-
 end

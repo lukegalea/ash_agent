@@ -99,8 +99,12 @@ defmodule AshAgent.Run.NarrowingTest do
     end
 
     test "the digest is stable whatever the key spelling or order", %{version: version} do
-      {:ok, a} = Narrowing.validate(%{tools: ["A.write", "A.read"], decided_by: "rule:7"}, version)
-      {:ok, b} = Narrowing.validate(%{"decided_by" => "rule:7", "tools" => ["A.read", "A.write"]}, version)
+      {:ok, a} =
+        Narrowing.validate(%{tools: ["A.write", "A.read"], decided_by: "rule:7"}, version)
+
+      {:ok, b} =
+        Narrowing.validate(%{"decided_by" => "rule:7", "tools" => ["A.read", "A.write"]}, version)
+
       assert Narrowing.digest(a) == Narrowing.digest(b)
       assert Narrowing.digest(a) =~ ~r/^[0-9a-f]{64}$/
       assert Narrowing.digest(nil) == nil
@@ -149,7 +153,10 @@ defmodule AshAgent.Run.NarrowingTest do
 
     test "a budget above the version's is refused", %{nurse: nurse} do
       published!()
-      assert {:error, %Ash.Error.Invalid{} = error} = start(nurse, %{limits: %{token_budget: 50_000}})
+
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               start(nurse, %{limits: %{token_budget: 50_000}})
+
       assert Exception.message(error) =~ "only lowers limits"
     end
 

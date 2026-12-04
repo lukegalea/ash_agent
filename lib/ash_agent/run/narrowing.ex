@@ -127,8 +127,11 @@ defmodule AshAgent.Run.Narrowing do
 
   defp known_keys(narrowing) do
     case Map.keys(narrowing) -- @keys do
-      [] -> :ok
-      unknown -> {:error, "names what a narrowing cannot hold: #{Enum.join(Enum.sort(unknown), ", ")}"}
+      [] ->
+        :ok
+
+      unknown ->
+        {:error, "names what a narrowing cannot hold: #{Enum.join(Enum.sort(unknown), ", ")}"}
     end
   end
 
@@ -159,8 +162,11 @@ defmodule AshAgent.Run.Narrowing do
   defp write_scope(nil), do: {:ok, nil}
 
   defp write_scope(globs) when is_list(globs) do
-    if Enum.all?(globs, &(is_binary(&1) and &1 != "" and not String.starts_with?(&1, "/") and
-                            not String.contains?(&1, ".."))) do
+    if Enum.all?(
+         globs,
+         &(is_binary(&1) and &1 != "" and not String.starts_with?(&1, "/") and
+             not String.contains?(&1, ".."))
+       ) do
       {:ok, globs |> Enum.uniq() |> Enum.sort()}
     else
       {:error, "write_scope must be relative path globs without '..'"}
@@ -187,7 +193,8 @@ defmodule AshAgent.Run.Narrowing do
 
         is_integer(ceiling) and value > ceiling ->
           {:halt,
-           {:error, "a narrowing only lowers limits; #{key} #{value} is above the version's #{ceiling}"}}
+           {:error,
+            "a narrowing only lowers limits; #{key} #{value} is above the version's #{ceiling}"}}
 
         true ->
           {:cont, {:ok, Map.put(acc, key, value)}}
@@ -209,7 +216,10 @@ defmodule AshAgent.Run.Narrowing do
         {:error,
          "the version's instructions declare no #{Enum.join(Enum.sort(undeclared), ", ")}"}
 
-      (clash = Enum.filter(values, fn {k, v} -> Map.has_key?(run_variables, k) and run_variables[k] != v end)) != [] ->
+      (clash =
+         Enum.filter(values, fn {k, v} ->
+           Map.has_key?(run_variables, k) and run_variables[k] != v
+         end)) != [] ->
         {:error,
          "gives #{clash |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> Enum.join(", ")} a value other than the run's"}
 
