@@ -75,6 +75,11 @@ defmodule AshAgent.MixProject do
       # RFC 8785 canonical JSON, for digests of arguments and of a target's
       # declaration that must not depend on key order.
       {:jcs, "~> 0.2"},
+      # Tool programs (`AshAgent.Program`): a model-written plan compiles to a Reactor
+      # (module-backed steps only), and the glue between its steps is FEEL, the pure
+      # expression language DMN tables already use.
+      {:reactor, "~> 1.0"},
+      {:boxic_feel, "~> 0.2"},
       # The test host's data layer. A consuming application brings its own.
       {:ash_postgres, "~> 2.14", only: [:dev, :test]},
       # The SAT solver Ash's policy authorizer needs, for the test host's policies.
