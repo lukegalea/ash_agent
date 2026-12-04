@@ -18,8 +18,12 @@ defmodule AshAgent.Test.DoneCondition do
   def self_check_prompt(_run, _mission), do: setting(:self_check_prompt)
 
   @impl true
-  def lease_for(_run, _mission),
-    do: setting(:lease_for, AshAgent.Mission.DoneCondition.default_lease_for())
+  def lease_for(run, mission) do
+    case setting(:lease_for, AshAgent.Mission.DoneCondition.default_lease_for()) do
+      fun when is_function(fun, 2) -> fun.(run, mission)
+      ms -> ms
+    end
+  end
 
   @impl true
   def evaluator, do: setting(:evaluator, AshAgent.Test.DoneCondition.Evaluator)

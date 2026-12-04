@@ -498,22 +498,52 @@ defmodule AshAgent.Run.Stepper do
 
     case mission(run, opts) do
       {:ok, mission} ->
-        case self_check(condition, run, mission) do
-          nil ->
-            with {:ok, run} <- renew(condition, run, mission, opts) do
-              verdict = verdict(condition, run, mission, output, opts)
-              route(run, version, output, verdict, counts, opts)
-            end
-
-          prompt ->
-            step = Journal.user_step(prompt)
-            self_check = %{steps: [step], outcome: :queued, self_checked: true}
-            record(run, Map.merge(counts, self_check), opts)
+        case drift(run, mission) do
+          nil -> judge(condition, run, version, mission, output, counts, opts)
+          reason -> route(run, version, output, unchecked(run, reason), counts, opts)
         end
 
       {:error, reason} ->
         verdict = unchecked(run, "the run's mission cannot be read: #{inspect(reason)}")
         route(run, version, output, verdict, counts, opts)
+    end
+  end
+
+  # A run is judged against what was approved when it started: the criteria lock it pinned,
+  # under an approval that still holds. A mission revised (back to draft, its approval gone)
+  # or retired since, or holding another lock, is not judged: the run waits for a person,
+  # and its verdict records the lock it pinned.
+  defp drift(run, mission) do
+    cond do
+      mission.criteria_lock != run.criteria_lock ->
+        "the mission's criteria lock changed since the run started " <>
+          "(pinned #{inspect(run.criteria_lock)}, now #{inspect(mission.criteria_lock)})"
+
+      not AshAgent.Mission.Approval.current?(mission) ->
+        "the mission's approval no longer holds (status #{inspect(mission.status)}); " <>
+          "a person decides the run"
+
+      true ->
+        nil
+    end
+  end
+
+  defp judge(condition, run, version, mission, output, counts, opts) do
+    case self_check(condition, run, mission) do
+      nil ->
+        case renew(condition, run, mission, opts) do
+          {:renewed, run} ->
+            verdict = verdict(condition, run, mission, output, opts)
+            route(run, version, output, verdict, counts, opts)
+
+          {:lost, result} ->
+            result
+        end
+
+      prompt ->
+        step = Journal.user_step(prompt)
+        self_check = %{steps: [step], outcome: :queued, self_checked: true}
+        record(run, Map.merge(counts, self_check), opts)
     end
   end
 
@@ -555,9 +585,11 @@ defmodule AshAgent.Run.Stepper do
         do: condition.lease_for(run, mission),
         else: AshAgent.Mission.DoneCondition.default_lease_for()
 
+    # Tagged apart from the step's own results: a lost lease stops with `{:ok, :superseded}`,
+    # which must not read as a renewed run.
     case record_step(run, %{outcome: :running, lease_for: lease_for}, opts) do
-      {:ok, renewed} -> {:ok, renewed}
-      {:stop, result} -> result
+      {:ok, renewed} -> {:renewed, renewed}
+      {:stop, result} -> {:lost, result}
     end
   end
 

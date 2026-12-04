@@ -361,6 +361,101 @@ defmodule AshAgent.MissionTest do
       assert %{status: :queued} = reload(run)
     end
 
+    test "a lease lost while the done-condition renews it ends the step superseded, unchecked",
+         %{nurse: nurse} do
+      test = self()
+
+      done_condition(
+        # Another worker takes the run over just as its done-condition asks for its lease.
+        lease_for: fn run, _mission ->
+          {:ok, _queued} = Domain.recover_run(Domain.get_run!(run.id), machinery())
+          60_000
+        end,
+        evidence: fn run ->
+          send(test, :checked)
+          {:ok, %{run_id: run.id, answer: %{"missing" => 0}}}
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+
+      {:ok, claimed} = Stepper.claim(reload(run), machinery(), lease_for: 0)
+
+      assert {:ok, :superseded} = Stepper.run_claimed(claimed, machinery())
+      refute_received :checked
+      assert %{status: :queued, verdict: nil} = reload(run)
+    end
+
+    test "a run whose mission was revised after it started is not judged: a person decides",
+         %{nurse: nurse} do
+      test = self()
+      done_condition(evidence: fn _run -> send(test, :checked) && {:ok, []} end)
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      mission = published!() |> mission!() |> approved!(nurse)
+      run = start!(mission, nurse)
+
+      Domain.revise_mission!(mission, %{criteria_lock: "lock-2", criteria: [@judged]},
+        actor: nurse
+      )
+
+      assert {:ok, :waiting} = step(run)
+      refute_received :checked
+
+      assert %{status: :waiting, blocked_on: :review, verdict: verdict} = reload(run)
+      assert %{"verdict" => "insufficient", "criteria_lock" => "lock-1"} = verdict
+      assert [reason] = verdict["reasons"]
+      assert reason =~ "criteria lock changed"
+    end
+
+    test "a run whose mission's approval no longer holds is not judged: a person decides",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      mission = published!() |> mission!() |> approved!(nurse)
+      run = start!(mission, nurse)
+
+      # Same lock, but the approved envelope changed: the mission is back to draft.
+      Domain.revise_mission!(mission, %{max_tool_calls: 9}, actor: nurse)
+
+      assert {:ok, :waiting} = step(run)
+      assert %{blocked_on: :review, verdict: verdict} = reload(run)
+      assert %{"verdict" => "insufficient", "criteria_lock" => "lock-1"} = verdict
+      assert hd(verdict["reasons"]) =~ "approval no longer holds"
+    end
+
+    test "deciding a run is a person's act: an automation or an agent run is refused",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+      run =
+        published!()
+        |> mission!(%{criteria: [@judged]})
+        |> approved!(nurse)
+        |> start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+      waiting = reload(run)
+      bot = %{automation: "SYNTHETIC-bot", for: nurse}
+
+      assert {:error, %Ash.Error.Forbidden{errors: [%AshAgent.Mission.NotAPerson{} = error]}} =
+               Domain.decide_run(waiting, :accept, actor: bot)
+
+      assert Exception.message(error) =~ "decide a run"
+
+      assert {:error, %Ash.Error.Forbidden{errors: [%AshAgent.Mission.NotAPerson{}]}} =
+               waiting
+               |> Ash.Changeset.for_update(:decide, %{decision: :accept},
+                 actor: nurse,
+                 context: %{ash_agent: %{run_id: waiting.id}}
+               )
+               |> Ash.update()
+
+      assert %{status: :waiting} = reload(run)
+
+      decided = Domain.decide_run!(waiting, :accept, actor: nurse)
+      assert decided.verdict["decision"]["by"]["type"] in ["person", :person]
+    end
+
     test "a later stage runs only when the earlier found nothing not met", %{nurse: nurse} do
       test = self()
 
@@ -482,9 +577,30 @@ defmodule AshAgent.MissionTest do
       assert {:ok, :waiting} = step(run)
       assert %{blocked_on: :limit, error_code: "envelope_output_tokens"} = parked = reload(run)
 
-      extended = Domain.extend_run_envelope!(parked, %{output_tokens: 8}, actor: nurse)
-      assert %{status: :queued, envelope: %{"output_tokens" => 16}} = extended
+      bot = %{automation: "SYNTHETIC-bot", for: nurse}
 
+      assert {:error, %Ash.Error.Forbidden{errors: [%AshAgent.Mission.NotAPerson{}]}} =
+               Domain.extend_run_envelope(parked, %{output_tokens: 1_000}, actor: bot)
+
+      assert {:error, %Ash.Error.Forbidden{errors: [%AshAgent.Mission.NotAPerson{}]}} =
+               parked
+               |> Ash.Changeset.for_update(:extend_envelope, %{output_tokens: 1_000},
+                 actor: nurse,
+                 context: %{ash_agent: %{run_id: parked.id}}
+               )
+               |> Ash.update()
+
+      extended = Domain.extend_run_envelope!(parked, %{output_tokens: 8}, actor: nurse)
+
+      assert %{
+               status: :queued,
+               envelope: %{
+                 "output_tokens" => 16,
+                 "extensions" => [%{"raised" => %{"output_tokens" => 8}, "by" => by}]
+               }
+             } = extended
+
+      assert by["type"] in ["person", :person]
       assert {:ok, :completed} = step(run)
     end
   end

@@ -12,7 +12,9 @@ defmodule AshAgent.Run.Changes.Decide do
     * `:reject` fails the run as `:rejected`, with `"verdict_rejected"`, and cancels its
       tool calls that have not started.
 
-  The decision, its note and when it was made are added to the run's `verdict` as
+  Deciding is a person-only act (`AshAgent.Mission.Person`): an automation principal, or a
+  decision asked for from inside an agent's work, is refused. The decision, its note, who
+  made it (`"by"`, the principal) and when are added to the run's `verdict` as
   `"decision"`, beside the verdict the person decided on.
   """
 
@@ -20,24 +22,31 @@ defmodule AshAgent.Run.Changes.Decide do
 
   require Ash.Expr
 
+  alias AshAgent.Mission.Person
   alias AshAgent.Run.Changes.{CancelInvocations, RecordStep}
-  alias AshAgent.Run.{Enqueue, Journal}
+  alias AshAgent.Run.{Enqueue, Info, Journal}
 
   @impl true
   def change(changeset, _opts, context) do
     data = changeset.data
     decision = Ash.Changeset.get_argument(changeset, :decision)
     note = Ash.Changeset.get_argument(changeset, :note)
-
-    verdict =
-      Map.put(data.verdict || %{}, "decision", %{
-        "decision" => Atom.to_string(decision),
-        "note" => note,
-        "at" => DateTime.to_iso8601(DateTime.utc_now())
-      })
+    identity = Info.execution_identity(changeset.resource)
 
     changeset
-    |> Ash.Changeset.force_change_attribute(:verdict, verdict)
+    |> Ash.Changeset.before_action(fn changeset ->
+      Person.require(changeset, identity, context, "decide a run", fn changeset, principal ->
+        verdict =
+          Map.put(data.verdict || %{}, "decision", %{
+            "decision" => Atom.to_string(decision),
+            "note" => note,
+            "by" => AshAgent.Digest.canonical(principal),
+            "at" => DateTime.to_iso8601(DateTime.utc_now())
+          })
+
+        Ash.Changeset.force_change_attribute(changeset, :verdict, verdict)
+      end)
+    end)
     |> decided(decision, note, context)
   end
 

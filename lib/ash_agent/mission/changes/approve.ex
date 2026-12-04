@@ -22,7 +22,7 @@ defmodule AshAgent.Mission.Changes.Approve do
 
   use Ash.Resource.Change
 
-  alias AshAgent.Mission.{Approval, Info, NotAPerson}
+  alias AshAgent.Mission.{Approval, Info, Person}
 
   @impl true
   def change(changeset, _opts, context) do
@@ -31,44 +31,24 @@ defmodule AshAgent.Mission.Changes.Approve do
 
   defp approve(changeset, context) do
     identity = Info.execution_identity(changeset.resource)
-    shown = Ash.Changeset.get_argument(changeset, :digest)
-    current = Approval.digest(changeset.data)
 
-    case principal(identity, changeset, context) do
-      {:ok, %{type: :person} = principal} ->
-        if shown == current do
-          Ash.Changeset.force_change_attributes(changeset, %{
-            status: :approved,
-            approved_by: AshAgent.Digest.canonical(principal),
-            approved_at: DateTime.utc_now(),
-            approval_digest: current
-          })
-        else
-          Ash.Changeset.add_error(changeset,
-            field: :digest,
-            message: "the mission changed since it was shown; approve what it holds now"
-          )
-        end
+    Person.require(changeset, identity, context, "approve a mission", fn changeset, principal ->
+      shown = Ash.Changeset.get_argument(changeset, :digest)
+      current = Approval.digest(changeset.data)
 
-      {:ok, principal} ->
-        Ash.Changeset.add_error(changeset, NotAPerson.exception(principal: principal))
-
-      {:error, reason} ->
-        Ash.Changeset.add_error(
-          changeset,
-          AshAgent.Invocation.NoPrincipal.exception(reason: reason)
+      if shown == current do
+        Ash.Changeset.force_change_attributes(changeset, %{
+          status: :approved,
+          approved_by: AshAgent.Digest.canonical(principal),
+          approved_at: DateTime.utc_now(),
+          approval_digest: current
+        })
+      else
+        Ash.Changeset.add_error(changeset,
+          field: :digest,
+          message: "the mission changed since it was shown; approve what it holds now"
         )
-    end
-  end
-
-  # An approval asked for from inside an agent's work (an in-loop tool call carries
-  # `ash_agent.run_id`, an executing invocation `ash_agent.invocation_id`) is the agent's,
-  # whoever it runs as: refused as not a person.
-  defp principal(identity, changeset, context) do
-    case changeset.context do
-      %{ash_agent: %{run_id: _}} -> {:ok, %{type: :automation, id: "agent run"}}
-      %{ash_agent: %{invocation_id: _}} -> {:ok, %{type: :automation, id: "invocation"}}
-      _direct -> identity.principal_for(context.actor, Map.from_struct(context))
-    end
+      end
+    end)
   end
 end
