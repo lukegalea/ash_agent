@@ -665,6 +665,7 @@ defmodule AshAgent.MissionTest do
       assert Verdict.fold([]) == "insufficient"
     end
   end
+
   describe "the verdict event" do
     setup do
       ref = :telemetry_test.attach_event_handlers(self(), [AshAgent.Mission.Verdict.event()])
