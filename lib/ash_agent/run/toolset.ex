@@ -42,12 +42,16 @@ defmodule AshAgent.Run.Toolset do
           by_name: %{String.t() => tool()}
         }
 
-  @doc "The tools `version` offers `actor` in `tenant`."
-  @spec build(map(), term(), term()) :: t()
-  def build(version, actor, tenant) do
+  @doc """
+  The tools `version` offers `actor` in `tenant`, within the run's `narrowing`
+  (`AshAgent.Run.Narrowing`; nil offers the whole toolset).
+  """
+  @spec build(map(), term(), term(), map() | nil) :: t()
+  def build(version, actor, tenant, narrowing \\ nil) do
     tools =
       for entry <- version.toolset || [],
           name = entry["target"] || entry[:target],
+          AshAgent.Run.Narrowing.offers?(narrowing, name),
           {:ok, target} <- [Target.resolve(name)],
           tool = tool(name, target),
           offered?(tool, actor, tenant),

@@ -181,6 +181,15 @@ defmodule AshAgent.Run do
         """
       end
 
+      argument :narrowing, :map do
+        description """
+        What this run may do, narrowed from its pinned version: `tools` (a subset of the
+        version's toolset), `write_scope` (path globs), `limits` (each at most the
+        version's), `variables` (declared ones) and `decided_by`. A narrowing only
+        removes authority, so it needs no publish (`AshAgent.Run.Narrowing`).
+        """
+      end
+
       change AshAgent.Run.Changes.Start
     end
 
@@ -560,6 +569,23 @@ defmodule AshAgent.Run do
       public? true
 
       description "The fingerprint of the instructions and tools the last model call was made with."
+    end
+
+    attribute :narrowing, :map do
+      allow_nil? true
+      public? true
+
+      description """
+      The normalized narrowing the run started with (`AshAgent.Run.Narrowing`), or nil
+      for a run with its version's full authority.
+      """
+    end
+
+    attribute :narrowing_digest, :string do
+      allow_nil? true
+      public? true
+      constraints max_length: 64
+      description "The narrowing's digest (sha256 over its canonical JSON), or nil."
     end
 
     attribute :correlation_id, :string, public?: true
