@@ -28,7 +28,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
   a run under a mission may also record the prompt and output tokens its call used, that it
   gave the run its self-check turn (`self_checked`), and its done-condition's `verdict`.
 
-  `outcome` moves the run: `:running` (it carries on: only messages are appended),
+  `outcome` moves the run: `:running` (it carries on: only messages are appended, and
+  `lease_for` renews the lease under the same epoch),
   `:queued`, `:waiting` (on `blocked_on`), `:completed` (with `output`) or `:failed`
   (with `failure_class` and `error_code`). The counters add up what the step did.
   """
@@ -73,7 +74,12 @@ defmodule AshAgent.Run.Changes.RecordStep do
     end)
   end
 
-  defp state_attributes(:running, _changeset), do: %{}
+  defp state_attributes(:running, changeset) do
+    case Ash.Changeset.get_argument(changeset, :lease_for) do
+      nil -> %{}
+      ms -> %{lease_expires_at: DateTime.add(DateTime.utc_now(), ms, :millisecond)}
+    end
+  end
 
   defp state_attributes(:waiting, changeset),
     do: %{

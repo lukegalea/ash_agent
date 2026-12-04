@@ -500,8 +500,10 @@ defmodule AshAgent.Run.Stepper do
       {:ok, mission} ->
         case self_check(condition, run, mission) do
           nil ->
-            verdict = verdict(condition, run, mission, output, opts)
-            route(run, version, output, verdict, counts, opts)
+            with {:ok, run} <- renew(condition, run, mission, opts) do
+              verdict = verdict(condition, run, mission, output, opts)
+              route(run, version, output, verdict, counts, opts)
+            end
 
           prompt ->
             step = Journal.user_step(prompt)
@@ -535,13 +537,34 @@ defmodule AshAgent.Run.Stepper do
   defp self_check(_condition, %{self_checked?: true}, _mission), do: nil
 
   defp self_check(condition, run, mission) do
-    if function_exported?(condition, :self_check_prompt, 2) do
+    if exported?(condition, :self_check_prompt, 2) do
       case condition.self_check_prompt(run, mission) do
         prompt when is_binary(prompt) and prompt != "" -> prompt
         _none -> nil
       end
     end
   end
+
+  # The done-condition gets a lease of its own (`c:AshAgent.Mission.DoneCondition.lease_for/2`),
+  # renewed from now under the same epoch through `record_step`, so checks slower than what
+  # was left of the claimed lease are not taken over by `recover`. A lease already lost ends
+  # the step as `:superseded` before any check runs.
+  defp renew(condition, run, mission, opts) do
+    lease_for =
+      if exported?(condition, :lease_for, 2),
+        do: condition.lease_for(run, mission),
+        else: AshAgent.Mission.DoneCondition.default_lease_for()
+
+    case record_step(run, %{outcome: :running, lease_for: lease_for}, opts) do
+      {:ok, renewed} -> {:ok, renewed}
+      {:stop, result} -> result
+    end
+  end
+
+  # A module is loaded on first use, so a callback check must load it first: in a fresh VM
+  # `function_exported?/3` is false for a module nothing has called yet.
+  defp exported?(module, function, arity),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
 
   # The done-condition's verdict; one that cannot be had is `insufficient`, never a pass.
   defp verdict(condition, run, mission, output, opts) do

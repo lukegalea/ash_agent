@@ -74,6 +74,9 @@ Requires Elixir 1.20 or later.
   The verdict, in the acceptance verdict vocabulary, is recorded on the run; unknown never passes. A host may give
   one self-check turn before it runs. Observed criteria use `AshAcceptance.AgentRun.Criterion` when it is loaded;
   the package does not depend on it.
+  The done-condition runs under a lease of its own (`lease_for/2`, default 300 000 ms), renewed through
+  `record_step` (`lease_for` with outcome `:running`) under the same epoch, so a slow check is not taken over by
+  `recover`.
 - A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
 
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published

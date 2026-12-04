@@ -291,6 +291,15 @@ defmodule AshAgent.Run do
         default false
       end
 
+      argument :lease_for, :integer do
+        description """
+        With outcome `:running`: renew the lease for this many milliseconds from now, under
+        the same epoch (the done-condition's lease).
+        """
+
+        constraints min: 0
+      end
+
       change filter(expr(status == :running and lease_epoch == ^arg(:epoch)))
       change AshAgent.Run.Changes.RecordStep
     end

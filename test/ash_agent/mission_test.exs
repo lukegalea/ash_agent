@@ -297,6 +297,70 @@ defmodule AshAgent.MissionTest do
       assert {:ok, :completed} = step(run)
     end
 
+    test "the self-check turn comes even when nothing has loaded the done-condition yet",
+         %{nurse: nurse} do
+      done_condition(self_check_prompt: "SYNTHETIC: check your work against each criterion.")
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+
+      # A fresh VM: the host's done-condition has not been loaded by anything yet.
+      :code.purge(AshAgent.Test.DoneCondition)
+      :code.delete(AshAgent.Test.DoneCondition)
+      refute :code.is_loaded(AshAgent.Test.DoneCondition)
+
+      assert {:ok, :queued} = step(run)
+      assert %{self_checked?: true, verdict: nil} = reload(run)
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "the done-condition runs under a lease of its own, so recover cannot take the run over",
+         %{nurse: nurse} do
+      test = self()
+
+      done_condition(
+        lease_for: 60_000,
+        journeys: fn run, _mission, _observed ->
+          # The sweep comes round while the check runs.
+          send(test, {:recover, Domain.recover_run(reload(run), machinery())})
+          {:ok, []}
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+
+      # A claimed lease already spent by the time the answer comes back.
+      {:ok, claimed} = Stepper.claim(reload(run), machinery(), lease_for: 0)
+      assert {:ok, :completed} = Stepper.run_claimed(claimed, machinery())
+
+      assert_received {:recover, {:error, _not_expired}}
+
+      assert %{status: :completed, lease_expires_at: nil, verdict: %{"verdict" => "met"}} =
+               reload(run)
+    end
+
+    test "a done-condition lease already lost ends the step superseded, with no check",
+         %{nurse: nurse} do
+      test = self()
+
+      done_condition(
+        journeys: fn _run, _mission, _observed ->
+          send(test, :checked)
+          {:ok, []}
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+
+      {:ok, claimed} = Stepper.claim(reload(run), machinery(), lease_for: 0)
+      {:ok, _queued} = Domain.recover_run(reload(run), machinery())
+
+      assert {:ok, :superseded} = Stepper.run_claimed(claimed, machinery())
+      refute_received :checked
+      assert %{status: :queued} = reload(run)
+    end
+
     test "a later stage runs only when the earlier found nothing not met", %{nurse: nurse} do
       test = self()
 

@@ -119,7 +119,16 @@ defmodule AshAgent.Mission.DoneCondition do
               opts :: keyword()
             ) :: Verdict.entry()
 
+  @doc """
+  How long, in milliseconds, the done-condition may take: before it runs, the run's lease
+  is renewed for this long from now, so a slow check is not taken over by `recover`.
+  Default `default_lease_for/0`, the claim's default lease.
+  """
+  @callback lease_for(run :: Ash.Resource.record(), mission :: Ash.Resource.record()) ::
+              non_neg_integer()
+
   @optional_callbacks self_check_prompt: 2,
+                      lease_for: 2,
                       evidence: 4,
                       evidence_opts: 3,
                       evaluator: 0,
@@ -136,6 +145,9 @@ defmodule AshAgent.Mission.DoneCondition do
 
       @impl true
       def self_check_prompt(_run, _mission), do: nil
+
+      @impl true
+      def lease_for(_run, _mission), do: AshAgent.Mission.DoneCondition.default_lease_for()
 
       @impl true
       def evidence(run, mission, output, opts),
@@ -157,6 +169,7 @@ defmodule AshAgent.Mission.DoneCondition do
 
       defoverridable check: 4,
                      self_check_prompt: 2,
+                     lease_for: 2,
                      evidence: 4,
                      evidence_opts: 3,
                      evaluator: 0,
@@ -166,6 +179,10 @@ defmodule AshAgent.Mission.DoneCondition do
   end
 
   @default_evaluator AshAcceptance.AgentRun.Criterion
+
+  @doc "The done-condition's lease when it names none: 300 000 ms, the claim's default."
+  @spec default_lease_for() :: non_neg_integer()
+  def default_lease_for, do: 300_000
 
   @doc """
   `AshAcceptance.AgentRun.Criterion` when it is loaded, else `nil`. Reached by name at run
