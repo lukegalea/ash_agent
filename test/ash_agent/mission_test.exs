@@ -559,6 +559,22 @@ defmodule AshAgent.MissionTest do
       assert {:ok, :waiting} = step(run)
       assert %{"verdict" => "insufficient", "criteria" => [entry]} = reload(run).verdict
       assert hd(entry["reasons"]) =~ "judge offline"
+
+      # An exception (a stopped acceptance judge) reads as its message, not its struct.
+      done_condition(
+        judge: fn _criterion, _run, _mission, _opts ->
+          {:error, RuntimeError.exception("SYNTHETIC: the decider timed out")}
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      assert {:ok, :waiting} = step(run)
+      assert %{"criteria" => [entry]} = reload(run).verdict
+
+      assert entry["reasons"] == [
+               "the check could not run: SYNTHETIC: the decider timed out"
+             ]
     end
 
     test "an unknown verdict from the evaluator is insufficient", %{nurse: nurse} do

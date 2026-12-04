@@ -355,5 +355,6 @@ defmodule AshAgent.Mission.DoneCondition do
   defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
 
   defp describe(reason) when is_binary(reason), do: reason
+  defp describe(%{__exception__: true} = error), do: Exception.message(error)
   defp describe(reason), do: inspect(reason)
 end
