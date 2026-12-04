@@ -394,6 +394,55 @@ defmodule AshAgent.MissionTest do
       assert ["AC-1", "J-1", "AC-2"] = Enum.map(reload(run).verdict["criteria"], & &1["id"])
     end
 
+    test "the judge gets the answer and the evidence the observed stage used, gathered once",
+         %{nurse: nurse} do
+      test = self()
+
+      done_condition(
+        evidence: fn run ->
+          send(test, :evidence)
+          {:ok, %{run_id: run.id, answer: %{"missing" => 0}}}
+        end,
+        judge: fn criterion, _run, _mission, opts ->
+          send(test, {:judged, opts[:output], opts[:evidence]})
+          %{"id" => criterion["id"], "verdict" => "met", "reasons" => ["SYNTHETIC: judged"]}
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+      run =
+        published!()
+        |> mission!(%{criteria: [@observed, @judged]})
+        |> approved!(nurse)
+        |> start!(nurse)
+
+      assert {:ok, :completed} = step(run)
+      assert_received :evidence
+      refute_received :evidence
+
+      assert_received {:judged, %{"value" => %{"missing" => 0}},
+                       {:ok, %{answer: %{"missing" => 0}}}}
+    end
+
+    test "a judged-only mission still gives its judge the evidence", %{nurse: nurse} do
+      test = self()
+
+      done_condition(
+        evidence: fn _run -> {:error, "SYNTHETIC: the store is down"} end,
+        judge: fn criterion, _run, _mission, opts ->
+          send(test, {:judged, opts[:evidence]})
+          AshAgent.Mission.DoneCondition.unjudged(criterion)
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = published!() |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+
+      step(run)
+      assert_received {:judged, {:error, "SYNTHETIC: the store is down"}}
+    end
+
     test "a verdict outside the vocabulary, or a check that raises, never passes", %{nurse: nurse} do
       done_condition(evidence: fn _run -> raise "SYNTHETIC: no evidence store" end)
       ScriptedModel.script!([{:text, ~s({"missing": 0})}])

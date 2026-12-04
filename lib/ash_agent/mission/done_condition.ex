@@ -111,7 +111,15 @@ defmodule AshAgent.Mission.DoneCondition do
               opts :: keyword()
             ) :: {:ok, [Verdict.entry()]} | {:error, term()}
 
-  @doc "The verdict entry of a judged criterion. Default: `insufficient`."
+  @doc """
+  The verdict entry of a judged criterion. Default: `insufficient`.
+
+  `opts` carry, besides the machinery's `actor` and `tenant`: `output`, the final
+  answer as cast (`%{"value" => value}`), and `evidence`, the run's evidence as
+  `evidence/4` returned it (`{:ok, evidence}` or `{:error, reason}`). The evidence is
+  gathered once per check and shared by the observed and judged stages, so a judge
+  never re-runs the host's checks.
+  """
   @callback judge(
               criterion :: map(),
               run :: Ash.Resource.record(),
@@ -208,13 +216,22 @@ defmodule AshAgent.Mission.DoneCondition do
   def staged(module, run, mission, output, opts) do
     criteria = Enum.map(mission.criteria || [], &stringify/1)
     {observed, judged} = Enum.split_with(criteria, &is_list(&1["observe"]))
+    evaluator = if observed != [], do: module.evaluator()
+
+    # Gathered once, and only when a stage reads it: the observed stage with an
+    # evaluator, or the judged stage.
+    evidence =
+      if (observed != [] and evaluator != nil) or judged != [],
+        do: evidence(module, run, mission, output, opts)
+
+    judge_opts = Keyword.merge(opts, output: output, evidence: evidence)
 
     entries =
       observed
-      |> observe(module, run, mission, output, opts)
+      |> observe(evaluator, evidence)
       |> then_if_clear(fn entries -> entries ++ journeys(module, run, mission, entries, opts) end)
       |> then_if_clear(fn entries ->
-        entries ++ Enum.map(judged, &judge(module, &1, run, mission, opts))
+        entries ++ Enum.map(judged, &judge(module, &1, run, mission, judge_opts))
       end)
 
     {:ok,
@@ -228,20 +245,28 @@ defmodule AshAgent.Mission.DoneCondition do
   defp then_if_clear(entries, next),
     do: if(Verdict.failed(entries) == [], do: next.(entries), else: entries)
 
-  defp observe([], _module, _run, _mission, _output, _opts), do: []
+  defp observe([], _evaluator, _evidence), do: []
 
-  defp observe(criteria, module, run, mission, output, opts) do
-    with evaluator when not is_nil(evaluator) <- module.evaluator(),
-         {:ok, evidence} <- module.evidence(run, mission, output, opts) do
-      Enum.map(criteria, fn criterion ->
-        guarded(criterion, "observed", fn -> evaluator.verdict(criterion, [evidence]) end)
-      end)
-    else
-      nil -> insufficient(criteria, "observed", "no evaluator for observed criteria is loaded")
-      {:error, reason} -> insufficient(criteria, "observed", "no evidence: #{describe(reason)}")
+  defp observe(criteria, nil, _evidence),
+    do: insufficient(criteria, "observed", "no evaluator for observed criteria is loaded")
+
+  defp observe(criteria, evaluator, {:ok, evidence}) do
+    Enum.map(criteria, fn criterion ->
+      guarded(criterion, "observed", fn -> evaluator.verdict(criterion, [evidence]) end)
+    end)
+  end
+
+  defp observe(criteria, _evaluator, {:error, reason}),
+    do: insufficient(criteria, "observed", "no evidence: #{describe(reason)}")
+
+  defp evidence(module, run, mission, output, opts) do
+    case module.evidence(run, mission, output, opts) do
+      {:ok, evidence} -> {:ok, evidence}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, other}
     end
   rescue
-    error -> insufficient(criteria, "observed", "no evidence: #{Exception.message(error)}")
+    error -> {:error, Exception.message(error)}
   end
 
   defp journeys(module, run, mission, entries, opts) do

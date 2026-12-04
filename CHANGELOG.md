@@ -77,6 +77,8 @@ Requires Elixir 1.20 or later.
   The done-condition runs under a lease of its own (`lease_for/2`, default 300 000 ms), renewed through
   `record_step` (`lease_for` with outcome `:running`) under the same epoch, so a slow check is not taken over by
   `recover`.
+  The run's evidence is gathered once per check and shared: a judge gets it, with the final answer, in its
+  `opts` (`evidence`, `output`), so judging never re-runs the host's checks.
 - A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
 
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
