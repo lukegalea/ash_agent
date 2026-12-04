@@ -14,6 +14,8 @@ defmodule AshAgent.Run.Changes.ClaimStep do
       is not the one that was approved;
     * the run has made `max_steps` model calls, or `max_tool_calls` tool calls:
       `waiting` on `:limit`;
+    * a run under a mission has spent a meter of its envelope (`envelope`): `waiting` on
+      `:limit`, with `"envelope_<meter>"`, until its host extends it (`extend_envelope`);
     * the run has spent its token budget: `waiting` on `:budget`;
     * otherwise `running`, with a lease of `lease_for` milliseconds.
 
@@ -29,7 +31,8 @@ defmodule AshAgent.Run.Changes.ClaimStep do
 
   @impl true
   def change(changeset, _opts, _context) do
-    if changeset.data.status == :waiting and changeset.data.blocked_on in [:budget, :limit] do
+    if changeset.data.status == :waiting and
+         changeset.data.blocked_on in [:budget, :limit, :review] do
       Ash.Changeset.add_error(changeset,
         field: :blocked_on,
         message: "the run waits on its %{blocked_on}; only its host lifts that",
@@ -62,6 +65,7 @@ defmodule AshAgent.Run.Changes.ClaimStep do
   defp decide(changeset, run, version) do
     limits = Map.new(version.limits || %{}, fn {key, value} -> {to_string(key), value} end)
     now = DateTime.utc_now()
+    spent = spent_meter(run)
 
     cond do
       run.deadline_at && DateTime.compare(run.deadline_at, now) != :gt ->
@@ -75,6 +79,9 @@ defmodule AshAgent.Run.Changes.ClaimStep do
 
       reached?(run.tool_call_count, limits["max_tool_calls"]) ->
         finish(changeset, :waiting, blocked_on: :limit, error_code: "max_tool_calls")
+
+      spent ->
+        finish(changeset, :waiting, blocked_on: :limit, error_code: "envelope_#{spent}")
 
       reached?(run.budget_spent, run.budget_limit) ->
         finish(changeset, :waiting, blocked_on: :budget, error_code: "token_budget")
@@ -99,6 +106,18 @@ defmodule AshAgent.Run.Changes.ClaimStep do
       |> Map.new()
       |> Map.put(:lease_expires_at, nil)
     )
+  end
+
+  # The first meter of a mission run's envelope it has spent, or nil.
+  defp spent_meter(run) do
+    envelope = run.envelope || %{}
+
+    [
+      {"prompt_tokens", run.prompt_tokens_used},
+      {"output_tokens", run.output_tokens_used},
+      {"tool_calls", run.tool_call_count}
+    ]
+    |> Enum.find_value(fn {meter, used} -> if reached?(used, envelope[meter]), do: meter end)
   end
 
   defp reached?(count, limit) when is_integer(limit), do: count >= limit

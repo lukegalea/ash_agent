@@ -1,0 +1,299 @@
+# SPDX-FileCopyrightText: 2026 Luke Galea
+# SPDX-License-Identifier: MIT
+
+defmodule AshAgent.Mission.DoneCondition do
+  @moduledoc """
+  Decides whether a run under a mission is done. It runs on the run's final answer, after
+  the answer casts to the version's `output_type` and before the run completes, and its
+  verdict routes the run (`AshAgent.Run.Stepper`):
+
+  | Verdict (`AshAgent.Mission.Verdict.fold/1`) | Route |
+  |---|---|
+  | `met` (or `attested`) | the run completes with its answer |
+  | `not_met` | a repair turn naming each failed criterion and its reasons, within the version's `max_repairs`; past that the run fails as `:rejected` with `"criteria_not_met"` |
+  | `insufficient`, `review`, or anything else | the run waits on a person (`blocked_on: :review`) with its answer held, until the host's `decide` |
+
+  The verdict is recorded on the run in the same write that moves it. A run with no
+  mission never reaches a done-condition: its answer completes it, as before.
+
+  ## Implementing one
+
+  The host names its module in the run resource's `run` section (`done_condition`); the
+  default is `AshAgent.Mission.DoneCondition.Default`. `use AshAgent.Mission.DoneCondition`
+  gives a module the staged check below with overridable defaults, so a host overrides only
+  the stage it has something for:
+
+      defmodule MyApp.Missions.DoneCondition do
+        use AshAgent.Mission.DoneCondition
+
+        @impl true
+        def evidence_opts(run, _mission, _opts),
+          do: [checks: MyApp.Missions.checks_of(run), changes: MyApp.Missions.changes_of(run)]
+
+        @impl true
+        def self_check_prompt(_run, _mission),
+          do: "Before you finish: re-read the criteria and check your work against each."
+      end
+
+  ## The stages
+
+  `check/4` of a module that `use`s this one evaluates the mission's criteria in order, and
+  a later stage runs only when the earlier ones found nothing `not_met`, so a failed check
+  costs no judge call:
+
+    1. **Observed** (deterministic): every criterion with an `"observe"` list is checked
+       over the run's evidence (`evidence/4`) by the evaluator (`evaluator/0`), a module
+       with `verdict(criterion, [evidence]) :: %{"verdict" => ..., "reasons" => [...]}`.
+       The default evaluator is `AshAcceptance.AgentRun.Criterion` when that module is
+       loaded, reached by name at run time: this package does not depend on it. With no
+       evaluator, each such criterion is `insufficient`.
+    2. **Journeys** (`journeys/4`): the host reruns the journeys the run's change touches
+       and returns their verdicts as entries. The default runs none.
+    3. **Judged**: every criterion without `"observe"` goes to `judge/4`. The default
+       returns `insufficient`: with no judge, a person decides.
+
+  A stage that raises or returns an error makes the criteria it covers `insufficient`,
+  with the reason: a check that could not run never passes.
+  """
+
+  alias AshAgent.Mission.Verdict
+
+  @typedoc "A run's verdict, as `AshAgent.Mission.Verdict` describes it."
+  @type verdict :: %{String.t() => term()}
+
+  @doc """
+  The verdict of the run's final answer: `output` is the answer as cast
+  (`%{"value" => value}`). `opts` carry the machinery's `actor` and `tenant`.
+  """
+  @callback check(
+              run :: Ash.Resource.record(),
+              mission :: Ash.Resource.record(),
+              output :: map(),
+              opts :: keyword()
+            ) :: {:ok, verdict()} | {:error, term()}
+
+  @doc """
+  The prompt of one self-check turn the run is given on its first final answer, before the
+  done-condition runs, or `nil` for none. The text is the host's.
+  """
+  @callback self_check_prompt(run :: Ash.Resource.record(), mission :: Ash.Resource.record()) ::
+              String.t() | nil
+
+  @doc "The run's evidence for observed criteria (default: `AshAcceptance.AgentRun.Records`)."
+  @callback evidence(
+              run :: Ash.Resource.record(),
+              mission :: Ash.Resource.record(),
+              output :: map(),
+              opts :: keyword()
+            ) :: {:ok, term()} | {:error, term()}
+
+  @doc """
+  What the host adds to the default evidence: `checks`, `changes`, `tree`, `records`,
+  `refs`, as `AshAcceptance.AgentRun` names them. Default `[]`.
+  """
+  @callback evidence_opts(
+              run :: Ash.Resource.record(),
+              mission :: Ash.Resource.record(),
+              opts :: keyword()
+            ) :: keyword()
+
+  @doc "The module that decides an observed criterion over evidence, or `nil` for none."
+  @callback evaluator() :: module() | nil
+
+  @doc """
+  Verdict entries for the journeys the run's change touches, given the observed entries.
+  Default: `{:ok, []}`.
+  """
+  @callback journeys(
+              run :: Ash.Resource.record(),
+              mission :: Ash.Resource.record(),
+              observed :: [Verdict.entry()],
+              opts :: keyword()
+            ) :: {:ok, [Verdict.entry()]} | {:error, term()}
+
+  @doc "The verdict entry of a judged criterion. Default: `insufficient`."
+  @callback judge(
+              criterion :: map(),
+              run :: Ash.Resource.record(),
+              mission :: Ash.Resource.record(),
+              opts :: keyword()
+            ) :: Verdict.entry()
+
+  @optional_callbacks self_check_prompt: 2,
+                      evidence: 4,
+                      evidence_opts: 3,
+                      evaluator: 0,
+                      journeys: 4,
+                      judge: 4
+
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour AshAgent.Mission.DoneCondition
+
+      @impl true
+      def check(run, mission, output, opts),
+        do: AshAgent.Mission.DoneCondition.staged(__MODULE__, run, mission, output, opts)
+
+      @impl true
+      def self_check_prompt(_run, _mission), do: nil
+
+      @impl true
+      def evidence(run, mission, output, opts),
+        do:
+          AshAgent.Mission.DoneCondition.Evidence.default(__MODULE__, run, mission, output, opts)
+
+      @impl true
+      def evidence_opts(_run, _mission, _opts), do: []
+
+      @impl true
+      def evaluator, do: AshAgent.Mission.DoneCondition.default_evaluator()
+
+      @impl true
+      def journeys(_run, _mission, _observed, _opts), do: {:ok, []}
+
+      @impl true
+      def judge(criterion, _run, _mission, _opts),
+        do: AshAgent.Mission.DoneCondition.unjudged(criterion)
+
+      defoverridable check: 4,
+                     self_check_prompt: 2,
+                     evidence: 4,
+                     evidence_opts: 3,
+                     evaluator: 0,
+                     journeys: 4,
+                     judge: 4
+    end
+  end
+
+  @default_evaluator AshAcceptance.AgentRun.Criterion
+
+  @doc """
+  `AshAcceptance.AgentRun.Criterion` when it is loaded, else `nil`. Reached by name at run
+  time: this package does not depend on it.
+  """
+  @spec default_evaluator() :: module() | nil
+  def default_evaluator do
+    if Code.ensure_loaded?(@default_evaluator), do: @default_evaluator
+  end
+
+  @doc "The entry of a judged criterion when there is no judge: `insufficient`."
+  @spec unjudged(map()) :: Verdict.entry()
+  def unjudged(criterion) do
+    entry(criterion, "judged", %{
+      "verdict" => "insufficient",
+      "reasons" => ["no judge is configured: a person decides"]
+    })
+  end
+
+  @doc "The staged check of `module` (see the moduledoc). `use` calls it from `check/4`."
+  @spec staged(module(), Ash.Resource.record(), Ash.Resource.record(), map(), keyword()) ::
+          {:ok, verdict()}
+  def staged(module, run, mission, output, opts) do
+    criteria = Enum.map(mission.criteria || [], &stringify/1)
+    {observed, judged} = Enum.split_with(criteria, &is_list(&1["observe"]))
+
+    entries =
+      observed
+      |> observe(module, run, mission, output, opts)
+      |> then_if_clear(fn entries -> entries ++ journeys(module, run, mission, entries, opts) end)
+      |> then_if_clear(fn entries ->
+        entries ++ Enum.map(judged, &judge(module, &1, run, mission, opts))
+      end)
+
+    {:ok,
+     %{
+       "verdict" => Verdict.fold(entries),
+       "criteria_lock" => mission.criteria_lock,
+       "criteria" => entries
+     }}
+  end
+
+  defp then_if_clear(entries, next),
+    do: if(Verdict.failed(entries) == [], do: next.(entries), else: entries)
+
+  defp observe([], _module, _run, _mission, _output, _opts), do: []
+
+  defp observe(criteria, module, run, mission, output, opts) do
+    with evaluator when not is_nil(evaluator) <- module.evaluator(),
+         {:ok, evidence} <- module.evidence(run, mission, output, opts) do
+      Enum.map(criteria, fn criterion ->
+        guarded(criterion, "observed", fn -> evaluator.verdict(criterion, [evidence]) end)
+      end)
+    else
+      nil -> insufficient(criteria, "observed", "no evaluator for observed criteria is loaded")
+      {:error, reason} -> insufficient(criteria, "observed", "no evidence: #{describe(reason)}")
+    end
+  rescue
+    error -> insufficient(criteria, "observed", "no evidence: #{Exception.message(error)}")
+  end
+
+  defp journeys(module, run, mission, entries, opts) do
+    case module.journeys(run, mission, entries, opts) do
+      {:ok, extra} when is_list(extra) ->
+        Enum.map(extra, fn e -> e |> stringify() |> Map.put_new("stage", "journeys") end)
+
+      {:error, reason} ->
+        [
+          %{
+            "id" => "journeys",
+            "stage" => "journeys",
+            "verdict" => "insufficient",
+            "reasons" => ["the journeys could not be run: #{describe(reason)}"]
+          }
+        ]
+    end
+  rescue
+    error ->
+      [
+        %{
+          "id" => "journeys",
+          "stage" => "journeys",
+          "verdict" => "insufficient",
+          "reasons" => ["the journeys could not be run: #{Exception.message(error)}"]
+        }
+      ]
+  end
+
+  defp judge(module, criterion, run, mission, opts),
+    do: guarded(criterion, "judged", fn -> module.judge(criterion, run, mission, opts) end)
+
+  # One criterion's entry from what a stage returned; what raised or is not a verdict is
+  # `insufficient`.
+  defp guarded(criterion, stage, fun) do
+    case fun.() do
+      %{} = result ->
+        entry(criterion, stage, stringify(result))
+
+      other ->
+        entry(criterion, stage, %{"verdict" => "insufficient", "reasons" => [describe(other)]})
+    end
+  rescue
+    error ->
+      entry(criterion, stage, %{
+        "verdict" => "insufficient",
+        "reasons" => ["the check raised: #{Exception.message(error)}"]
+      })
+  end
+
+  defp insufficient(criteria, stage, reason),
+    do:
+      Enum.map(
+        criteria,
+        &entry(&1, stage, %{"verdict" => "insufficient", "reasons" => [reason]})
+      )
+
+  defp entry(criterion, stage, result) do
+    %{
+      "id" => criterion["id"],
+      "version" => criterion["version"],
+      "stage" => stage,
+      "verdict" => Verdict.normal(result["verdict"]),
+      "reasons" => Enum.map(List.wrap(result["reasons"]), &to_string/1)
+    }
+  end
+
+  defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
+
+  defp describe(reason) when is_binary(reason), do: reason
+  defp describe(reason), do: inspect(reason)
+end

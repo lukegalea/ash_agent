@@ -18,6 +18,12 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- An invocation resource that names its run resource (`run` in its `invocation` section) must attach
+  `AshAgent.Run.Changes.Wake` to its updates, or it does not compile. Without it every run's tool call waited for
+  the `:step` sweep before the run moved on.
+- The run fragment gains `mission_id`, `criteria_lock`, `envelope`, `prompt_tokens_used`, `output_tokens_used`,
+  `self_checked?` and `verdict`, and `blocked_on` takes `:review`: hosts generate a migration for the columns.
+
 - Approval postures (`AshAgent.Approval.Posture`): which person decides an approval is now the package's rule,
   so small organizations, and organizations being set up, do not need a second person for every act. Hosts name
   an `AshAgent.Approval.Authority` implementation as `authority` in the `invocation` section (required, checked
@@ -56,6 +62,19 @@ Requires Elixir 1.20 or later.
   would refuse the sole administrator's and an operator's direct changes.
 
 ### Features:
+
+- Missions (`AshAgent.Mission`): the goal-bound unit of agent work. A mission binds a goal held as acceptance
+  criteria and their lock, an envelope of four meters (prompt tokens, output tokens, tool calls, a deadline), a
+  write scope, an agent version and a subject; a person approves it over a digest of the goal, the lock and the
+  envelope (`AshAgent.Mission.Approval`), and a revision of any of them needs approving again. `start` with
+  `mission_id` binds a run to it.
+- A done-condition (`AshAgent.Mission.DoneCondition`) decides when a run under a mission is done: deterministic
+  observations, then the journeys the change touches, then judged criteria. `met` completes the run, `not_met`
+  gives a repair turn naming the failed criteria within `max_repairs`, anything else waits on a person (`decide`).
+  The verdict, in the acceptance verdict vocabulary, is recorded on the run; unknown never passes. A host may give
+  one self-check turn before it runs. Observed criteria use `AshAcceptance.AgentRun.Criterion` when it is loaded;
+  the package does not depend on it.
+- A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
 
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
   version is the live one, so publishing retires the key's earlier published versions in the same transaction. Runs

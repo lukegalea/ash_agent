@@ -24,7 +24,9 @@ defmodule AshAgent.Run.Changes.RecordStep do
       by what it waits on); a run that `failed` has its tool calls that have not started
       cancelled.
 
-  A step that took in a result from outside (`tainted`) marks the run `tainted?`.
+  A step that took in a result from outside (`tainted`) marks the run `tainted?`. A step of
+  a run under a mission may also record the prompt and output tokens its call used, that it
+  gave the run its self-check turn (`self_checked`), and its done-condition's `verdict`.
 
   `outcome` moves the run: `:running` (it carries on: only messages are appended),
   `:queued`, `:waiting` (on `blocked_on`), `:completed` (with `output`) or `:failed`
@@ -54,8 +56,12 @@ defmodule AshAgent.Run.Changes.RecordStep do
         step_count: data.step_count + arg.(:model_calls),
         tool_call_count: data.tool_call_count + arg.(:tool_calls),
         repair_count: data.repair_count + arg.(:repairs),
-        prompt_fingerprint: arg.(:prompt_fingerprint) || data.prompt_fingerprint
+        prompt_fingerprint: arg.(:prompt_fingerprint) || data.prompt_fingerprint,
+        prompt_tokens_used: data.prompt_tokens_used + arg.(:prompt_tokens),
+        output_tokens_used: data.output_tokens_used + arg.(:output_tokens)
       }
+      |> Map.merge(if arg.(:self_checked), do: %{self_checked?: true}, else: %{})
+      |> Map.merge(if arg.(:verdict), do: %{verdict: arg.(:verdict)}, else: %{})
       |> Map.merge(state_attributes(outcome, changeset))
       |> Map.merge(if arg.(:tainted), do: %{tainted?: true}, else: %{})
     )
@@ -85,7 +91,9 @@ defmodule AshAgent.Run.Changes.RecordStep do
   defp state_attributes(_queued_or_completed, _changeset),
     do: %{blocked_on: nil, lease_expires_at: nil}
 
-  defp append(changeset, context, run, after_seq, steps) do
+  @doc false
+  # Used by `AshAgent.Run.Changes.Decide` too, for a person's repair turn.
+  def append(changeset, context, run, after_seq, steps) do
     steps
     |> Enum.with_index(after_seq + 1)
     |> Enum.reduce_while(:ok, fn {step, seq}, :ok ->

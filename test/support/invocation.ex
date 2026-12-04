@@ -31,4 +31,8 @@ defmodule AshAgent.Test.Invocation do
     run(AshAgent.Test.Run)
     authority(AshAgent.Test.Authority)
   end
+
+  changes do
+    change {AshAgent.Run.Changes.Wake, run: AshAgent.Test.Run}, on: [:update]
+  end
 end

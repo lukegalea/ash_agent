@@ -44,7 +44,10 @@ defmodule AshAgent.Run.Stepper do
        limit: the run is queued for its next step. The model answered: the answer is
        cast to the version's `output_type` (`AshAgent.Run.Output`) and completes the run,
        or, when it does not cast, the run gets a repair turn (up to `max_repairs`) and is
-       queued, and past that fails as `:rejected` with `"output_uncastable"`.
+       queued, and past that fails as `:rejected` with `"output_uncastable"`. A run under
+       a mission is not done when its answer casts: its done-condition decides
+       (`AshAgent.Mission.DoneCondition`), after one self-check turn when the host gives
+       one.
 
   A model call that fails, or a profile the host cannot use now, records nothing more:
   the run stays `running` until its lease expires and `recover` queues it again. A
@@ -61,6 +64,7 @@ defmodule AshAgent.Run.Stepper do
 
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Invocation.Failure
+  alias AshAgent.Mission.Verdict
   alias AshAgent.Run.{Budget, Info, Journal, Output, Toolset}
 
   @outcomes [
@@ -429,7 +433,9 @@ defmodule AshAgent.Run.Stepper do
     counts = %{
       model_calls: 1,
       tool_calls: length(result.tool_calls_made || []),
-      prompt_fingerprint: fingerprint
+      prompt_fingerprint: fingerprint,
+      prompt_tokens: usage(result.usage, :input_tokens),
+      output_tokens: usage(result.usage, :output_tokens)
     }
 
     cond do
@@ -459,7 +465,7 @@ defmodule AshAgent.Run.Stepper do
   defp answer(run, version, text, counts, opts) do
     case Output.cast(text, version.output_type) do
       {:ok, output} ->
-        record(run, Map.merge(counts, %{outcome: :completed, output: output}), opts)
+        done(run, version, output, counts, opts)
 
       {:error, reason} ->
         if run.repair_count < max_repairs(version) do
@@ -477,6 +483,131 @@ defmodule AshAgent.Run.Stepper do
           )
         end
     end
+  end
+
+  # --- done ----------------------------------------------------------------
+
+  # A run with no mission is done when its answer casts. A run under a mission gets its
+  # self-check turn first, when the host gives one, then its done-condition's verdict
+  # routes it (`AshAgent.Mission.DoneCondition`), recorded in the same write that moves it.
+  defp done(%{mission_id: nil} = run, _version, output, counts, opts),
+    do: record(run, Map.merge(counts, %{outcome: :completed, output: output}), opts)
+
+  defp done(run, version, output, counts, opts) do
+    condition = Info.done_condition(run.__struct__)
+
+    case mission(run, opts) do
+      {:ok, mission} ->
+        case self_check(condition, run, mission) do
+          nil ->
+            verdict = verdict(condition, run, mission, output, opts)
+            route(run, version, output, verdict, counts, opts)
+
+          prompt ->
+            step = Journal.user_step(prompt)
+            self_check = %{steps: [step], outcome: :queued, self_checked: true}
+            record(run, Map.merge(counts, self_check), opts)
+        end
+
+      {:error, reason} ->
+        verdict = unchecked(run, "the run's mission cannot be read: #{inspect(reason)}")
+        route(run, version, output, verdict, counts, opts)
+    end
+  end
+
+  defp mission(run, opts) do
+    case Info.mission(run.__struct__) do
+      nil ->
+        {:error, :no_mission_resource}
+
+      resource ->
+        case Ash.get(resource, run.mission_id,
+               tenant: opts[:tenant],
+               authorize?: false,
+               not_found_error?: false
+             ) do
+          {:ok, nil} -> {:error, :not_found}
+          other -> other
+        end
+    end
+  end
+
+  defp self_check(_condition, %{self_checked?: true}, _mission), do: nil
+
+  defp self_check(condition, run, mission) do
+    if function_exported?(condition, :self_check_prompt, 2) do
+      case condition.self_check_prompt(run, mission) do
+        prompt when is_binary(prompt) and prompt != "" -> prompt
+        _none -> nil
+      end
+    end
+  end
+
+  # The done-condition's verdict; one that cannot be had is `insufficient`, never a pass.
+  defp verdict(condition, run, mission, output, opts) do
+    case condition.check(run, mission, output, opts) do
+      {:ok, %{} = verdict} ->
+        verdict = Map.new(verdict, fn {key, value} -> {to_string(key), value} end)
+        Map.put(verdict, "verdict", Verdict.normal(verdict["verdict"]))
+
+      other ->
+        unchecked(run, "the done-condition gave no verdict: #{inspect(other)}")
+    end
+  rescue
+    error -> unchecked(run, "the done-condition raised: #{Exception.message(error)}")
+  end
+
+  defp unchecked(run, reason),
+    do: %{
+      "verdict" => "insufficient",
+      "criteria_lock" => run.criteria_lock,
+      "criteria" => [],
+      "reasons" => [reason]
+    }
+
+  defp route(run, _version, output, %{"verdict" => "met"} = verdict, counts, opts),
+    do:
+      record(
+        run,
+        Map.merge(counts, %{outcome: :completed, output: output, verdict: verdict}),
+        opts
+      )
+
+  defp route(run, version, output, %{"verdict" => "not_met"} = verdict, counts, opts) do
+    if run.repair_count < max_repairs(version) do
+      repair = Journal.user_step(Verdict.repair_prompt(verdict))
+
+      record(
+        run,
+        Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1, verdict: verdict}),
+        opts
+      )
+    else
+      record(
+        run,
+        Map.merge(counts, %{
+          outcome: :failed,
+          output: output,
+          verdict: verdict,
+          failure_class: :rejected,
+          error_code: "criteria_not_met"
+        }),
+        opts
+      )
+    end
+  end
+
+  defp route(run, _version, output, verdict, counts, opts) do
+    record(
+      run,
+      Map.merge(counts, %{
+        outcome: :waiting,
+        blocked_on: :review,
+        output: output,
+        verdict: verdict
+      }),
+      opts
+    )
   end
 
   # --- records -------------------------------------------------------------
@@ -570,6 +701,15 @@ defmodule AshAgent.Run.Stepper do
   end
 
   defp tokens(_usage), do: 0
+
+  defp usage(usage, key) when is_map(usage) do
+    case Map.get(usage, key) do
+      n when is_integer(n) and n >= 0 -> n
+      _ -> 0
+    end
+  end
+
+  defp usage(_usage, _key), do: 0
 
   defp no_authority(reason)
        when is_atom(reason) and not is_nil(reason) and not is_boolean(reason),

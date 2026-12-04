@@ -346,8 +346,9 @@ end
    is executing records the request. Nothing done is undone: reversing an effect is a separate request. A run that
    fails cancels its unstarted invocations the same way.
 8. `needs_step` is derived (queued, or waiting on `:tools` with no open invocation). Wake runs with
-   `AshAgent.Run.Changes.Wake` on your invocation resource, and keep the `:step` sweep: a lost wake-up costs a sweep's
-   delay, never a parked run.
+   `AshAgent.Run.Changes.Wake` on your invocation resource's updates, and keep the `:step` sweep: a lost wake-up costs
+   a sweep's delay, never a parked run. An invocation resource that names its run resource (`run`) and lacks `Wake`
+   does not compile: without it every run idles until the sweep.
 9. The run's `input` and `output` and the step's `parts` are marked `sensitive?`: seal them if you encrypt content at
    rest. The package reads a sealed field through the calculation that opens it.
 10. A model call that fails, or a model profile your runtime cannot use now, records nothing: the run stays `running`
@@ -384,3 +385,71 @@ end
 | A check that a tool call's parent run is the requester's | `invoke` records whatever `parent` it is given |
 | Sealing | `input`, `output` and `parts`, under the run's subject's key when it names one |
 | `AshAgent.Runtime` | The model, and the guarded transport that records each call |
+
+## `AshAgent.Mission`
+
+A mission is the goal-bound unit of agent work: a goal held as acceptance criteria (with their lock), an envelope of
+four meters (prompt tokens, output tokens, tool calls, a deadline), a write scope, an agent version and a subject. A
+person approves it. Include it on your own base and name it in your run resource:
+
+```elixir
+defmodule MyClinic.Execution.Mission do
+  use Ash.Resource,
+    domain: MyClinic.Execution,
+    data_layer: AshPostgres.DataLayer,
+    fragments: [AshAgent.Mission]
+
+  postgres do
+    table "agent_missions"
+    repo MyClinic.Repo
+  end
+
+  mission do
+    execution_identity MyClinic.ExecutionIdentity
+  end
+end
+
+# in the run resource
+run do
+  # ...
+  mission MyClinic.Execution.Mission
+  done_condition MyClinic.Execution.DoneCondition   # optional; AshAgent.Mission.DoneCondition.Default
+end
+```
+
+### Rules
+
+1. `define` writes a draft. A criterion is a map with string keys and an `"id"`; one with an `"observe"` list is
+   checked deterministically, one without is judged. `criteria_lock` is the digest your acceptance tooling computes
+   over the criteria's lock entries. A mission with no criteria is refused.
+2. `approve` is a person's act: `c:AshAgent.ExecutionIdentity.principal_for/2` must name the actor a `:person`, and an
+   approval asked for from inside an agent's work (an in-loop tool call, an executing invocation) is refused
+   (`AshAgent.Mission.NotAPerson`). It binds the digest the person was shown (`AshAgent.Mission.Approval.digest/1`,
+   over the goal, the criteria lock and the envelope): a mission revised since is refused. Write a policy for who may
+   approve which mission.
+3. `revise` changes the goal, the lock or the envelope; a change to what the approval bound returns the mission to
+   draft. The write scope and the agent version have no action that changes them: a new scope or version is a new
+   mission. `retire` ends it.
+4. `start` with `mission_id` binds the run to an approved mission whose approval still holds, for the agent asked for.
+   The mission is read as the starter. The run pins the mission's version (whatever the release pins), takes the
+   mission's `criteria_lock`, its meters (`envelope`), its subject when the run names none, and the earlier deadline.
+5. A run under a mission is done when its done-condition says so (`AshAgent.Mission.DoneCondition`), not when its
+   answer casts. On its first final answer it gets one self-check turn when your done-condition gives a prompt. Then:
+   `met` completes it; `not_met` gives a repair turn naming the failed criteria, within `max_repairs`, then fails it
+   as `:rejected`, `"criteria_not_met"`; anything else (`insufficient`, `review`, an unknown value, a check that
+   raised) makes it wait on `:review` with its answer held. The verdict is recorded on the run (`verdict`) in the same
+   write that moves it. Unknown never passes.
+6. A run waiting on `:review` is decided by a person with `decide`: `:accept` completes it with the answer it holds,
+   `:repair` queues it with the note as a repair turn, `:reject` fails it as `:rejected`, `"verdict_rejected"`. Write
+   a policy for who may decide.
+7. A spent meter of the envelope makes the run wait on `:limit` (`"envelope_<meter>"`) at its next claim, until
+   `extend_envelope` raises it, which queues it again. The deadline is a deadline, as for any run.
+8. A run without a mission behaves exactly as before.
+
+### What you add on the resource
+
+| You add | Why |
+|---|---|
+| Tenancy and ownership | A mission is its tenant's; its runs read it as their starter |
+| Policies | Who may define, approve (people only, and which people), revise, retire; who may `decide` a run under review and `extend_envelope` |
+| A done-condition | Evidence the rows do not hold (code checks, the files changed), the journeys a change touches, a judge, and the self-check prompt |
