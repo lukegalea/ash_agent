@@ -203,7 +203,9 @@ defmodule AshAgent.Program.Compiler do
         reactor,
         name(step, slots),
         {Steps.Branch, options},
-        arguments(step.deps, level, inputs, map, env), max_retries: 0)
+        arguments(step.deps, level, inputs, map, env),
+        max_retries: 0
+      )
     end
   end
 
@@ -212,7 +214,9 @@ defmodule AshAgent.Program.Compiler do
       reactor,
       name(step, slots),
       implementation(step),
-      arguments(step.deps, level, inputs, map, env), max_retries: 0)
+      arguments(step.deps, level, inputs, map, env),
+      max_retries: 0
+    )
   end
 
   defp implementation(%Step{kind: :tool} = step),
@@ -292,7 +296,9 @@ defmodule AshAgent.Program.Compiler do
              reactor,
              slot,
              {Steps.Value, expr: expr},
-             arguments(feel_deps(expr), level, inputs, nil, env), max_retries: 0) do
+             arguments(feel_deps(expr), level, inputs, nil, env),
+             max_retries: 0
+           ) do
       Builder.return(reactor, slot)
     end
   end
