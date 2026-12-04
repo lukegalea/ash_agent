@@ -30,6 +30,8 @@ defmodule AshAgent.Test.Run do
     step(AshAgent.Test.Step)
     invocation(AshAgent.Test.Invocation)
     runtime(AshAgent.Test.Runtime)
+    mission(AshAgent.Test.Mission)
+    done_condition(AshAgent.Test.DoneCondition)
   end
 
   changes do

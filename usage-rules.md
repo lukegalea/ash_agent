@@ -13,7 +13,9 @@ the two behaviours and one protocol it calls, the agent version fragment with co
 runs (the run and step fragments, the step cycle and the runtime behaviour), and the execution-history behaviour
 (`AshAgent.Execution.Source`, with the six shared statuses in `AshAgent.Execution.Status`), and approvals: what an
 approval binds and whether it still holds (`AshAgent.Invocation.Approval`), the approver facts behaviour
-(`AshAgent.Approval.Authority`) and the tenant approval posture (`AshAgent.Approval.Posture`).
+(`AshAgent.Approval.Authority`) and the tenant approval posture (`AshAgent.Approval.Posture`), and missions: the
+mission fragment (goal, criteria lock, envelope, write scope, a person's approval), the run binding, and the
+done-condition behaviour that decides when a run under a mission is done (`AshAgent.Mission.DoneCondition`).
 
 ## Understanding AshAgent
 

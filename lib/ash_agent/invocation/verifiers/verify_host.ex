@@ -5,8 +5,9 @@ defmodule AshAgent.Invocation.Verifiers.VerifyHost do
   @moduledoc """
   Checks that a resource including `AshAgent.Invocation` supplies what the fragment needs:
   the host options of the `invocation` section (`execution_identity`, `digest_key` and
-  `authority`), and, when it uses `AshOban`, triggers named `:execute` and `:reconcile`
-  that run the actions of the same names.
+  `authority`); when it uses `AshOban`, triggers named `:execute` and `:reconcile` that
+  run the actions of the same names; and, when it names its run resource (`run`), the
+  `AshAgent.Run.Changes.Wake` change on its updates.
   """
 
   use Spark.Dsl.Verifier
@@ -23,7 +24,8 @@ defmodule AshAgent.Invocation.Verifiers.VerifyHost do
       option(dsl, :digest_key, AshAgent.DigestKey),
       option(dsl, :authority, AshAgent.Approval.Authority),
       trigger(dsl, :execute, "request enqueues it for every ready row"),
-      trigger(dsl, :reconcile, "it settles rows whose lease expired or whose outcome is unknown")
+      trigger(dsl, :reconcile, "it settles rows whose lease expired or whose outcome is unknown"),
+      wake(dsl)
     ]
     |> List.flatten()
     |> Enum.map(fn {path, message} ->
@@ -42,6 +44,30 @@ defmodule AshAgent.Invocation.Verifiers.VerifyHost do
       {[:invocation, name],
        "an invocation resource must name its #{inspect(behaviour)} implementation: " <>
          "`invocation do #{name} MyApp.Module end`"}
+    end
+  end
+
+  # A resource that names its run resource carries runs' tool calls: each that finishes
+  # must wake its run, or the run idles until the `:step` sweep finds it.
+  defp wake(dsl) do
+    run = Verifier.get_option(dsl, [:invocation], :run)
+
+    attached? =
+      dsl
+      |> Ash.Resource.Info.changes()
+      |> Enum.any?(fn
+        %{change: {AshAgent.Run.Changes.Wake, _opts}, on: on} -> :update in List.wrap(on)
+        _other -> false
+      end)
+
+    if is_nil(run) or attached? do
+      []
+    else
+      {[:changes],
+       "an invocation resource that names its run resource must wake the run when a tool " <>
+         "call finishes: `changes do change {AshAgent.Run.Changes.Wake, run: " <>
+         "#{inspect(run)}}, on: [:update] end`. Without it every run idles until its " <>
+         "`:step` sweep."}
     end
   end
 

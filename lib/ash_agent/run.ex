@@ -43,7 +43,8 @@ defmodule AshAgent.Run do
   `queued → running → (waiting) → … → completed | failed | cancelled`. `completed`,
   `failed` and `cancelled` are final. A `waiting` run says what it waits for in
   `blocked_on`: `:tools` (its tool calls' invocations), `:budget` (its token budget is
-  spent) or `:limit` (its step or tool-call limit is reached). A run waiting on its
+  spent), `:limit` (its step or tool-call limit, or a meter of its mission's envelope, is
+  reached) or `:review` (a person decides its answer: see "A run under a mission"). A run waiting on its
   budget stays until its host extends it (`extend`); one waiting on a limit stays until
   its host lifts it.
 
@@ -100,9 +101,23 @@ defmodule AshAgent.Run do
       Who may extend a run is the host's policy.
     * `recover` (update): queues again a `running` run whose lease expired: its worker
       died, or its model call failed.
+    * `decide` (update): a person accepts, repairs or rejects a run waiting on `:review`.
+    * `extend_envelope` (update): raises a mission run's envelope meters; a run waiting on one is
+      queued again.
     * `request_cancel` (update): cancels a run that has not finished. Its tool calls'
       invocations that have not started are cancelled with it; one that is executing
       keeps running and records the request. Nothing done is undone.
+
+  ## A run under a mission
+
+  A run started with `mission_id` works under an approved `AshAgent.Mission` (the host names
+  its mission resource in the `run` section): it pins the mission's version, records its
+  `criteria_lock`, and spends its envelope's meters (`envelope`, against
+  `prompt_tokens_used`, `output_tokens_used` and `tool_call_count`) beside its version's
+  limits. It is done when its done-condition says so, not when its answer casts
+  (`AshAgent.Mission.DoneCondition`, routed by `AshAgent.Run.Stepper`); the verdict is
+  recorded in `verdict`. A person decides a run waiting on `:review` with `decide`; a host
+  raises a spent meter with `extend_envelope`. A run without a mission behaves as below.
 
   ## Runs that cause no effects
 
@@ -158,6 +173,8 @@ defmodule AshAgent.Run do
       transition :recover, from: :running, to: :queued
       transition :extend, from: :waiting, to: :queued
       transition :request_cancel, from: [:queued, :running, :waiting], to: :cancelled
+      transition :decide, from: :waiting, to: [:completed, :queued, :failed]
+      transition :extend_envelope, from: :waiting, to: :queued
     end
   end
 
@@ -166,7 +183,18 @@ defmodule AshAgent.Run do
 
     create :start do
       description "Start a run of an agent's latest published version."
-      accept [:input, :run_key, :origin, :subject_type, :subject_id, :mode, :fixtures, :variables]
+
+      accept [
+        :input,
+        :run_key,
+        :origin,
+        :subject_type,
+        :subject_id,
+        :mode,
+        :fixtures,
+        :variables,
+        :mission_id
+      ]
 
       argument :agent, :string do
         description "The agent's key."
@@ -235,18 +263,41 @@ defmodule AshAgent.Run do
         constraints one_of: [:running, :queued, :waiting, :completed, :failed]
       end
 
-      argument :blocked_on, :atom, constraints: [one_of: [:tools, :human, :budget, :limit]]
+      argument :blocked_on, :atom,
+        constraints: [one_of: [:tools, :human, :budget, :limit, :review]]
+
       argument :failure_class, :atom, constraints: [one_of: @failure_classes]
       argument :error_code, :string, constraints: [max_length: 256]
       argument :model_calls, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
       argument :tool_calls, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
       argument :repairs, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
       argument :prompt_fingerprint, :string
+      argument :prompt_tokens, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
+      argument :output_tokens, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
+
+      argument :self_checked, :boolean do
+        description "Whether the step gave the run its self-check turn (`self_checked?`)."
+        allow_nil? false
+        default false
+      end
+
+      argument :verdict, :map do
+        description "The done-condition's verdict on the step's answer, for a run under a mission."
+      end
 
       argument :tainted, :boolean do
         description "Whether the step took in a result from outside (`tainted?`)."
         allow_nil? false
         default false
+      end
+
+      argument :lease_for, :integer do
+        description """
+        With outcome `:running`: renew the lease for this many milliseconds from now, under
+        the same epoch (the done-condition's lease).
+        """
+
+        constraints min: 0
       end
 
       change filter(expr(status == :running and lease_epoch == ^arg(:epoch)))
@@ -331,6 +382,48 @@ defmodule AshAgent.Run do
       change set_attribute(:lease_expires_at, nil)
       change set_attribute(:blocked_on, nil)
       change AshAgent.Run.Changes.CancelInvocations
+    end
+
+    update :decide do
+      description """
+      A person decides a run that waits on review (`blocked_on: :review`): `:accept` completes
+      it with the answer it holds; `:repair` queues it with `note` as a repair turn; `:reject`
+      fails it as `:rejected`. Who may decide is the host's policy.
+      """
+
+      accept []
+      require_atomic? false
+
+      argument :decision, :atom do
+        allow_nil? false
+        constraints one_of: [:accept, :repair, :reject]
+      end
+
+      argument :note, :string do
+        description "What the person says: the repair turn's text, or why they decided."
+        constraints max_length: 8_000
+        sensitive? true
+      end
+
+      change filter(expr(status == :waiting and blocked_on == :review))
+      change AshAgent.Run.Changes.Decide
+    end
+
+    update :extend_envelope do
+      description """
+      Raise a mission run's envelope meters by the amounts given. A run waiting on a meter of
+      its envelope is queued again. Who may extend it is the host's policy.
+      """
+
+      accept []
+      require_atomic? false
+
+      argument :prompt_tokens, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
+      argument :output_tokens, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
+      argument :tool_calls, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
+
+      change filter(expr(status == :waiting and blocked_on == :limit and not is_nil(mission_id)))
+      change AshAgent.Run.Changes.ExtendEnvelope
     end
 
     action :step, :atom do
@@ -460,7 +553,7 @@ defmodule AshAgent.Run do
 
     attribute :blocked_on, :atom do
       public? true
-      constraints one_of: [:tools, :human, :budget, :limit]
+      constraints one_of: [:tools, :human, :budget, :limit, :review]
       description "What a waiting run waits for."
     end
 
@@ -560,6 +653,60 @@ defmodule AshAgent.Run do
       public? true
 
       description "The fingerprint of the instructions and tools the last model call was made with."
+    end
+
+    attribute :mission_id, :uuid do
+      public? true
+      description "The mission the run works under (`AshAgent.Mission`), when it has one."
+    end
+
+    attribute :criteria_lock, :string do
+      public? true
+      constraints max_length: 256
+      description "The criteria lock of the mission when the run started under it."
+    end
+
+    attribute :envelope, :map do
+      allow_nil? false
+      public? true
+      default %{}
+
+      description """
+      The meters of the mission's envelope the run may spend, beside its version's limits:
+      `%{"prompt_tokens" => n, "output_tokens" => n, "tool_calls" => n}`, each present only
+      when the mission sets it. A run that reaches one waits on `:limit`.
+      """
+    end
+
+    attribute :prompt_tokens_used, :integer do
+      allow_nil? false
+      public? true
+      default 0
+      description "Prompt tokens the run's recorded model calls used."
+    end
+
+    attribute :output_tokens_used, :integer do
+      allow_nil? false
+      public? true
+      default 0
+      description "Output tokens the run's recorded model calls used."
+    end
+
+    attribute :self_checked?, :boolean do
+      allow_nil? false
+      public? true
+      default false
+
+      description "Whether the run has had its self-check turn (`AshAgent.Mission.DoneCondition`)."
+    end
+
+    attribute :verdict, :map do
+      public? true
+
+      description """
+      The last verdict of the run's done-condition, for a run under a mission
+      (`AshAgent.Mission.Verdict`), and any decision a person made on it.
+      """
     end
 
     attribute :correlation_id, :string, public?: true

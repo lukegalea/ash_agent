@@ -20,6 +20,21 @@ defmodule AshAgent.Run.Info do
   @spec runtime(Ash.Resource.t() | Spark.Dsl.t()) :: module() | nil
   def runtime(resource), do: Spark.Dsl.Extension.get_opt(resource, [:run], :runtime)
 
+  @doc "The host's mission resource, or `nil` when it names none."
+  @spec mission(Ash.Resource.t() | Spark.Dsl.t()) :: Ash.Resource.t() | nil
+  def mission(resource), do: Spark.Dsl.Extension.get_opt(resource, [:run], :mission)
+
+  @doc "The host's `AshAgent.Mission.DoneCondition` implementation."
+  @spec done_condition(Ash.Resource.t() | Spark.Dsl.t()) :: module()
+  def done_condition(resource),
+    do:
+      Spark.Dsl.Extension.get_opt(
+        resource,
+        [:run],
+        :done_condition,
+        AshAgent.Mission.DoneCondition.Default
+      )
+
   @doc "The host's `AshAgent.ExecutionIdentity`: its invocation resource's."
   @spec execution_identity(Ash.Resource.t()) :: module()
   def execution_identity(resource),

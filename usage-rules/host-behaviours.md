@@ -94,6 +94,28 @@ of the resource that includes `AshAgent.Run`.
    `status/2`. The names follow the GenAI semantic conventions at the version `AshAgent.OpenTelemetry.version/0`
    pins. Do not add instructions, messages, tool arguments or results to these spans.
 
+## `AshAgent.Mission.DoneCondition`
+
+```elixir
+use AshAgent.Mission.DoneCondition   # the staged check, every callback below overridable
+
+@callback check(run, mission, output, opts) :: {:ok, verdict} | {:error, term}
+@callback self_check_prompt(run, mission) :: String.t() | nil          # default nil
+@callback evidence(run, mission, output, opts) :: {:ok, term} | {:error, term}
+@callback evidence_opts(run, mission, opts) :: keyword                # default []
+@callback evaluator() :: module | nil       # default AshAcceptance.AgentRun.Criterion when loaded
+@callback journeys(run, mission, observed, opts) :: {:ok, [entry]} | {:error, term}  # default {:ok, []}
+@callback judge(criterion, run, mission, opts) :: entry               # default insufficient
+```
+
+1. The staged check runs observed criteria (deterministic, over `evidence/4`), then `journeys/4`, then `judge/4` for
+   criteria without `"observe"`; a later stage runs only when the earlier found nothing `not_met`.
+2. The default evidence reads the run, its steps and its invocations into `AshAcceptance.AgentRun.Records`, reached
+   by name at run time: this package does not depend on it. Add what the rows do not hold with `evidence_opts/3`
+   (`checks:`, `changes:`, `tree:`); run those checks yourself, outside the agent's tools.
+3. A verdict entry is `%{"id", "version", "verdict", "reasons", "stage"}`, with the acceptance verdict vocabulary
+   (`AshAgent.Mission.Verdict`). Anything outside it, an error or a raise is `insufficient`: never a pass.
+
 ## `AshAgent.FailureClass` (a protocol)
 
 ```elixir
