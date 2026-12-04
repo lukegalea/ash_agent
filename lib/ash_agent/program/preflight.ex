@@ -139,7 +139,7 @@ defmodule AshAgent.Program.Preflight do
   defp names(steps) do
     Enum.reduce(
       steps,
-      %{tools: MapSet.new(), programs: MapSet.new(), tables: MapSet.new()},
+      %{tools: MapSet.new([]), programs: MapSet.new([]), tables: MapSet.new([])},
       fn step, acc ->
         acc =
           case step.kind do

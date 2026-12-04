@@ -46,7 +46,7 @@ defmodule AshAgent.Program.Feel do
   def parse(source) when is_binary(source) do
     case FEEL.parse(source) do
       {:ok, ast} ->
-        {strict, lenient} = walk(ast, MapSet.new(), false, {MapSet.new(), MapSet.new()})
+        {strict, lenient} = walk(ast, MapSet.new([]), false, {MapSet.new([]), MapSet.new([])})
         {:ok, %Expr{source: source, ast: ast, refs: strict, lenient_refs: lenient}}
 
       {:error, error} ->

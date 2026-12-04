@@ -260,7 +260,7 @@ defmodule AshAgent.Program.Compiler do
 
     reads =
       steps
-      |> Enum.reduce(MapSet.new(), &MapSet.union(&2, &1.deps))
+      |> Enum.reduce(MapSet.new([]), &MapSet.union(&2, &1.deps))
       |> MapSet.difference(bound)
 
     input_slots = Enum.map(reads, &Map.fetch!(env, &1))
@@ -325,7 +325,7 @@ defmodule AshAgent.Program.Compiler do
     end)
   end
 
-  defp feel_deps(nil), do: MapSet.new()
+  defp feel_deps(nil), do: MapSet.new([])
   defp feel_deps(expr), do: AshAgent.Program.Feel.names(expr)
 
   defp name(%Step{id: id}, slots), do: Map.fetch!(slots, {:name, id})

@@ -309,7 +309,7 @@ defmodule AshAgent.Program.Spec do
          )}
 
       true ->
-        step = %Step{id: id, kind: String.to_existing_atom(kind), path: path, deps: MapSet.new()}
+        step = %Step{id: id, kind: String.to_existing_atom(kind), path: path, deps: MapSet.new([])}
         {step, state} = parse_kind(step, raw, visible, state)
         {%{step | deps: MapSet.intersection(step.deps, visible)}, state}
     end
@@ -427,9 +427,9 @@ defmodule AshAgent.Program.Spec do
     bodies = Enum.map(cases, & &1.body) ++ List.wrap(default)
 
     deps =
-      Enum.reduce(cases, MapSet.new(), &MapSet.union(&2, expr_deps(&1.when)))
+      Enum.reduce(cases, MapSet.new([]), &MapSet.union(&2, expr_deps(&1.when)))
       |> MapSet.union(
-        Enum.reduce(bodies, MapSet.new(), fn body, acc ->
+        Enum.reduce(bodies, MapSet.new([]), fn body, acc ->
           bound = MapSet.new(body.steps, & &1.id)
           MapSet.union(acc, MapSet.difference(body_deps(body.steps), bound))
         end)
@@ -458,9 +458,9 @@ defmodule AshAgent.Program.Spec do
 
   # Helpers.
 
-  defp body_deps(steps), do: Enum.reduce(steps, MapSet.new(), &MapSet.union(&2, &1.deps))
+  defp body_deps(steps), do: Enum.reduce(steps, MapSet.new([]), &MapSet.union(&2, &1.deps))
 
-  defp expr_deps(nil), do: MapSet.new()
+  defp expr_deps(nil), do: MapSet.new([])
   defp expr_deps(expr), do: Feel.names(expr)
 
   defp expression(raw, key, path, visible, state, required: required?) do
@@ -505,7 +505,7 @@ defmodule AshAgent.Program.Spec do
   defp values(raw, key, path, visible, state) do
     case Map.get(raw, key, %{}) do
       map when is_map(map) ->
-        Enum.reduce(Enum.sort_by(map, &elem(&1, 0)), {%{}, MapSet.new(), state}, fn
+        Enum.reduce(Enum.sort_by(map, &elem(&1, 0)), {%{}, MapSet.new([]), state}, fn
           {name, source}, {acc, deps, state} when is_binary(source) ->
             case parse_expr(source, "#{path}.#{key}.#{name}", visible, state) do
               {nil, state} ->
@@ -520,7 +520,7 @@ defmodule AshAgent.Program.Spec do
         end)
 
       _ ->
-        {%{}, MapSet.new(), add(state, "#{path}.#{key}", "must be an object of name to value")}
+        {%{}, MapSet.new([]), add(state, "#{path}.#{key}", "must be an object of name to value")}
     end
   end
 
