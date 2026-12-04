@@ -129,12 +129,13 @@ defmodule AshAgent.Program.Steps.Source do
 
   @impl true
   def run(arguments, context, options) do
-    case Steps.evaluate(options[:expr], Steps.feel_context(arguments, context)) do
-      {:ok, list} when is_list(list) and length(list) <= options[:max] ->
-        {:ok, list}
+    max = options[:max]
 
+    case Steps.evaluate(options[:expr], Steps.feel_context(arguments, context)) do
       {:ok, list} when is_list(list) ->
-        Steps.error(context, "the list has #{length(list)} elements; the map allows #{options[:max]}")
+        if length(list) <= max,
+          do: {:ok, list},
+          else: Steps.error(context, "the list has #{length(list)} elements; the map allows #{max}")
 
       {:ok, nil} ->
         {:ok, []}
