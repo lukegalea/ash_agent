@@ -6,7 +6,8 @@ defmodule AshAgent.Mission.Approval do
   What a person's approval of a mission binds, and whether it still holds.
 
   The approval binds `digest/1`: SHA-256 over the RFC 8785 canonical JSON
-  (`AshAgent.Digest`) of the mission's goal, its criteria lock and its envelope:
+  (`AshAgent.Digest`) of the mission's goal, its criteria lock, its envelope, its write
+  scope and the agent version its runs pin:
 
       %{
         "goal" => %{"item" => goal_item, "version" => goal_version, "criteria" => criteria},
@@ -16,13 +17,15 @@ defmodule AshAgent.Mission.Approval do
           "output_tokens" => max_output_tokens,
           "tool_calls" => max_tool_calls,
           "deadline" => deadline
-        }
+        },
+        "write_scope" => write_scope,
+        "agent" => %{"key" => agent_key, "version_id" => agent_version_id}
       }
 
   A change to any of them changes the digest, and an approval over an earlier digest no
-  longer holds (`current?/1`). The write scope and the agent version are not in the digest
-  because no action changes them: a mission that needs another scope or version is a new
-  mission.
+  longer holds (`current?/1`). The fragment has no action that changes the write scope or
+  the agent version, but a host may add one: binding them here makes such a change stale
+  the approval by construction, not by the absence of an action.
   """
 
   @doc "The digest an approval of `mission` binds (see the moduledoc)."
@@ -39,7 +42,9 @@ defmodule AshAgent.Mission.Approval do
         "criteria" => mission.criteria || []
       },
       "criteria_lock" => mission.criteria_lock,
-      "envelope" => envelope(mission)
+      "envelope" => envelope(mission),
+      "write_scope" => mission.write_scope || %{},
+      "agent" => %{"key" => mission.agent_key, "version_id" => mission.agent_version_id}
     }
   end
 
