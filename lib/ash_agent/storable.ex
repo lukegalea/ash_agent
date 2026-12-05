@@ -48,7 +48,10 @@ defmodule AshAgent.Storable do
   defp paths(term, path) when is_map(term) do
     Enum.flat_map(term, fn {k, v} ->
       key = to_string_safe(k)
-      here = if is_binary(k) and String.contains?(k, @nul), do: [join(path ++ [strip(key)])], else: []
+
+      here =
+        if is_binary(k) and String.contains?(k, @nul), do: [join(path ++ [strip(key)])], else: []
+
       here ++ paths(v, path ++ [strip(key)])
     end)
   end

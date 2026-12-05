@@ -353,7 +353,8 @@ defmodule AshAgent.Invocation.Executor do
   end
 
   # A NUL cannot be stored (`AshAgent.Storable`): the result is kept without it.
-  defp completion(summary), do: {:succeed, %{result: AshAgent.Storable.strip(summary)}, :succeeded}
+  defp completion(summary),
+    do: {:succeed, %{result: AshAgent.Storable.strip(summary)}, :succeeded}
 
   defp record_failure(claimed, {_class, code} = classified, opts) do
     max_attempts = Info.max_attempts(claimed.__struct__)
