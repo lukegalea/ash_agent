@@ -408,9 +408,9 @@ defmodule AshAgent.RunTest do
 
       [row] = invocations(run)
       assert {row.status, row.failure_class} == {:rejected, :rejected}
-      assert row.error_code =~ "input.licence_number contains a NUL character"
+      assert row.error_code =~ "licence_number contains a NUL character"
       # Stored without the NUL, so the refusal itself could be recorded.
-      assert row.args["input"]["licence_number"] == "RN-1"
+      assert row.args["licence_number"] == "RN-1"
 
       assert {:ok, :completed} = step(run)
 
@@ -418,7 +418,7 @@ defmodule AshAgent.RunTest do
       [tool] = for(%{role: :tool} = message <- second.messages, do: message)
       assert tool.tool_call_id == "call_nul"
       assert %{"error" => "not run: rejected", "errors" => [error]} = Jason.decode!(text(tool))
-      assert error["path"] == "input.licence_number"
+      assert error["path"] == "licence_number"
       assert error["message"] =~ "send the call again without it"
     end
 

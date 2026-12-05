@@ -736,7 +736,17 @@ defmodule AshAgent.Run.Stepper do
     do: "Postgrex.Error #{code}"
 
   defp cause(%{errors: [first | _]}), do: cause(first)
-  defp cause(%{error: inner}) when is_map(inner) or is_exception(inner), do: cause(inner)
+  defp cause(%{error: inner}) when is_map(inner), do: cause(inner)
+
+  # Ash keeps an unknown error as its message only; a database error's message starts
+  # with its SQLSTATE and condition, which is all that is taken from it.
+  defp cause(%{__struct__: module, error: inner}) when is_binary(inner) do
+    case Regex.run(~r/\bERROR [0-9A-Z]{5} \(([a-z_]+)\)/, inner) do
+      [_, condition] -> "Postgrex.Error #{condition}"
+      nil -> inspect(module)
+    end
+  end
+
   defp cause(%{__struct__: module}), do: inspect(module)
   defp cause(_error), do: "unknown"
 
