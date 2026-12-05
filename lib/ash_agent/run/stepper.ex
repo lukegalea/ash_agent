@@ -706,10 +706,7 @@ defmodule AshAgent.Run.Stepper do
   # A refused step write that fails the run is logged in full: the row keeps only its
   # class and code (`fail_with/3`), and a host's own records may say nothing more.
   defp log_refused(run, error) do
-    Logger.error(
-      "agent run #{run.id}: step write refused: " <>
-        if(is_exception(error), do: Exception.message(error), else: inspect(error))
-    )
+    Logger.error("agent run #{run.id}: step write refused: " <> Exception.message(error))
   end
 
   defp write(run, input, opts) do
