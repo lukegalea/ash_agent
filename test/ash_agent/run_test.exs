@@ -392,6 +392,68 @@ defmodule AshAgent.RunTest do
              }
     end
 
+    # A model can send `\\u0000` inside a tool call's JSON arguments, which decodes to a NUL
+    # that PostgreSQL cannot store: the request is refused like any argument that does not
+    # fit, the run keeps going, and the model is told what to fix.
+    test "a tool call whose arguments hold a NUL is refused at request time; the run continues",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_nul", "RN-" <> <<0>> <> "1")]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+
+      [row] = invocations(run)
+      assert {row.status, row.failure_class} == {:rejected, :rejected}
+      assert row.error_code =~ "licence_number contains a NUL character"
+      # Stored without the NUL, so the refusal itself could be recorded.
+      assert row.args["licence_number"] == "RN-1"
+
+      assert {:ok, :completed} = step(run)
+
+      [_first, second] = ScriptedModel.requests()
+      [tool] = for(%{role: :tool} = message <- second.messages, do: message)
+      assert tool.tool_call_id == "call_nul"
+      assert %{"error" => "not run: rejected", "errors" => [error]} = Jason.decode!(text(tool))
+      assert error["path"] == "licence_number"
+      assert error["message"] =~ "send the call again without it"
+    end
+
+    # A step write refused by the database fails the run, and the run says why without
+    # its log: the error's kind and SQLSTATE condition, never its message.
+    test "a refused step write fails the run with its cause recorded", %{nurse: nurse} do
+      Repo.query!("""
+      CREATE FUNCTION refuse_sentinel_step() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.parts::text LIKE '%SYNTHETIC-REFUSE-STEP%' THEN
+          RAISE EXCEPTION 'refused by test trigger' USING ERRCODE = '22P05';
+        END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql
+      """)
+
+      Repo.query!("""
+      CREATE TRIGGER refuse_sentinel_step BEFORE INSERT ON agent_steps
+      FOR EACH ROW EXECUTE FUNCTION refuse_sentinel_step()
+      """)
+
+      ScriptedModel.script!([{:text, "SYNTHETIC-REFUSE-STEP"}])
+      run = start!(nurse)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, :failed} = step(run)
+        end)
+
+      assert %{status: :failed, failure_class: :permanent, error_code: code} = reload(run)
+      assert code == "error: Postgrex.Error untranslatable_character"
+      assert log =~ "agent run #{run.id}: step write refused"
+      assert log =~ "refused by test trigger"
+    end
+
     test "a governed call is an invocation the run waits for; its recorded result is what the model reads",
          %{nurse: nurse} do
       ScriptedModel.script!([

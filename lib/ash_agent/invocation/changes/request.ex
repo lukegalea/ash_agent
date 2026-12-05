@@ -136,7 +136,22 @@ defmodule AshAgent.Invocation.Changes.Request do
 
   defp mode(_changeset, _lineage), do: {:ok, :live}
 
+  # Arguments holding a NUL character cannot be stored (`AshAgent.Storable`): the
+  # request is refused like any argument that does not fit, and its row keeps the
+  # arguments with the NUL removed, so the refusal itself can be recorded.
   defp route(changeset, target, mode, args, context) do
+    case AshAgent.Storable.nul_paths(args) do
+      [] ->
+        route_storable(changeset, target, mode, args, context)
+
+      paths ->
+        changeset
+        |> put_args(AshAgent.Storable.strip(args))
+        |> reject(:invalid_arguments, Enum.map(paths, &nul_error/1))
+    end
+  end
+
+  defp route_storable(changeset, target, mode, args, context) do
     opts = Ash.Context.to_opts(context, tenant: changeset.tenant)
 
     case Target.prepare(target, args, opts) do
@@ -217,6 +232,21 @@ defmodule AshAgent.Invocation.Changes.Request do
       error_code: error_code(code, errors)
     })
     |> put_details(%{"errors" => Enum.map(errors, &details/1)})
+  end
+
+  defp nul_error(path),
+    do: %{
+      path: path,
+      message:
+        "#{path} contains a NUL character (\\u0000), which cannot be stored; " <>
+          "send the call again without it"
+    }
+
+  # The attribute, or the argument a host that encrypts it reads (as `put_details/2`).
+  defp put_args(changeset, args) do
+    if Ash.Resource.Info.attribute(changeset.resource, :args),
+      do: Ash.Changeset.force_change_attribute(changeset, :args, args),
+      else: Ash.Changeset.force_set_argument(changeset, :args, args)
   end
 
   # Only the request's own refusal writes `rejection_details`: whatever a caller passed

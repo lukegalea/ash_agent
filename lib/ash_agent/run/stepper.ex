@@ -52,7 +52,10 @@ defmodule AshAgent.Run.Stepper do
   A model call that fails, or a profile the host cannot use now, records nothing more:
   the run stays `running` until its lease expires and `recover` queues it again. A
   record refused because the lease moved on ends the step as `:superseded`, having
-  changed nothing.
+  changed nothing. A record refused for any other reason is logged in full and fails
+  the run with its error's class; an error no class names is recorded as
+  `"error: <kind>"` (the innermost exception's module, and a database error's SQLSTATE
+  condition), never with its message.
 
   Every function returns `{:ok, outcome}` with `outcome` one of `outcomes/0`.
   `opts` carry the actor and tenant the run's rows are read and written with: the
@@ -686,11 +689,24 @@ defmodule AshAgent.Run.Stepper do
 
       {:error, error} ->
         cond do
-          lost?(error) -> {:stop, {:ok, :superseded}}
-          input[:outcome] == :failed -> {:stop, {:error, error}}
-          true -> {:stop, fail_with(run, error, opts)}
+          lost?(error) ->
+            {:stop, {:ok, :superseded}}
+
+          input[:outcome] == :failed ->
+            log_refused(run, error)
+            {:stop, {:error, error}}
+
+          true ->
+            log_refused(run, error)
+            {:stop, fail_with(run, error, opts)}
         end
     end
+  end
+
+  # A refused step write that fails the run is logged in full: the row keeps only its
+  # class and code (`fail_with/3`), and a host's own records may say nothing more.
+  defp log_refused(run, error) do
+    Logger.error("agent run #{run.id}: step write refused: " <> Exception.message(error))
   end
 
   defp write(run, input, opts) do
@@ -703,8 +719,33 @@ defmodule AshAgent.Run.Stepper do
     {class, code} = Failure.classify(error)
     class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
 
-    fail(run, class, code, opts)
+    fail(run, class, with_cause(code, error), opts)
   end
+
+  # An error no class names (`"error"`) keeps what kind of error it was, so a failed run
+  # says why without its log: the innermost exception's module, and for a database
+  # error its SQLSTATE condition (`"error: Postgrex.Error untranslatable_character"`).
+  # Never the error's message, which may quote the data being written.
+  defp with_cause("error", error), do: String.slice("error: " <> cause(error), 0, 256)
+  defp with_cause(code, _error), do: code
+
+  defp cause(%{__struct__: Postgrex.Error, postgres: %{code: code}}) when is_atom(code),
+    do: "Postgrex.Error #{code}"
+
+  defp cause(%{errors: [first | _]}), do: cause(first)
+  defp cause(%{error: inner}) when is_map(inner), do: cause(inner)
+
+  # Ash keeps an unknown error as its message only; a database error's message starts
+  # with its SQLSTATE and condition, which is all that is taken from it.
+  defp cause(%{__struct__: module, error: inner}) when is_binary(inner) do
+    case Regex.run(~r/\bERROR [0-9A-Z]{5} \(([a-z_]+)\)/, inner) do
+      [_, condition] -> "Postgrex.Error #{condition}"
+      nil -> inspect(module)
+    end
+  end
+
+  defp cause(%{__struct__: module}), do: inspect(module)
+  defp cause(_error), do: "unknown"
 
   defp fail(run, class, code, opts),
     do: record(run, %{outcome: :failed, failure_class: class, error_code: code}, opts)
