@@ -171,3 +171,10 @@ end
    `:uncertain`, never `:succeeded`.
 7. Keep sealed content out of entries: no arguments, results, messages or judged text in `summary`. Set `recorded?`
    to `false` when the record's content was erased or its telemetry never arrived.
+
+## Lineage of what an agent produced
+
+When an action an agent run calls records something (a finding, a judgment, a verification), stamp it with
+`AshAgent.Lineage.from_context(input.context)` (or `changeset.context`). It names the run, step, tool call and
+invocation, or only the run for a direct governed read, and is `nil` outside an agent run. Do not parse
+`invocation_key` yourself: its form belongs to the package.
