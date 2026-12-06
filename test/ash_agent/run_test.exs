@@ -215,19 +215,23 @@ defmodule AshAgent.RunTest do
   end
 
   describe "trying a draft" do
-    defp draft!(instructions) do
+    defp draft!(instructions, limits \\ %{}) do
       Domain.create_agent_draft!(%{
         key: @agent,
         instructions: instructions,
         model_profile: "in_zone",
         toolset: [],
-        limits: %{
-          max_steps: 3,
-          max_tool_calls: 3,
-          deadline: 600,
-          token_budget: 10_000,
-          max_repairs: 1
-        }
+        limits:
+          Map.merge(
+            %{
+              max_steps: 3,
+              max_tool_calls: 3,
+              deadline: 600,
+              token_budget: 10_000,
+              max_repairs: 1
+            },
+            limits
+          )
       })
     end
 
@@ -1091,6 +1095,145 @@ defmodule AshAgent.RunTest do
              })
 
       assert AshAgent.Invocation.Changes.Claim.runs?(%{mode: :live, effects: %{}})
+    end
+  end
+
+  describe "an empty turn" do
+    # A turn with no tool call and no text cannot be an answer: the model was, as far as the
+    # run can tell, still working. It is called again before the answer-repair path, which
+    # would tell it to answer with text, and each retry is a repair of the version's budget.
+
+    defp empty_events(run_id) do
+      :telemetry.attach(
+        "empty-turn-#{run_id}",
+        [:ash_agent, :run, :empty_turn],
+        fn _event, measurements, metadata, test ->
+          send(test, {:empty_turn, measurements, metadata})
+        end,
+        self()
+      )
+
+      on_exit(fn -> :telemetry.detach("empty-turn-#{run_id}") end)
+    end
+
+    defp three_repairs!(nurse) do
+      published!()
+      draft = draft!("Answer in one line.", %{max_repairs: 3, max_steps: 10})
+      try!(nurse, draft)
+    end
+
+    test "the single retry carries a nudge naming the problem, and the run carries on", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:text, ~s({"missing": 0})}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert %{status: :queued, repair_count: 1} = reload(run)
+      assert {:ok, :completed} = step(run)
+
+      assert [first, second] = ScriptedModel.requests()
+      assert length(second.messages) == length(first.messages) + 1
+      assert %{role: :user} = nudge = List.last(second.messages)
+      assert text(nudge) =~ "no tool call and no text"
+      refute text(nudge) =~ "could not be read as"
+      assert reload(run).output == %{"value" => %{"missing" => 0}}
+      assert [:user, :assistant] = Enum.map(steps(run), & &1.role)
+    end
+
+    test "earlier retries repeat the call unchanged, and only the last one adds the nudge", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([
+        {:empty, :tool_calls},
+        {:empty, :tool_calls},
+        {:empty, :tool_calls},
+        {:text, ~s({"missing": 0})}
+      ])
+
+      run = three_repairs!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :completed} = step(run)
+
+      assert [one, two, three, four] = ScriptedModel.requests()
+      assert two.messages == one.messages
+      assert three.messages == one.messages
+      assert length(four.messages) == length(one.messages) + 1
+      assert text(List.last(four.messages)) =~ "no tool call and no text"
+      # The empty turns are not recorded; the nudge and the answer are.
+      assert [:user, :assistant] = Enum.map(steps(run), & &1.role)
+    end
+
+    test "past the budget the run fails as empty_turn, not as an uncastable answer", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:empty, :tool_calls}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+
+      assert %{status: :failed, failure_class: :rejected, error_code: "empty_turn"} = reload(run)
+    end
+
+    test "an empty turn that reports stop is handled the same way: the run cannot tell them apart",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :stop}, {:empty, :stop}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+      assert %{error_code: "empty_turn"} = reload(run)
+    end
+
+    test "a text answer that does not cast is still repaired as an answer", %{nurse: nurse} do
+      Application.put_env(:ash_agent, :check_reader_output, :integer)
+      ScriptedModel.script!([{:text, "many"}, {:text, "still many"}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+      assert %{error_code: "output_uncastable"} = reload(run)
+    end
+
+    test "every retried call is counted: tokens, model calls and the repair", %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:empty, :tool_calls}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert %{prompt_tokens_used: 40, output_tokens_used: 8, repair_count: 1} = reload(run)
+      assert {:ok, :failed} = step(run)
+      assert %{prompt_tokens_used: 80, output_tokens_used: 16, tool_call_count: 0} = reload(run)
+    end
+
+    test "each empty turn emits an event saying what became of it", %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:empty, :tool_calls}])
+      run = start!(nurse)
+      empty_events(run.id)
+
+      assert {:ok, :queued} = step(run)
+
+      assert_receive {:empty_turn, %{count: 1, output_tokens: 8},
+                      %{run_id: run_id, action: :nudge, repairs: 1}}
+
+      assert run_id == run.id
+
+      assert {:ok, :failed} = step(run)
+      assert_receive {:empty_turn, %{count: 1}, %{run_id: ^run_id, action: :failed, repairs: 1}}
+    end
+
+    test "a run whose model answers with a tool call after an empty turn goes on to its tools",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:tools, [record_call("call-1", "RN-1")]}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :waiting} = step(run)
+      assert [%{status: status}] = invocations(run)
+      assert status in [:ready, :succeeded]
     end
   end
 
