@@ -286,7 +286,12 @@ defmodule AshAgent.Invocation.Executor do
     base = %{
       invocation_id: invocation.id,
       invocation_key: invocation.invocation_key,
-      lease_epoch: invocation.lease_epoch
+      lease_epoch: invocation.lease_epoch,
+      # The run, step and tool call the invocation was requested from, as stored with it:
+      # what `AshAgent.Lineage` reads. Not parsed out of the key, which a requester chooses.
+      run_id: Map.get(invocation, :run_id),
+      step_seq: Map.get(invocation, :step_seq),
+      tool_call_id: Map.get(invocation, :tool_call_id)
     }
 
     case invocation.__metadata__[:lease_token] do
