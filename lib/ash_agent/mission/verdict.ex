@@ -23,13 +23,58 @@ defmodule AshAgent.Mission.Verdict do
             "reasons" => ["…"]}
         ]
       }
+
+  ## The verdict event
+
+  Every time a run under a mission is moved on a verdict, `[:ash_agent, :mission, :verdict]`
+  (`event/0`) is emitted with `:telemetry.execute/3`, after the write that records it, so
+  a host can route or report on the verdict and not just the run's status. Measurements:
+  `system_time`. Metadata is identifiers and the verdict only: never the run itself, its
+  input or output, a tool call's arguments or a criterion's evidence, so a handler that
+  logs or forwards the event leaks none of them (read the run by its id for those).
+  A handler that raises is isolated by `:telemetry`: the run is not affected. Metadata:
+
+    * `run_id` and `mission_id`: the run and its mission;
+    * `verdict`: the run's verdict (`met`, `not_met`, `insufficient` or `review`; a verdict
+      that is none of these is `insufficient`, never `met`);
+    * `outcome`: the status the write moved the run to (`:completed`, `:queued` for a repair
+      turn, `:failed`, or `:waiting` on a person);
+    * `source`: `:done_condition` when the done-condition decided, `:decision` when a person
+      decided a run waiting on review (`decide`). The decision is in the run's verdict, as
+      `"decision"`.
+
+  A write that is refused (a lease lost, a decision that no longer applies) emits nothing.
   """
+
+  @event [:ash_agent, :mission, :verdict]
 
   @verdicts ~w(met not_met insufficient review attested unreachable retired)
   @passing ~w(met attested)
 
   @typedoc "One criterion's verdict."
   @type entry :: %{String.t() => term()}
+
+  @doc "The telemetry event a verdict is emitted as (see the moduledoc)."
+  @spec event() :: [atom()]
+  def event, do: @event
+
+  @doc """
+  Emits the verdict event for `run`, just recorded under a verdict, from `source`
+  (`:done_condition` or `:decision`).
+  """
+  @spec emit(struct(), :done_condition | :decision) :: :ok
+  def emit(run, source) when source in [:done_condition, :decision] do
+    :telemetry.execute(@event, %{system_time: System.system_time()}, %{
+      run_id: run.id,
+      mission_id: run.mission_id,
+      verdict: normal(recorded_verdict(run.verdict)),
+      outcome: run.status,
+      source: source
+    })
+  end
+
+  defp recorded_verdict(%{"verdict" => verdict}), do: verdict
+  defp recorded_verdict(_none), do: nil
 
   @doc "Every verdict of the vocabulary."
   @spec verdicts() :: [String.t()]

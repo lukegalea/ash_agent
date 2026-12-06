@@ -15,14 +15,16 @@ defmodule AshAgent.Run.Changes.Decide do
   Deciding is a person-only act (`AshAgent.Mission.Person`): an automation principal, or a
   decision asked for from inside an agent's work, is refused. The decision, its note, who
   made it (`"by"`, the principal) and when are added to the run's `verdict` as
-  `"decision"`, beside the verdict the person decided on.
+  `"decision"`, beside the verdict the person decided on, and the verdict event
+  (`AshAgent.Mission.Verdict`) is emitted with `source: :decision` once the decision is
+  committed.
   """
 
   use Ash.Resource.Change
 
   require Ash.Expr
 
-  alias AshAgent.Mission.Person
+  alias AshAgent.Mission.{Person, Verdict}
   alias AshAgent.Run.Changes.{CancelInvocations, RecordStep}
   alias AshAgent.Run.{Enqueue, Info, Journal}
 
@@ -48,6 +50,14 @@ defmodule AshAgent.Run.Changes.Decide do
       end)
     end)
     |> decided(decision, note, context)
+    |> Ash.Changeset.after_transaction(fn
+      _changeset, {:ok, run} ->
+        Verdict.emit(run, :decision)
+        {:ok, run}
+
+      _changeset, other ->
+        other
+    end)
   end
 
   defp decided(changeset, :accept, _note, _context) do
