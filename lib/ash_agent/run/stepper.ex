@@ -221,15 +221,19 @@ defmodule AshAgent.Run.Stepper do
     end
   end
 
+  # The call's id is stored as the journal and the invocation keep it (`AshAgent.Storable`),
+  # so a NUL in it reads back as the same id on every path.
   defp settle(call, acc, run, toolset, actor, seqs, opts) do
+    id = AshAgent.Storable.mark(call.id)
+
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
-        add_result(acc, call.id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
+        add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
 
       %{in_loop?: false} = tool ->
-        seq = Map.get(seqs, call.id)
+        seq = Map.get(seqs, id)
 
-        case invocation(run, invocation_key(run, seq, call.id), opts) do
+        case invocation(run, invocation_key(run, seq, id), opts) do
           nil ->
             %{
               acc
@@ -238,7 +242,7 @@ defmodule AshAgent.Run.Stepper do
 
           %{status: status} = row when status in @final_invocation ->
             acc
-            |> add_result(call.id, content(row, opts))
+            |> add_result(id, content(row, opts))
             |> taint(row)
 
           _open ->
@@ -246,7 +250,7 @@ defmodule AshAgent.Run.Stepper do
         end
 
       nil ->
-        add_result(acc, call.id, Jason.encode!(%{error: "this tool is not offered"}))
+        add_result(acc, id, Jason.encode!(%{error: "this tool is not offered"}))
     end
   end
 
@@ -264,7 +268,7 @@ defmodule AshAgent.Run.Stepper do
 
   defp request(tool, call, seq) do
     %{
-      tool_call_id: call.id,
+      tool_call_id: AshAgent.Storable.mark(call.id),
       step_seq: seq,
       target: tool.target,
       args: Toolset.args(tool, call.arguments)

@@ -465,6 +465,21 @@ defmodule AshAgent.RunTest do
       refute inspect(reload(run).output) =~ <<0>>
     end
 
+    test "a NUL in the id of a call to an offered governed tool does not fail the run",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_" <> <<0>> <> "1", "RN-1")]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+
+      # The id is kept as the journal keeps it: marked, never dropped.
+      assert [%{tool_call_id: "call_\\u00001"}] = invocations(run)
+    end
+
     test "a NUL in a tool call's name or id does not fail the run", %{nurse: nurse} do
       ScriptedModel.script!([
         {:tools, [{"call_" <> <<0>> <> "1", "no_such_" <> <<0>> <> "tool", %{"input" => %{}}}]},
