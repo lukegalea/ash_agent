@@ -29,11 +29,14 @@ defmodule AshAgent.Mission.Verdict do
   Every time a run under a mission is moved on a verdict, `[:ash_agent, :mission, :verdict]`
   (`event/0`) is emitted with `:telemetry.execute/3`, after the write that records it, so
   a host can route or report on the verdict and not just the run's status. Measurements:
-  `system_time`. Metadata:
+  `system_time`. Metadata is identifiers and the verdict only: never the run itself, its
+  input or output, a tool call's arguments or a criterion's evidence, so a handler that
+  logs or forwards the event leaks none of them (read the run by its id for those).
+  A handler that raises is isolated by `:telemetry`: the run is not affected. Metadata:
 
-    * `run`: the run as recorded, its `verdict` included;
-    * `mission_id`: the run's mission;
-    * `verdict`: the run's verdict (`met`, `not_met`, `insufficient` or `review`);
+    * `run_id` and `mission_id`: the run and its mission;
+    * `verdict`: the run's verdict (`met`, `not_met`, `insufficient` or `review`; a verdict
+      that is none of these is `insufficient`, never `met`);
     * `outcome`: the status the write moved the run to (`:completed`, `:queued` for a repair
       turn, `:failed`, or `:waiting` on a person);
     * `source`: `:done_condition` when the done-condition decided, `:decision` when a person
@@ -62,13 +65,16 @@ defmodule AshAgent.Mission.Verdict do
   @spec emit(struct(), :done_condition | :decision) :: :ok
   def emit(run, source) when source in [:done_condition, :decision] do
     :telemetry.execute(@event, %{system_time: System.system_time()}, %{
-      run: run,
+      run_id: run.id,
       mission_id: run.mission_id,
-      verdict: normal(run.verdict && run.verdict["verdict"]),
+      verdict: normal(recorded_verdict(run.verdict)),
       outcome: run.status,
       source: source
     })
   end
+
+  defp recorded_verdict(%{"verdict" => verdict}), do: verdict
+  defp recorded_verdict(_none), do: nil
 
   @doc "Every verdict of the vocabulary."
   @spec verdicts() :: [String.t()]
