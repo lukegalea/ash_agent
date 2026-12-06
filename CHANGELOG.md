@@ -63,6 +63,14 @@ Requires Elixir 1.20 or later.
 
 ### Fixes:
 
+- A NUL character (`\u0000`) a model writes no longer fails the run: PostgreSQL cannot store it. A governed tool
+  call whose arguments hold one (in a value, a nested value or a key) is refused at request time, the row names the
+  path, and the model can send the call again. In what is only a record (a journaled message, a tool call's name
+  or id, the answer, a tool result, an invocation's result) each NUL is stored as the text `\u0000`, never dropped
+  silently (`AshAgent.Storable.mark/1`). A step write the database refuses for any other reason is logged and fails
+  the run with its error's class, or `"error: <kind>"` (the exception's module and a database error's SQLSTATE
+  condition, never its message).
+
 - `approval_posture` takes `tenant_attribute`: the attribute of the row whose value is the tenant its
   `AshAgent.Approval.Authority` is asked about for a posture change, defaulting to the resource's primary key
   when that is a single attribute (a resource without one names an attribute; the compile-time check refuses a
