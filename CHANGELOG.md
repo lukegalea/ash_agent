@@ -72,7 +72,12 @@ Requires Elixir 1.20 or later.
   (`{"path": "x"}`), are read as the action's inputs when every top-level key is one of its inputs or one of the
   tool's own controls; any other key refuses the call and says the inputs go under `input`, where before the call
   was read as having no inputs and refused for missing ones. In-loop reads read their arguments the same way.
-  `AshAgent.Run.Toolset` gains `normalize/2`, `request_args/2` and `refusal/1`; `args/2` keeps its return.
+  A governed call is requested from the text the model sent, read strictly, never from the loop's reading of it: the
+  loop closes what a cut-off text left open, strips code fences and trailing commas, and reads text it cannot repair
+  as no arguments, so a call could have been requested with arguments the model never wrote. Such a call is now
+  answered too. (An in-loop read still receives the loop's reading of its arguments.) The keys a refusal names are
+  few and cut short. `AshAgent.Run.Toolset` gains `normalize/2`, `request_args/2`, `sent/1` and `refusal/1`; `args/2`
+  keeps its return.
 
 - A NUL character (`\u0000`) a model writes no longer fails the run: PostgreSQL cannot store it. A governed tool
   call whose arguments hold one (in a value, a nested value or a key) is refused at request time, the row names the

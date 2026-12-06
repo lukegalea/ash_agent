@@ -187,9 +187,16 @@ defmodule AshAgent.Run.Stepper do
     settled =
       messages
       |> AshAi.ToolLoop.pending_tool_calls()
-      |> Enum.reduce(%{results: [], invoke: [], open?: false, tainted?: false}, fn call, acc ->
-        settle(call, acc, run, toolset, actor, seqs, opts)
-      end)
+      |> Enum.reduce(
+        %{
+          results: [],
+          invoke: [],
+          open?: false,
+          tainted?: false,
+          sent: Toolset.sent(messages)
+        },
+        fn call, acc -> settle(call, acc, run, toolset, actor, seqs, opts) end
+      )
 
     result_steps = Enum.map(settled.results, &Journal.step(&1, nil))
     taint = if settled.tainted?, do: %{tainted: true}, else: %{}
@@ -228,6 +235,7 @@ defmodule AshAgent.Run.Stepper do
 
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
+        call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
         add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
 
       %{in_loop?: false} = tool ->
@@ -235,7 +243,7 @@ defmodule AshAgent.Run.Stepper do
 
         case invocation(run, invocation_key(run, seq, id), opts) do
           nil ->
-            case Toolset.request_args(tool, call.arguments) do
+            case Toolset.request_args(tool, Map.get(acc.sent, call.id, call.arguments)) do
               {:ok, args} ->
                 %{acc | invoke: acc.invoke ++ [request(tool, call, seq, args)]}
 
@@ -244,7 +252,7 @@ defmodule AshAgent.Run.Stepper do
               # would write an invocation whose `args` is not a map, and the whole step's
               # write would be refused.
               {:error, messages} ->
-                add_result(acc, call.id, Toolset.refusal(messages))
+                add_result(acc, id, Toolset.refusal(messages))
             end
 
           %{status: status} = row when status in @final_invocation ->
@@ -275,11 +283,13 @@ defmodule AshAgent.Run.Stepper do
 
   # The governed calls a step stopped at: those to request, and the answers for those
   # whose arguments cannot be read (`Toolset.request_args/2`).
-  defp requests(calls, toolset, seq) do
+  defp requests(calls, toolset, seq, messages) do
+    sent = Toolset.sent(messages)
+
     Enum.reduce(calls, {[], []}, fn call, {invoke, answers} ->
       tool = Toolset.lookup(toolset, call.name)
 
-      case Toolset.request_args(tool, call.arguments) do
+      case Toolset.request_args(tool, Map.get(sent, call.id, call.arguments)) do
         {:ok, args} ->
           {invoke ++ [request(tool, call, seq, args)], answers}
 
@@ -530,7 +540,9 @@ defmodule AshAgent.Run.Stepper do
 
     cond do
       result.status == :awaiting_approval ->
-        {calls, answers} = requests(result.pending_approvals, toolset, acc.turn_seq)
+        {calls, answers} =
+          requests(result.pending_approvals, toolset, acc.turn_seq, result.messages)
+
         steps = Enum.map(answers, &Journal.step(&1, nil))
 
         # A call whose arguments cannot be read is answered in the same write that records

@@ -8,6 +8,8 @@ defmodule AshAgent.Run.ToolArgumentsTest do
   """
   use AshAgent.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   require Ash.Query
 
   alias AshAgent.Invocation.Executor
@@ -198,6 +200,238 @@ defmodule AshAgent.Run.ToolArgumentsTest do
 
       [_first, second] = ScriptedModel.requests()
       assert second |> tool_message("call_r") |> text() =~ "must be a JSON object"
+    end
+  end
+
+  describe "calls found after a step (the results path)" do
+    # A worker that died after the model's turn was recorded and before its calls were:
+    # the next step finds the calls in the journal with no invocation, and settles them.
+    defp journal_calls!(run, calls) do
+      {:ok, due} = Stepper.due(Run, run.id, machinery())
+      {:ok, claimed} = Stepper.claim(due, machinery())
+
+      parts =
+        for {id, arguments} <- calls,
+            do: %{
+              "type" => "tool_call",
+              "id" => id,
+              "name" => @record,
+              "arguments" => arguments
+            }
+
+      step = %{
+        role: :assistant,
+        parts: [%{"type" => "step"} | parts],
+        tool_calls: for({id, _} <- calls, do: %{"id" => id, "name" => @record})
+      }
+
+      {:ok, _} =
+        Domain.record_step(
+          claimed,
+          %{epoch: claimed.lease_epoch, outcome: :queued, steps: [step]},
+          machinery()
+        )
+
+      :ok
+    end
+
+    test "arguments that cannot be read are answered there too, never requested", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"recorded": 0})}])
+      run = start!(nurse)
+
+      journal_calls!(run, [
+        {"call_bad", Jason.encode!(%{"input" => @garbled})},
+        {"call_ok", Jason.encode!(%{"input" => good_input()})}
+      ])
+
+      assert {:ok, :waiting} = step(run)
+      assert [row] = invocations(run)
+      assert row.tool_call_id == "call_ok"
+      assert row.args == good_input()
+
+      execute!(row)
+      assert {:ok, :completed} = step(run)
+
+      [request] = ScriptedModel.requests()
+      assert %{"error" => "not run: rejected"} = refusal(request, "call_bad")
+    end
+
+    test "every call refused there: nothing is requested and the model reads why", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"recorded": 0})}])
+      run = start!(nurse)
+      journal_calls!(run, [{"call_bad", "{not json"}, {"call_list", ~s({"input": [1]})}])
+      assert {:ok, :completed} = step(run)
+      assert invocations(run) == []
+
+      [request] = ScriptedModel.requests()
+      assert %{"errors" => [%{"message" => m1}]} = refusal(request, "call_bad")
+      assert m1 =~ "not valid JSON"
+      assert %{"errors" => [%{"message" => m2}]} = refusal(request, "call_list")
+      assert m2 =~ "a list"
+    end
+
+    test "flat arguments are read there exactly as on the finish path", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"recorded": 0})}])
+      run = start!(nurse)
+      journal_calls!(run, [{"call_flat", Jason.encode!(good_input())}])
+
+      assert {:ok, :waiting} = step(run)
+      assert [%{args: args}] = invocations(run)
+      assert args == good_input()
+    end
+  end
+
+  describe "a refused call is bounded and counted" do
+    test "refused calls count toward the run's tool calls, like requested ones", %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools,
+         [{"call_a", @record, %{"input" => @garbled}}, {"call_b", @record, %{"input" => [1]}}]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+      assert {:ok, :queued} = step(run)
+      assert %{tool_call_count: 2} = Domain.get_run!(run.id)
+    end
+
+    test "a model that only sends unreadable calls is stopped by the run's step limit",
+         %{nurse: nurse} do
+      ScriptedModel.script!(
+        for n <- 1..20, do: {:tools, [{"call_#{n}", @record, %{"input" => @garbled}}]}
+      )
+
+      run = start!(nurse)
+
+      outcomes =
+        Enum.reduce_while(1..20, [], fn _, acc ->
+          case step(run) do
+            {:ok, :queued} -> {:cont, [:queued | acc]}
+            other -> {:halt, [other | acc]}
+          end
+        end)
+
+      assert length(outcomes) <= 7
+      assert %{status: status} = Domain.get_run!(run.id)
+      assert status != :queued
+      assert invocations(run) == []
+    end
+
+    test "the keys a refusal names are few and short, however many or long the call sent" do
+      stray = for n <- 1..50, into: %{}, do: {String.duplicate("k", 5_000) <> "#{n}", n}
+
+      assert {:error, [message]} = Toolset.normalize(tool(), stray)
+      assert byte_size(message) < 600
+
+      assert byte_size(Toolset.refusal([message])) < 1_500
+      assert message =~ "more"
+    end
+
+    test "a NUL in flat arguments is refused at request time, and the run goes on",
+         %{nurse: nurse} do
+      flat = %{good_input() | "licence_number" => "RN-" <> <<0>> <> "1"}
+
+      ScriptedModel.script!([
+        {:tools, [{"call_nul", @record, flat}]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+      assert {:ok, :waiting} = step(run)
+
+      assert [row] = invocations(run)
+      assert {row.status, row.failure_class} == {:rejected, :rejected}
+      assert row.args["licence_number"] == "RN-\\u00001"
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "a NUL in a flat key is named visibly and cannot reach a record" do
+      assert {:error, [message]} = Toolset.normalize(tool(), %{("k" <> <<0>>) => 1})
+      refute message =~ <<0>>
+    end
+  end
+
+  describe "text the model sent that is not an object, as a provider streams it" do
+    # A loop hands a call over with its arguments already decoded, and the decoding is
+    # forgiving (it closes what was cut off, reads what it cannot repair as no arguments).
+    # None of that is what the model sent: such a call is answered, never requested.
+    for {label, text} <- [
+          garbage: "{not json",
+          cut_off: ~s({"input": {"licence_number": "RN-1", "clinician_name": "SYNTHETIC Dana),
+          trailing_comma:
+            ~s({"input": {"licence_number": "RN-1", "clinician_name": "SYNTHETIC Dana Reyes",}}),
+          code_fence:
+            "```json\n" <>
+              ~s({"input": {"licence_number": "RN-1", "clinician_name": "X"}}) <> "\n```",
+          list: ~s([{"licence_number": "RN-1"}])
+        ] do
+      @text text
+
+      test "#{label} is answered, and nothing is requested or run", %{nurse: nurse} do
+        ScriptedModel.script!([
+          {:streamed_tools, [{"call_text", @record, @text}]},
+          {:text, ~s({"recorded": 0})}
+        ])
+
+        run = start!(nurse)
+        capture_log(fn -> assert {:ok, :queued} = step(run) end)
+
+        assert invocations(run) == []
+        assert Ash.read!(CredentialCheck, authorize?: false) == []
+        assert {:ok, :completed} = step(run)
+
+        [_first, second] = ScriptedModel.requests()
+
+        assert %{"error" => "not run: rejected", "errors" => [%{"message" => message}]} =
+                 refusal(second, "call_text")
+
+        assert message =~ "JSON"
+        refute message =~ "RN-1"
+      end
+    end
+
+    test "text that parses as an object is read as sent", %{nurse: nurse} do
+      text = Jason.encode!(%{"input" => good_input()})
+
+      ScriptedModel.script!([
+        {:streamed_tools, [{"call_text", @record, text}]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+      assert {:ok, :waiting} = step(run)
+      assert [%{args: args}] = invocations(run)
+      assert args == good_input()
+    end
+
+    test "a call found after a step is read from what was sent too", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"recorded": 0})}])
+      run = start!(nurse)
+
+      cut_off = ~s({"input": {"licence_number": "RN-1", "clinician_name": "SYNTHETIC Dana)
+      journal_calls!(run, [{"call_cut", cut_off}])
+
+      assert {:ok, :completed} = step(run)
+      assert invocations(run) == []
+    end
+
+    test "a provider's mark that the arguments were lost survives the journal" do
+      call =
+        ReqLLM.ToolCall.new("c1", @record, "{}")
+        |> ReqLLM.ToolCall.put_metadata(%{error: {:args_lost, :json_decode_error}})
+
+      message = ReqLLM.Context.assistant("", tool_calls: [call])
+      assert %{"c1" => :lost} = Toolset.sent([message])
+
+      replayed =
+        [message]
+        |> AshAi.Transcript.to_parts()
+        |> AshAi.Transcript.from_parts()
+        |> Enum.filter(&(&1.role == :assistant))
+
+      assert %{"c1" => :lost} = Toolset.sent(replayed)
+
+      plain = ReqLLM.Context.assistant("", tool_calls: [ReqLLM.ToolCall.new("c2", @record, "{}")])
+      assert %{"c2" => "{}"} = Toolset.sent([plain])
     end
   end
 

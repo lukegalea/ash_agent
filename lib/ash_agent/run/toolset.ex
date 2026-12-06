@@ -158,6 +158,45 @@ defmodule AshAgent.Run.Toolset do
   end
 
   @doc """
+  What the model sent as the arguments of each call of its latest turn, by call id: the
+  text itself, or `:lost` when the provider layer says it could not read that text.
+
+  A loop hands a call over with its arguments already decoded, and the decoding is
+  forgiving: it closes what a cut-off text left open, strips code fences and trailing
+  commas, and reads text it cannot repair as no arguments at all. A governed call is
+  requested from what the model sent, read strictly (`normalize/2`), never from that
+  reading: nothing is run with arguments the model did not write. `messages` end in the
+  turn whose calls are asked about (the loop's messages, or a run's journal).
+  """
+  @spec sent([map()]) :: %{String.t() => String.t() | nil | :lost}
+  def sent(messages) do
+    {_results, rest} =
+      messages |> Enum.reverse() |> Enum.split_while(&(Map.get(&1, :role) == :tool))
+
+    case rest do
+      [%{role: :assistant, tool_calls: [_ | _] = calls} | _] ->
+        for %ReqLLM.ToolCall{id: id, function: function} <- calls, into: %{} do
+          {id,
+           if(lost?(function), do: :lost, else: function[:arguments] || function["arguments"])}
+        end
+
+      _no_calls ->
+        %{}
+    end
+  end
+
+  # ReqLLM marks a call whose arguments it could not read (`{:args_lost, reason}`); a
+  # journal keeps that mark in another shape, so it is looked for by name.
+  defp lost?(function) do
+    metadata = function[:metadata] || function["metadata"] || %{}
+
+    is_map(metadata) and
+      Enum.any?([:error, "error"], fn key ->
+        inspect(Map.get(metadata, key)) =~ "args_lost"
+      end)
+  end
+
+  @doc """
   What the model reads for a call that was refused for its arguments: the same shape as
   a request the invocation itself refused (`error`, `code`, and one entry in `errors`
   for each message), so one refusal reads the same wherever it was made.
@@ -296,6 +335,7 @@ defmodule AshAgent.Run.Toolset do
 
   defp object(arguments) when is_map(arguments), do: {:ok, arguments}
   defp object(nil), do: {:ok, %{}}
+  defp object(:lost), do: {:error, [unreadable()]}
 
   defp object(arguments) when is_binary(arguments) do
     if String.trim(arguments) == "" do
@@ -313,6 +353,10 @@ defmodule AshAgent.Run.Toolset do
 
   defp not_an_object,
     do: ~s(The arguments must be a JSON object, with the action's inputs under "input".)
+
+  defp unreadable,
+    do:
+      ~s(The arguments could not be read: they were cut off or are not valid JSON. Send a JSON object, with the action's inputs under "input".)
 
   defp not_json,
     do:
@@ -342,6 +386,27 @@ defmodule AshAgent.Run.Toolset do
     "`input` must be a JSON object, but it was #{kind}. Resend `input` as a JSON object."
   end
 
+  # The keys a refusal names: a few, each cut short, so a call cannot make its refusal (kept
+  # in the journal and sent back to the model) as large as itself.
+  @named_keys 5
+  @named_chars 40
+
+  defp named(keys) do
+    {shown, more} = Enum.split(keys, @named_keys)
+
+    shown
+    |> Enum.map_join(", ", fn key ->
+      text = inspect(key)
+
+      if String.length(text) > @named_chars,
+        do: String.slice(text, 0, @named_chars) <> "...",
+        else: text
+    end)
+    |> then(fn text ->
+      if more == [], do: text, else: text <> " and #{length(more)} more"
+    end)
+  end
+
   # No "input": the inputs may be at the top level beside the tool's own controls, but
   # only when nothing else is.
   defp flat(_tool, args) when map_size(args) == 0, do: {:ok, Map.put(args, "input", %{})}
@@ -357,7 +422,7 @@ defmodule AshAgent.Run.Toolset do
         {:error,
          [
            "The arguments have top-level key(s) " <>
-             Enum.map_join(stray, ", ", &inspect/1) <>
+             named(stray) <>
              ~s( that are not inputs of this tool. Send the action's inputs as an object under "input", for example {"input": {...}}.)
          ]}
 
