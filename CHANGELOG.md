@@ -63,6 +63,22 @@ Requires Elixir 1.20 or later.
 
 ### Fixes:
 
+- A tool call whose arguments cannot be read no longer fails the run. A governed call whose `input` was a string
+  (or a list, a number, a boolean) became an invocation whose `args` was not a map, so the step's write was refused
+  and the whole run failed as `rejected` (`invalid`), with no cause recorded. Such a call is now answered, like a
+  call to a tool the step did not offer, with what is wrong (`not run: rejected`, `code: invalid_arguments: ...`,
+  one entry in `errors` for each message), and the run goes on; the other calls of the step run as before. A string
+  `input` is refused even when it holds JSON, as ash_ai refuses it in the loop. Arguments sent flat, with no `input`
+  (`{"path": "x"}`), are read as the action's inputs when every top-level key is one of its inputs or one of the
+  tool's own controls; any other key refuses the call and says the inputs go under `input`, where before the call
+  was read as having no inputs and refused for missing ones. In-loop reads read their arguments the same way.
+  A governed call is requested from the text the model sent, read strictly, never from the loop's reading of it: the
+  loop closes what a cut-off text left open, strips code fences and trailing commas, and reads text it cannot repair
+  as no arguments, so a call could have been requested with arguments the model never wrote. Such a call is now
+  answered too. (An in-loop read still receives the loop's reading of its arguments.) The keys a refusal names are
+  few and cut short. `AshAgent.Run.Toolset` gains `normalize/2`, `request_args/2`, `sent/1` and `refusal/1`; `args/2`
+  keeps its return.
+
 - A NUL character (`\u0000`) a model writes no longer fails the run: PostgreSQL cannot store it. A governed tool
   call whose arguments hold one (in a value, a nested value or a key) is refused at request time, the row names the
   path, and the model can send the call again. In what is only a record (a journaled message, a tool call's name

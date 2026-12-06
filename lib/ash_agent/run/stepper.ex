@@ -187,9 +187,16 @@ defmodule AshAgent.Run.Stepper do
     settled =
       messages
       |> AshAi.ToolLoop.pending_tool_calls()
-      |> Enum.reduce(%{results: [], invoke: [], open?: false, tainted?: false}, fn call, acc ->
-        settle(call, acc, run, toolset, actor, seqs, opts)
-      end)
+      |> Enum.reduce(
+        %{
+          results: [],
+          invoke: [],
+          open?: false,
+          tainted?: false,
+          sent: Toolset.sent(messages)
+        },
+        fn call, acc -> settle(call, acc, run, toolset, actor, seqs, opts) end
+      )
 
     result_steps = Enum.map(settled.results, &Journal.step(&1, nil))
     taint = if settled.tainted?, do: %{tainted: true}, else: %{}
@@ -228,6 +235,7 @@ defmodule AshAgent.Run.Stepper do
 
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
+        call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
         add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
 
       %{in_loop?: false} = tool ->
@@ -235,10 +243,17 @@ defmodule AshAgent.Run.Stepper do
 
         case invocation(run, invocation_key(run, seq, id), opts) do
           nil ->
-            %{
-              acc
-              | invoke: acc.invoke ++ [request(tool, call, seq)]
-            }
+            case Toolset.request_args(tool, Map.get(acc.sent, call.id, call.arguments)) do
+              {:ok, args} ->
+                %{acc | invoke: acc.invoke ++ [request(tool, call, seq, args)]}
+
+              # Arguments that cannot be read are answered like a call to a tool the step
+              # did not offer: the model reads why, and the run goes on. Requesting them
+              # would write an invocation whose `args` is not a map, and the whole step's
+              # write would be refused.
+              {:error, messages} ->
+                add_result(acc, id, Toolset.refusal(messages))
+            end
 
           %{status: status} = row when status in @final_invocation ->
             acc
@@ -266,12 +281,30 @@ defmodule AshAgent.Run.Stepper do
 
   defp taint(acc, _row), do: acc
 
-  defp request(tool, call, seq) do
+  # The governed calls a step stopped at: those to request, and the answers for those
+  # whose arguments cannot be read (`Toolset.request_args/2`).
+  defp requests(calls, toolset, seq, messages) do
+    sent = Toolset.sent(messages)
+
+    Enum.reduce(calls, {[], []}, fn call, {invoke, answers} ->
+      tool = Toolset.lookup(toolset, call.name)
+
+      case Toolset.request_args(tool, Map.get(sent, call.id, call.arguments)) do
+        {:ok, args} ->
+          {invoke ++ [request(tool, call, seq, args)], answers}
+
+        {:error, messages} ->
+          {invoke, answers ++ [Journal.tool_result(call.id, Toolset.refusal(messages))]}
+      end
+    end)
+  end
+
+  defp request(tool, call, seq, args) do
     %{
       tool_call_id: AshAgent.Storable.mark(call.id),
       step_seq: seq,
       target: tool.target,
-      args: Toolset.args(tool, call.arguments)
+      args: args
     }
   end
 
@@ -507,16 +540,20 @@ defmodule AshAgent.Run.Stepper do
 
     cond do
       result.status == :awaiting_approval ->
-        calls =
-          Enum.map(result.pending_approvals, fn call ->
-            request(Toolset.lookup(toolset, call.name), call, acc.turn_seq)
-          end)
+        {calls, answers} =
+          requests(result.pending_approvals, toolset, acc.turn_seq, result.messages)
 
-        record(
-          acc.run,
-          Map.merge(counts, %{invocations: calls, outcome: :waiting, blocked_on: :tools}),
-          opts
-        )
+        steps = Enum.map(answers, &Journal.step(&1, nil))
+
+        # A call whose arguments cannot be read is answered in the same write that records
+        # the others' invocations (`results/7` does the same). With nothing left to wait
+        # for, the run goes straight back to the model, which reads why.
+        outcome =
+          if calls == [],
+            do: %{outcome: :queued},
+            else: %{invocations: calls, outcome: :waiting, blocked_on: :tools}
+
+        record(acc.run, counts |> Map.put(:steps, steps) |> Map.merge(outcome), opts)
 
       acc.limit? ->
         record(acc.run, Map.put(counts, :outcome, :queued), opts)
