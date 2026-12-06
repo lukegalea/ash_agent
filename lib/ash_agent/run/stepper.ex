@@ -334,7 +334,9 @@ defmodule AshAgent.Run.Stepper do
             end)
 
           {:fail, class, code, reason} ->
-            Logger.warning("agent run #{run.id}: failed before the model call: #{code} (#{reason})")
+            Logger.warning(
+              "agent run #{run.id}: failed before the model call: #{code} (#{reason})"
+            )
 
             :telemetry.execute([:ash_agent, :run, :fail_fast], %{count: 1}, %{
               run_id: run.id,
@@ -359,9 +361,14 @@ defmodule AshAgent.Run.Stepper do
     if exported?(runtime, :prepare_messages, 2) do
       try do
         case runtime.prepare_messages(run, messages) do
-          {:ok, prepared} when is_list(prepared) -> {:ok, prepared}
-          {:fail, class, code, reason} when is_binary(code) -> {:fail, class, code, to_string(reason)}
-          _other -> {:ok, messages}
+          {:ok, prepared} when is_list(prepared) ->
+            {:ok, prepared}
+
+          {:fail, class, code, reason} when is_binary(code) ->
+            {:fail, class, code, to_string(reason)}
+
+          _other ->
+            {:ok, messages}
         end
       rescue
         error ->

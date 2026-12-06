@@ -75,7 +75,9 @@ defmodule AshAgent.Loop do
   @spec prepare([map()], keyword()) :: result()
   def prepare(messages, opts \\ []) when is_list(messages) do
     window = Keyword.get(opts, :context_window)
-    folded = if window, do: Fold.fold(messages, window, Keyword.get(opts, :fold, [])), else: messages
+
+    folded =
+      if window, do: Fold.fold(messages, window, Keyword.get(opts, :fold, [])), else: messages
 
     verdict =
       case Keyword.get(opts, :guards, []) do

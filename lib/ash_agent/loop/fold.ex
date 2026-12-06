@@ -31,7 +31,11 @@ defmodule AshAgent.Loop.Fold do
     chars =
       Enum.reduce(messages, 0, fn m, acc ->
         calls =
-          m |> Map.get(:tool_calls) |> List.wrap() |> Enum.map(&String.length(inspect(&1))) |> Enum.sum()
+          m
+          |> Map.get(:tool_calls)
+          |> List.wrap()
+          |> Enum.map(&String.length(inspect(&1)))
+          |> Enum.sum()
 
         acc + String.length(text(Map.get(m, :content))) + calls
       end)

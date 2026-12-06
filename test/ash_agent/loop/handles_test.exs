@@ -18,8 +18,12 @@ defmodule AshAgent.Loop.HandlesTest do
   end
 
   test "peek bounds its arguments" do
-    assert %{"length" => 16_000} = Handles.peek(String.duplicate("x", 40_000), %{"limit" => 1_000_000})
-    assert %{"offset" => 5, "length" => 0, "next_offset" => nil} = Handles.peek("hello", %{"offset" => 99})
+    assert %{"length" => 16_000} =
+             Handles.peek(String.duplicate("x", 40_000), %{"limit" => 1_000_000})
+
+    assert %{"offset" => 5, "length" => 0, "next_offset" => nil} =
+             Handles.peek("hello", %{"offset" => 99})
+
     assert %{"length" => 3} = Handles.peek("hello", %{"offset" => "2", "limit" => "3"})
   end
 

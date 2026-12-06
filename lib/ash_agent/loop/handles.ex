@@ -66,7 +66,12 @@ defmodule AshAgent.Loop.Handles do
           }
         end)
 
-      {:ok, %{"matches" => length(matches), "shown" => shown, "truncated" => length(matches) > @grep_max}}
+      {:ok,
+       %{
+         "matches" => length(matches),
+         "shown" => shown,
+         "truncated" => length(matches) > @grep_max
+       }}
     end
   end
 

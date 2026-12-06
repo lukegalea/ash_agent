@@ -173,7 +173,9 @@ defmodule AshAgent.Loop.Guards do
   # --- stats -----------------------------------------------------------------
 
   defp max_repeat(calls) do
-    case calls |> Enum.reverse() |> Enum.take_while(&(not (&1.class == :edit and not &1.failed?))) do
+    case calls
+         |> Enum.reverse()
+         |> Enum.take_while(&(not (&1.class == :edit and not &1.failed?))) do
       [] ->
         0
 
@@ -237,9 +239,11 @@ defmodule AshAgent.Loop.Guards do
     do: {notes, fail || {"loop_repeat", "the same tool call was made #{n} times"}}
 
   defp repeat_guard({notes, fail}, %{max_repeat: n}, steer, _fail_at) when n >= steer do
-    {["You have made the same tool call with the same arguments #{n} times. " <>
-        "Its result will not change: use what you already have, or try a different approach." | notes],
-     fail}
+    {[
+       "You have made the same tool call with the same arguments #{n} times. " <>
+         "Its result will not change: use what you already have, or try a different approach."
+       | notes
+     ], fail}
   end
 
   defp repeat_guard(acc, _stats, _steer, _fail_at), do: acc
@@ -248,29 +252,42 @@ defmodule AshAgent.Loop.Guards do
     do: {notes, fail || {"no_progress_reading", "#{n} reads without an edit"}}
 
   defp reading_guard({notes, fail}, %{reads_since_edit: n}, steer, _fail_at) when n >= steer do
-    {["You have made #{n} read or search calls since your last edit. You have enough context: " <>
-        "make the edit now, or give your answer if the task needs no edit." | notes], fail}
+    {[
+       "You have made #{n} read or search calls since your last edit. You have enough context: " <>
+         "make the edit now, or give your answer if the task needs no edit."
+       | notes
+     ], fail}
   end
 
   defp reading_guard(acc, _stats, _steer, _fail_at), do: acc
 
   defp rerun_guard({notes, fail}, %{failing_reruns: n}, _steer, fail_at) when n >= fail_at do
-    {notes, fail || {"rerun_failing", "the same failing test ran #{n} times with no edit between"}}
+    {notes,
+     fail || {"rerun_failing", "the same failing test ran #{n} times with no edit between"}}
   end
 
   defp rerun_guard({notes, fail}, %{failing_reruns: n}, steer, _fail_at) when n >= steer do
-    {["The same test has failed #{n} times in a row with no change in between; running it again will " <>
-        "fail the same way. Read its failure report (the failing test, file:line and message), fix the " <>
-        "cause, then run only that test again." | notes], fail}
+    {[
+       "The same test has failed #{n} times in a row with no change in between; running it again will " <>
+         "fail the same way. Read its failure report (the failing test, file:line and message), fix the " <>
+         "cause, then run only that test again."
+       | notes
+     ], fail}
   end
 
   defp rerun_guard(acc, _stats, _steer, _fail_at), do: acc
 
   defp print_debug_guard({notes, fail}, calls) do
-    if Enum.any?(calls, &(&1.class == :edit and is_binary(&1.args) and Regex.match?(@print_debug, &1.args))) do
-      {["One of your edits adds print debugging (IO.inspect, dbg, IO.puts or Logger.debug). Do not debug " <>
-          "with prints: the test tool reports each failure with its location and message. Remove the " <>
-          "debugging lines before you finish." | notes], fail}
+    if Enum.any?(
+         calls,
+         &(&1.class == :edit and is_binary(&1.args) and Regex.match?(@print_debug, &1.args))
+       ) do
+      {[
+         "One of your edits adds print debugging (IO.inspect, dbg, IO.puts or Logger.debug). Do not debug " <>
+           "with prints: the test tool reports each failure with its location and message. Remove the " <>
+           "debugging lines before you finish."
+         | notes
+       ], fail}
     else
       {notes, fail}
     end
@@ -279,18 +296,24 @@ defmodule AshAgent.Loop.Guards do
   defp text_call_guard({notes, fail}, messages) do
     last = messages |> Enum.reverse() |> Enum.find(&match?(%{role: :assistant}, &1))
 
-    if last && List.wrap(Map.get(last, :tool_calls)) == [] and
+    if (last && List.wrap(Map.get(last, :tool_calls)) == []) and
          Regex.match?(~r/<tool_call>|"name"\s*:\s*"[a-z_]+"\s*,\s*"arguments"/, text(last)) do
-      {["Your last message wrote a tool call as text. Tools only run when you call them: make the call " <>
-          "itself." | notes], fail}
+      {[
+         "Your last message wrote a tool call as text. Tools only run when you call them: make the call " <>
+           "itself."
+         | notes
+       ], fail}
     else
       {notes, fail}
     end
   end
 
   defp self_check_guard({notes, fail}, %{unverified_edits: n}) when n > 0 do
-    {["You have #{n} edit(s) not yet checked. Before you answer, run the narrowest test that covers " <>
-        "your change, once." | notes], fail}
+    {[
+       "You have #{n} edit(s) not yet checked. Before you answer, run the narrowest test that covers " <>
+         "your change, once."
+       | notes
+     ], fail}
   end
 
   defp self_check_guard(acc, _stats), do: acc

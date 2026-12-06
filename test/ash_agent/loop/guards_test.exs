@@ -7,7 +7,9 @@ defmodule AshAgent.Loop.GuardsTest do
 
   alias AshAgent.Loop.Guards
 
-  defp call(id, name, args), do: %{id: id, function: %{name: name, arguments: Jason.encode!(args)}}
+  defp call(id, name, args),
+    do: %{id: id, function: %{name: name, arguments: Jason.encode!(args)}}
+
   defp assistant(calls), do: %{role: :assistant, content: [], tool_calls: calls}
   defp result(id, text), do: %{role: :tool, tool_call_id: id, content: [%{text: text}]}
 
@@ -51,7 +53,8 @@ defmodule AshAgent.Loop.GuardsTest do
       history(
         for i <- 1..5,
             step <- [
-              {"edit", %{"path" => "lib/a.ex", "old_text" => "v#{i}", "new_text" => "v#{i + 1}"}, @ok},
+              {"edit", %{"path" => "lib/a.ex", "old_text" => "v#{i}", "new_text" => "v#{i + 1}"},
+               @ok},
               test_call
             ],
             do: step
@@ -95,7 +98,11 @@ defmodule AshAgent.Loop.GuardsTest do
   test "reads without an edit steer at 15 and fail at 40; an edit resets the count" do
     reads = fn n -> for i <- 1..n, do: {"read_file", %{"path" => "f#{i}"}, @ok} end
 
-    assert Enum.any?(Guards.evaluate(history(reads.(15))).notes, &(&1 =~ "15 read or search calls"))
+    assert Enum.any?(
+             Guards.evaluate(history(reads.(15))).notes,
+             &(&1 =~ "15 read or search calls")
+           )
+
     assert {"no_progress_reading", _reason} = Guards.evaluate(history(reads.(40))).fail
 
     reset = history(reads.(20) ++ [{"edit", %{"path" => "x"}, @ok}] ++ reads.(3))
@@ -128,7 +135,14 @@ defmodule AshAgent.Loop.GuardsTest do
   end
 
   test "a tool call written as text is flagged" do
-    messages = [%{role: :assistant, content: [%{text: ~s(<tool_call>{"name":"read"}</tool_call>)}], tool_calls: []}]
+    messages = [
+      %{
+        role: :assistant,
+        content: [%{text: ~s(<tool_call>{"name":"read"}</tool_call>)}],
+        tool_calls: []
+      }
+    ]
+
     assert Enum.any?(Guards.evaluate(messages).notes, &(&1 =~ "wrote a tool call as text"))
   end
 
@@ -148,7 +162,9 @@ defmodule AshAgent.Loop.GuardsTest do
   test "a host decides what a failed result is" do
     t = {"test", %{"target" => "t"}, "FAILED"}
     h = history([t, t])
-    assert Guards.evaluate(h, failed?: fn _name, result -> result == "FAILED" end).stats.failing_reruns == 2
+
+    assert Guards.evaluate(h, failed?: fn _name, result -> result == "FAILED" end).stats.failing_reruns ==
+             2
   end
 
   test "evaluate is total over junk" do

@@ -9,7 +9,9 @@ defmodule AshAgent.Loop.FoldTest do
 
   defp tool(i, text), do: %{role: :tool, tool_call_id: "c#{i}", content: [%{text: text}]}
 
-  defp many(n, size), do: [%{role: :user, content: "go"}] ++ for(i <- 1..n, do: tool(i, String.duplicate("x", size)))
+  defp many(n, size),
+    do:
+      [%{role: :user, content: "go"}] ++ for(i <- 1..n, do: tool(i, String.duplicate("x", size)))
 
   test "a prompt under the threshold is left alone" do
     messages = many(10, 100)
@@ -22,7 +24,9 @@ defmodule AshAgent.Loop.FoldTest do
     folded = Fold.fold(messages, 50_000)
 
     results = Enum.filter(folded, &(&1.role == :tool))
-    shortened = Enum.count(results, &(hd(&1.content).text =~ "left out when the context was folded"))
+
+    shortened =
+      Enum.count(results, &(hd(&1.content).text =~ "left out when the context was folded"))
 
     # 30 results, keep 6, block 8: 24 foldable, 24 in whole blocks.
     assert shortened == 24
@@ -35,7 +39,10 @@ defmodule AshAgent.Loop.FoldTest do
     first = Fold.fold(base, 50_000)
     next = Fold.fold(base ++ [tool(31, String.duplicate("x", 4_000))], 50_000)
 
-    folded = fn msgs -> Enum.count(msgs, &(&1.role == :tool and hd(&1.content).text =~ "left out")) end
+    folded = fn msgs ->
+      Enum.count(msgs, &(&1.role == :tool and hd(&1.content).text =~ "left out"))
+    end
+
     assert folded.(first) == 24
     assert folded.(next) == 24
   end

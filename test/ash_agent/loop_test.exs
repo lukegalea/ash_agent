@@ -7,7 +7,9 @@ defmodule AshAgent.LoopTest do
 
   alias AshAgent.Loop
 
-  defp call(id, name, args), do: %{id: id, function: %{name: name, arguments: Jason.encode!(args)}}
+  defp call(id, name, args),
+    do: %{id: id, function: %{name: name, arguments: Jason.encode!(args)}}
+
   defp assistant(calls), do: %{role: :assistant, content: [], tool_calls: calls}
   defp result(id, text), do: %{role: :tool, tool_call_id: id, content: [%{text: text}]}
 
@@ -29,7 +31,9 @@ defmodule AshAgent.LoopTest do
 
     assert Enum.take(prepared, length(messages)) == messages
     assert [%{role: :user} = note] = Enum.drop(prepared, length(messages))
-    assert Enum.map_join(note.content, & &1.text) =~ "same tool call with the same arguments 3 times"
+
+    assert Enum.map_join(note.content, & &1.text) =~
+             "same tool call with the same arguments 3 times"
   end
 
   test "a hard limit fails the run with the guard's code, as a permanent failure" do

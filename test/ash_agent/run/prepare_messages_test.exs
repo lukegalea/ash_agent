@@ -58,7 +58,9 @@ defmodule AshAgent.Run.PrepareMessagesTest do
     assert %{failure_class: :permanent, error_code: "stalled"} = reload(run)
   end
 
-  test "the model sees the messages the host returns, and the journal never holds them", %{run: run} do
+  test "the model sees the messages the host returns, and the journal never holds them", %{
+    run: run
+  } do
     prepare(fn _run, messages ->
       {:ok, messages ++ [ReqLLM.Context.user("SYNTHETIC steering note")]}
     end)
@@ -86,6 +88,7 @@ defmodule AshAgent.Run.PrepareMessagesTest do
 
     assert {:ok, _outcome} = step(run)
     [request] = ScriptedModel.requests()
+
     assert Enum.any?(request.messages, fn m ->
              m.role == :user and Enum.map_join(m.content, & &1.text) =~ "check RN-1"
            end)
