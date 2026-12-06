@@ -296,7 +296,7 @@ defmodule AshAgent.Loop.Guards do
   defp text_call_guard({notes, fail}, messages) do
     last = messages |> Enum.reverse() |> Enum.find(&match?(%{role: :assistant}, &1))
 
-    if (last && List.wrap(Map.get(last, :tool_calls)) == []) and
+    if is_map(last) and List.wrap(Map.get(last, :tool_calls)) == [] and
          Regex.match?(~r/<tool_call>|"name"\s*:\s*"[a-z_]+"\s*,\s*"arguments"/, text(last)) do
       {[
          "Your last message wrote a tool call as text. Tools only run when you call them: make the call " <>
