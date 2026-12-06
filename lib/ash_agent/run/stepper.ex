@@ -327,13 +327,52 @@ defmodule AshAgent.Run.Stepper do
             context: tool_context(run, actor, opts).context
           )
 
-        reserved(run, opts, fn run ->
-          stream(run, version, toolset, messages, loop_opts, fingerprint, opts)
-        end)
+        case prepare_messages(runtime, run, messages) do
+          {:ok, messages} ->
+            reserved(run, opts, fn run ->
+              stream(run, version, toolset, messages, loop_opts, fingerprint, opts)
+            end)
+
+          {:fail, class, code, reason} ->
+            Logger.warning("agent run #{run.id}: failed before the model call: #{code} (#{reason})")
+
+            :telemetry.execute([:ash_agent, :run, :fail_fast], %{count: 1}, %{
+              run_id: run.id,
+              class: class,
+              code: code,
+              reason: reason
+            })
+
+            class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
+            fail(run, class, code, opts)
+        end
 
       {:error, reason} ->
         Logger.warning("agent run #{run.id}: no model to call: #{inspect(reason)}")
         {:ok, :interrupted}
+    end
+  end
+
+  # The host's last word on what the model sees (`c:AshAgent.Runtime.prepare_messages/2`),
+  # before the budget is held for the call. A callback that raises costs the run nothing.
+  defp prepare_messages(runtime, run, messages) do
+    if exported?(runtime, :prepare_messages, 2) do
+      try do
+        case runtime.prepare_messages(run, messages) do
+          {:ok, prepared} when is_list(prepared) -> {:ok, prepared}
+          {:fail, class, code, reason} when is_binary(code) -> {:fail, class, code, to_string(reason)}
+          _other -> {:ok, messages}
+        end
+      rescue
+        error ->
+          Logger.warning(
+            "agent run #{run.id}: prepare_messages raised: #{Exception.message(error)}"
+          )
+
+          {:ok, messages}
+      end
+    else
+      {:ok, messages}
     end
   end
 

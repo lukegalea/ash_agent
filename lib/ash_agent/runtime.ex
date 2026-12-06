@@ -43,5 +43,23 @@ defmodule AshAgent.Runtime do
   @callback around_step(run :: Ash.Resource.record(), fun :: (-> result)) :: result
             when result: term()
 
-  @optional_callbacks around_step: 2
+  @doc """
+  The conversation the model is about to see, before each model call of a step. Return
+  `{:ok, messages}` to call the model with those (a host may fold old tool results, add a
+  steering note), or `{:fail, class, code, reason}` to fail the run now, before the call:
+  `class` is one of `AshAgent.Invocation.failure_classes/0` (anything else counts as
+  `:permanent`) and `code` becomes the run's `error_code`.
+
+  Optional; without it the model sees the run's conversation as the journal holds it.
+  `AshAgent.Loop.prepare_messages/2` is a ready answer: it folds a long conversation,
+  steers away from loops and stalls, and fails a run that cannot make progress.
+
+  Nothing returned here is recorded on the run. A callback that raises is logged, and
+  the model is called with the conversation unchanged.
+  """
+  @callback prepare_messages(run :: Ash.Resource.record(), messages :: [ReqLLM.Message.t()]) ::
+              {:ok, [ReqLLM.Message.t()]}
+              | {:fail, class :: atom(), code :: String.t(), reason :: String.t()}
+
+  @optional_callbacks around_step: 2, prepare_messages: 2
 end

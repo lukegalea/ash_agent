@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 Luke Galea
+# SPDX-License-Identifier: MIT
+
+defmodule AshAgent.Run.PrepareMessagesTest do
+  @moduledoc false
+  use AshAgent.DataCase, async: false
+
+  alias AshAgent.Run.Stepper
+  alias AshAgent.Test.{Agents.CheckReader, Domain, ExecutionIdentity, Run, ScriptedModel}
+
+  @agent "clinic.check_reader"
+
+  setup do
+    on_exit(fn ->
+      ExecutionIdentity.restore()
+      Application.delete_env(:ash_agent, :test_prepare)
+    end)
+
+    ScriptedModel.script!([{:text, "SYNTHETIC: done"}])
+    nurse = %{id: "nurse-#{System.unique_integer([:positive])}"}
+    ExecutionIdentity.grant_start(nurse.id, @agent)
+
+    CheckReader |> Domain.register_agent!() |> Domain.publish_agent_version!()
+    run = Domain.start_run!(@agent, "SYNTHETIC: check RN-1", actor: nurse)
+    %{run: run}
+  end
+
+  defp step(run), do: Stepper.step(Run, run.id, actor: %{id: "machinery"})
+  defp reload(run), do: Domain.get_run!(run.id)
+  defp prepare(fun), do: Application.put_env(:ash_agent, :test_prepare, fun)
+
+  defp journal(run),
+    do: Domain.list_steps!(query: [filter: [run_id: run.id], sort: [seq: :asc]])
+
+  test "a host's {:fail, ...} fails the run before the model is called", %{run: run} do
+    prepare(fn _run, _messages -> {:fail, :permanent, "loop_repeat", "the same call 5 times"} end)
+
+    assert {:ok, :failed} = step(run)
+
+    failed = reload(run)
+    assert failed.status == :failed
+    assert failed.failure_class == :permanent
+    assert failed.error_code == "loop_repeat"
+    assert ScriptedModel.requests() == []
+  end
+
+  test "the host's failure class is kept when the package knows it", %{run: run} do
+    prepare(fn _run, _messages -> {:fail, :budget, "context_full", "no room left"} end)
+
+    assert {:ok, :failed} = step(run)
+    assert %{failure_class: :budget, error_code: "context_full"} = reload(run)
+  end
+
+  test "a class the package does not know counts as permanent", %{run: run} do
+    prepare(fn _run, _messages -> {:fail, :made_up, "stalled", "nothing moves"} end)
+
+    assert {:ok, :failed} = step(run)
+    assert %{failure_class: :permanent, error_code: "stalled"} = reload(run)
+  end
+
+  test "the model sees the messages the host returns, and the journal never holds them", %{run: run} do
+    prepare(fn _run, messages ->
+      {:ok, messages ++ [ReqLLM.Context.user("SYNTHETIC steering note")]}
+    end)
+
+    assert {:ok, _outcome} = step(run)
+
+    [request] = ScriptedModel.requests()
+    last = List.last(request.messages)
+    assert last.role == :user
+    assert Enum.map_join(last.content, & &1.text) == "SYNTHETIC steering note"
+
+    refute Enum.any?(journal(run), fn row -> inspect(row.parts) =~ "steering note" end)
+  end
+
+  test "a callback that raises costs the run nothing", %{run: run} do
+    prepare(fn _run, _messages -> raise "boom" end)
+
+    assert {:ok, _outcome} = step(run)
+    assert length(ScriptedModel.requests()) == 1
+    assert reload(run).status != :failed
+  end
+
+  test "an answer the package does not know leaves the messages as they were", %{run: run} do
+    prepare(fn _run, _messages -> :nonsense end)
+
+    assert {:ok, _outcome} = step(run)
+    [request] = ScriptedModel.requests()
+    assert Enum.any?(request.messages, fn m ->
+             m.role == :user and Enum.map_join(m.content, & &1.text) =~ "check RN-1"
+           end)
+  end
+
+  test "AshAgent.Loop.prepare_messages/2 is a ready callback answer", %{run: run} do
+    prepare(fn _run, messages -> AshAgent.Loop.prepare_messages(messages) end)
+
+    assert {:ok, _outcome} = step(run)
+    assert length(ScriptedModel.requests()) == 1
+  end
+end
