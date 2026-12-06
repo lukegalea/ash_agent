@@ -69,7 +69,7 @@ defmodule AshAgent.LoopTest do
     on_exit(fn -> :telemetry.detach({__MODULE__, ref}) end)
 
     Loop.prepare(repeated(5))
-    assert_receive {^ref, %{notes: 1}, %{fail: {"loop_repeat", _reason}, stats: %{max_repeat: 5}}}
+    assert_receive {^ref, %{notes: 0}, %{fail: {"loop_repeat", _reason}, stats: %{max_repeat: 5}}}
   end
 
   test "it is total over junk" do

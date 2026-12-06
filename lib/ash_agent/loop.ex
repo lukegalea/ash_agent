@@ -47,6 +47,8 @@ defmodule AshAgent.Loop do
     * `:fold`: options for `AshAgent.Loop.Fold`.
   """
 
+  require Logger
+
   alias AshAgent.Loop.{Fold, Guards}
 
   @type result :: %{
@@ -103,7 +105,8 @@ defmodule AshAgent.Loop do
       context_used: used
     }
   rescue
-    _error ->
+    error ->
+      Logger.warning("ash_agent loop: prepare failed, messages unchanged: #{Exception.message(error)}")
       %{messages: messages, notes: [], fail: nil, stats: %{}, context_used: nil}
   end
 
