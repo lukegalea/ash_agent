@@ -132,6 +132,31 @@ defmodule AshAgent.MissionTest do
       refute Approval.current?(revised)
     end
 
+    test "the approval binds the write scope and the agent version", %{nurse: nurse} do
+      version = published!()
+      approved = approved!(mission!(version, %{write_scope: %{"paths" => ["lib/**"]}}), nurse)
+      assert Approval.current?(approved)
+
+      assert %{
+               "write_scope" => %{"paths" => ["lib/**"]},
+               "agent" => %{"key" => @agent, "version_id" => version_id}
+             } = Approval.bound(approved)
+
+      assert version_id == version.id
+
+      # The fragment has no action that changes these; this stands in for a host action
+      # that would, after which the approval must no longer hold.
+      for changes <- [
+            %{write_scope: %{"paths" => ["**"]}},
+            %{agent_version_id: Ash.UUID.generate()},
+            %{agent_key: "clinic.other_agent"}
+          ] do
+        changed = struct(approved, changes)
+
+        refute Approval.current?(changed), "still current after #{inspect(Map.keys(changes))}"
+      end
+    end
+
     test "a mission without a goal is not a mission", %{nurse: _nurse} do
       assert {:error, error} =
                Domain.define_mission(
@@ -512,6 +537,46 @@ defmodule AshAgent.MissionTest do
       assert hd(entry["reasons"]) =~ "no evidence store"
     end
 
+    test "a judge may return the {:ok, entry} / {:error, reason} shape as is", %{nurse: nurse} do
+      done_condition(
+        judge: fn criterion, _run, _mission, _opts ->
+          {:ok, %{"id" => criterion["id"], "verdict" => "met", "reasons" => ["SYNTHETIC"]}}
+        end
+      )
+
+      version = published!()
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      assert {:ok, :completed} = step(run)
+      assert %{"verdict" => "met"} = reload(run).verdict
+
+      done_condition(
+        judge: fn _criterion, _run, _mission, _opts -> {:error, "SYNTHETIC: judge offline"} end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      assert {:ok, :waiting} = step(run)
+      assert %{"verdict" => "insufficient", "criteria" => [entry]} = reload(run).verdict
+      assert hd(entry["reasons"]) =~ "judge offline"
+
+      # An exception (a stopped acceptance judge) reads as its message, not its struct.
+      done_condition(
+        judge: fn _criterion, _run, _mission, _opts ->
+          {:error, RuntimeError.exception("SYNTHETIC: the decider timed out")}
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      assert {:ok, :waiting} = step(run)
+      assert %{"criteria" => [entry]} = reload(run).verdict
+
+      assert entry["reasons"] == [
+               "the check could not run: SYNTHETIC: the decider timed out"
+             ]
+    end
+
     test "an unknown verdict from the evaluator is insufficient", %{nurse: nurse} do
       defmodule Elixir.AshAgent.MissionTest.Shrug do
         def verdict(_criterion, _evidence), do: %{"verdict" => "probably", "reasons" => []}
@@ -598,6 +663,148 @@ defmodule AshAgent.MissionTest do
       assert Verdict.fold([v.("met"), v.(nil)]) == "insufficient"
       assert Verdict.fold([v.("retired")]) == "insufficient"
       assert Verdict.fold([]) == "insufficient"
+    end
+  end
+
+  describe "the verdict event" do
+    setup do
+      ref = :telemetry_test.attach_event_handlers(self(), [AshAgent.Mission.Verdict.event()])
+      on_exit(fn -> :telemetry.detach(ref) end)
+      :ok
+    end
+
+    test "is emitted when the done-condition moves a run on its verdict", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 3})}, {:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+      mission_id = run.mission_id
+
+      assert {:ok, :queued} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, %{system_time: _},
+                       %{
+                         verdict: "not_met",
+                         outcome: :queued,
+                         source: :done_condition,
+                         mission_id: ^mission_id,
+                         run_id: _
+                       }}
+
+      assert {:ok, :completed} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{verdict: "met", outcome: :completed, source: :done_condition}}
+    end
+
+    test "is emitted when a person decides a run under review", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+      run =
+        published!()
+        |> mission!(%{criteria: [@judged]})
+        |> approved!(nurse)
+        |> start!(nurse)
+
+      run_id = run.id
+      assert {:ok, :waiting} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{outcome: :waiting, source: :done_condition}}
+
+      Domain.decide_run!(reload(run), :accept, actor: nurse)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{
+                         outcome: :completed,
+                         source: :decision,
+                         run_id: ^run_id
+                       }}
+    end
+
+    test "carries identifiers and the verdict only, never the run's content", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0, "note": "SYNTHETIC-ANSWER-TEXT"})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+      run_id = run.id
+      mission_id = run.mission_id
+
+      assert {:ok, :completed} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _, metadata}
+
+      assert metadata == %{
+               run_id: run_id,
+               mission_id: mission_id,
+               verdict: "met",
+               outcome: :completed,
+               source: :done_condition
+             }
+
+      refute inspect(metadata) =~ "SYNTHETIC"
+      refute_received {[:ash_agent, :mission, :verdict], _, _, _}
+    end
+
+    test "an unknown verdict is emitted as insufficient, never as met", %{nurse: nurse} do
+      defmodule Elixir.AshAgent.MissionTest.Hedge do
+        def verdict(_criterion, _evidence), do: %{"verdict" => "probably", "reasons" => []}
+      end
+
+      done_condition(evaluator: AshAgent.MissionTest.Hedge)
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{verdict: "insufficient", outcome: :waiting}}
+
+      refute_received {[:ash_agent, :mission, :verdict], _, _, _}
+    end
+
+    test "a handler that raises neither fails nor changes the run", %{nurse: nurse} do
+      id = "raising-verdict-handler-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        id,
+        AshAgent.Mission.Verdict.event(),
+        fn _event, _measurements, _metadata, _config -> raise "SYNTHETIC handler failure" end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+
+      assert {:ok, :completed} = ExUnit.CaptureLog.with_log(fn -> step(run) end) |> elem(0)
+      assert %{status: :completed, verdict: %{"verdict" => "met"}} = reload(run)
+    end
+
+    test "a decision is emitted once, as the person's verdict", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+      run =
+        published!()
+        |> mission!(%{criteria: [@judged]})
+        |> approved!(nurse)
+        |> start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _, %{source: :done_condition}}
+
+      Domain.decide_run!(reload(run), :accept, actor: nurse)
+
+      assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                       %{source: :decision, outcome: :completed}}
+
+      refute_received {[:ash_agent, :mission, :verdict], _, _, _}
+    end
+
+    test "a run with no mission emits none", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      published!()
+      run = Domain.start_run!(@agent, "SYNTHETIC: check RN-1", actor: nurse)
+
+      assert {:ok, :completed} = step(run)
+      refute_received {[:ash_agent, :mission, :verdict], _, _, _}
     end
   end
 end

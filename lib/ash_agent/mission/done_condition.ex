@@ -58,6 +58,11 @@ defmodule AshAgent.Mission.DoneCondition do
 
   A stage that raises or returns an error makes the criteria it covers `insufficient`,
   with the reason: a check that could not run never passes.
+
+  An evaluator's `verdict/2` and a judge's `judge/4` return an entry map, or
+  `{:ok, entry}` / `{:error, reason}` (the shape `AshAcceptance.AgentRun.Judged.verdict/4`
+  returns, so a host's `judge/4` may return it as is). `{:error, reason}` is
+  `insufficient` with the reason.
   """
 
   alias AshAgent.Mission.Verdict
@@ -129,7 +134,7 @@ defmodule AshAgent.Mission.DoneCondition do
               run :: Ash.Resource.record(),
               mission :: Ash.Resource.record(),
               opts :: keyword()
-            ) :: Verdict.entry()
+            ) :: Verdict.entry() | {:ok, Verdict.entry()} | {:error, term()}
 
   @doc """
   How long, in milliseconds, the done-condition may take: before it runs, the run's lease
@@ -310,6 +315,15 @@ defmodule AshAgent.Mission.DoneCondition do
       %{} = result ->
         entry(criterion, stage, stringify(result))
 
+      {:ok, %{} = result} ->
+        entry(criterion, stage, stringify(result))
+
+      {:error, reason} ->
+        entry(criterion, stage, %{
+          "verdict" => "insufficient",
+          "reasons" => ["the check could not run: #{describe(reason)}"]
+        })
+
       other ->
         entry(criterion, stage, %{"verdict" => "insufficient", "reasons" => [describe(other)]})
     end
@@ -341,5 +355,6 @@ defmodule AshAgent.Mission.DoneCondition do
   defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
 
   defp describe(reason) when is_binary(reason), do: reason
+  defp describe(%{__exception__: true} = error), do: Exception.message(error)
   defp describe(reason), do: inspect(reason)
 end

@@ -327,15 +327,75 @@ defmodule AshAgent.Run.Stepper do
             context: tool_context(run, actor, opts).context
           )
 
-        reserved(run, opts, fn run ->
-          stream(run, version, toolset, messages, loop_opts, fingerprint, opts)
-        end)
+        case prepare_messages(runtime, run, messages) do
+          {:ok, messages} ->
+            reserved(run, opts, fn run ->
+              stream(run, version, toolset, messages, loop_opts, fingerprint, opts)
+            end)
+
+          {:fail, class, code, reason} ->
+            Logger.warning(
+              "agent run #{run.id}: failed before the model call: #{code} (#{reason})"
+            )
+
+            :telemetry.execute([:ash_agent, :run, :fail_fast], %{count: 1}, %{
+              run_id: run.id,
+              class: class,
+              code: code,
+              reason: reason
+            })
+
+            class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
+            fail(run, class, code, opts)
+        end
 
       {:error, reason} ->
         Logger.warning("agent run #{run.id}: no model to call: #{inspect(reason)}")
         {:ok, :interrupted}
     end
   end
+
+  # The host's last word on what the model sees (`c:AshAgent.Runtime.prepare_messages/2`),
+  # before the budget is held for the call. A host that has the callback has its guards:
+  # a callback that raises, or answers with something that is not a conversation, fails the
+  # run before the model call (never calls on with the guards skipped).
+  defp prepare_messages(runtime, run, messages) do
+    if exported?(runtime, :prepare_messages, 2) do
+      try do
+        runtime.prepare_messages(run, messages) |> prepared()
+      catch
+        kind, reason ->
+          # The kind and the stack, not the message: it can quote the conversation.
+          Logger.error(
+            "agent run #{run.id}: prepare_messages #{kind}: #{error_kind(kind, reason)}\n" <>
+              Exception.format_stacktrace(__STACKTRACE__)
+          )
+
+          {:fail, :permanent, "prepare_messages_raised", "prepare_messages #{kind}"}
+      end
+    else
+      {:ok, messages}
+    end
+  end
+
+  defp error_kind(:error, %{__struct__: module}), do: inspect(module)
+  defp error_kind(_kind, _reason), do: "(not an exception)"
+
+  defp prepared({:ok, [_ | _] = prepared} = answer) do
+    if Enum.all?(prepared, &match?(%ReqLLM.Message{}, &1)),
+      do: answer,
+      else: invalid_prepared()
+  end
+
+  defp prepared({:fail, class, code, reason}) when is_atom(class) and is_binary(code),
+    do: {:fail, class, code, if(is_binary(reason), do: reason, else: inspect(reason))}
+
+  defp prepared(_other), do: invalid_prepared()
+
+  defp invalid_prepared,
+    do:
+      {:fail, :permanent, "prepare_messages_invalid",
+       "prepare_messages did not answer {:ok, messages} or {:fail, class, code, reason}"}
 
   # The call is made only once what is left of the budget is held for it.
   defp reserved(run, opts, call) do
@@ -623,7 +683,7 @@ defmodule AshAgent.Run.Stepper do
 
   defp route(run, _version, output, %{"verdict" => "met"} = verdict, counts, opts),
     do:
-      record(
+      record_verdict(
         run,
         Map.merge(counts, %{outcome: :completed, output: output, verdict: verdict}),
         opts
@@ -633,13 +693,13 @@ defmodule AshAgent.Run.Stepper do
     if run.repair_count < max_repairs(version) do
       repair = Journal.user_step(Verdict.repair_prompt(verdict))
 
-      record(
+      record_verdict(
         run,
         Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1, verdict: verdict}),
         opts
       )
     else
-      record(
+      record_verdict(
         run,
         Map.merge(counts, %{
           outcome: :failed,
@@ -654,7 +714,7 @@ defmodule AshAgent.Run.Stepper do
   end
 
   defp route(run, _version, output, verdict, counts, opts) do
-    record(
+    record_verdict(
       run,
       Map.merge(counts, %{
         outcome: :waiting,
@@ -667,6 +727,19 @@ defmodule AshAgent.Run.Stepper do
   end
 
   # --- records -------------------------------------------------------------
+
+  # A record that moves a run under a mission on its verdict: as `record/3`, and once the
+  # write holds, the verdict event (`AshAgent.Mission.Verdict.emit/2`).
+  defp record_verdict(run, input, opts) do
+    case record_step(run, input, opts) do
+      {:ok, recorded} ->
+        Verdict.emit(recorded, :done_condition)
+        {:ok, recorded.status}
+
+      {:stop, result} ->
+        result
+    end
+  end
 
   # A record that ends the step: its outcome is the step's.
   defp record(run, input, opts) do

@@ -45,6 +45,21 @@ Requires Elixir 1.20 or later.
   invocation as `AshAgent.Validations.Governed` does, now public as `Governed.verify/3`. A refusal is
   `AshAgent.Approval.PostureChangeRefused`, which a request through `invoke` does not meet at request time.
 
+- `AshAgent.Runtime.prepare_messages/2`, an optional callback, answers what the model sees before each model
+  call of a step: `{:ok, messages}` to call with those, or `{:fail, class, code, reason}` to fail the run before
+  the call (the class is a failure class, anything else counts as `:permanent`; the code becomes `error_code`).
+  Nothing it returns is recorded on the run. A callback that raises, or answers with anything else, fails the run
+  before the call (`prepare_messages_raised`, `prepare_messages_invalid`): the model is never called with the guards
+  skipped. A runtime without the callback is unchanged.
+- `AshAgent.Loop.prepare_messages/2` is a ready answer for it: it folds a long conversation
+  (`AshAgent.Loop.Fold`, given a `:context_window`), reads it for loops and stalls
+  (`AshAgent.Loop.Guards`: an identical call repeated since the last successful edit, reads without an edit, a
+  failing test run again with no edit between, print debugging, a tool call written as text, edits not yet
+  checked), steers with one trailing note, and fails a run that cannot make progress with `loop_repeat`,
+  `no_progress_reading` or `rerun_failing`. `AshAgent.Loop.Handles` is the reading half of result handles
+  (`peek/2`, `grep/2` over a stored result). Emits `[:ash_agent, :loop, :guard]` and
+  `[:ash_agent, :run, :fail_fast]`.
+
 
 ### Fixes:
 
@@ -62,6 +77,11 @@ Requires Elixir 1.20 or later.
   would refuse the sole administrator's and an operator's direct changes.
 
 ### Features:
+
+- The verdict event: `[:ash_agent, :mission, :verdict]` (`AshAgent.Mission.Verdict.event/0`) is emitted after a
+  run under a mission is moved on its verdict, by its done-condition or by a person's `decide`, with the run's id, its
+  mission's id, the verdict, the status it moved to and the source (identifiers and the verdict only, nothing of
+  the run's content). A host can route on the verdict, not just the status.
 
 - Missions (`AshAgent.Mission`): the goal-bound unit of agent work. A mission binds a goal held as acceptance
   criteria and their lock, an envelope of four meters (prompt tokens, output tokens, tool calls, a deadline), a
@@ -93,8 +113,9 @@ Requires Elixir 1.20 or later.
   (`AshAgent.VerifyWith.Recorder`); it carries the calling run's lineage. Telemetry:
   `[:ash_agent, :verify_with, :verdict]`.
 - `AshAgent.Lineage.from_context/1`: the run, step, tool call and invocation an action was called from, read from
-  `context.ash_agent` (an invocation's key `run:<run id>:<step seq>:<tool call id>`, or a direct governed read's run
-  id). A host stamps it on whatever it records on an agent's behalf, so the record traces back to the run.
+  `context.ash_agent` (an invocation's stored run, step and tool call, or a direct governed read's run id; never a
+  run read out of the invocation's key, which a requester chooses). `AshAgent.Invocation.Executor.context/1` now
+  carries `run_id`, `step_seq` and `tool_call_id` from the row. A host stamps it on whatever it records on an agent's behalf, so the record traces back to the run.
   `parse_invocation_key/1` is the inverse of `AshAgent.Run.Stepper.invocation_key/3`.
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
   version is the live one, so publishing retires the key's earlier published versions in the same transaction. Runs
