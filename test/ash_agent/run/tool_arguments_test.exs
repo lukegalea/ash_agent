@@ -70,7 +70,10 @@ defmodule AshAgent.Run.ToolArgumentsTest do
       run = start!(nurse)
 
       # Before the fix the step's write was refused (`args` was a string, not a map) and
-      # the run failed as `rejected` (`invalid`). Now the same step answers the model.
+      # the run failed as `rejected` (`invalid`). Now the call is answered, nothing is
+      # waited for, and the run is queued to read the answer.
+      assert {:ok, :queued} = step(run)
+      assert %{status: :queued} = Domain.get_run!(run.id)
       assert {:ok, :completed} = step(run)
       assert %{status: :completed} = Domain.get_run!(run.id)
       assert invocations(run) == []
@@ -94,8 +97,9 @@ defmodule AshAgent.Run.ToolArgumentsTest do
       ])
 
       run = start!(nurse)
-      assert {:ok, :completed} = step(run)
+      assert {:ok, :queued} = step(run)
       assert invocations(run) == []
+      assert {:ok, :completed} = step(run)
 
       [_first, second] = ScriptedModel.requests()
       assert %{"errors" => [%{"message" => message}]} = refusal(second, "call_str")
@@ -110,8 +114,9 @@ defmodule AshAgent.Run.ToolArgumentsTest do
       ])
 
       run = start!(nurse)
-      assert {:ok, :completed} = step(run)
+      assert {:ok, :queued} = step(run)
       assert invocations(run) == []
+      assert {:ok, :completed} = step(run)
 
       [_first, second] = ScriptedModel.requests()
       assert %{"errors" => [%{"message" => message}]} = refusal(second, "call_list")
@@ -142,7 +147,7 @@ defmodule AshAgent.Run.ToolArgumentsTest do
 
       [_first, second] = ScriptedModel.requests()
       assert %{"error" => "not run: rejected"} = refusal(second, "call_bad")
-      assert second |> tool_message("call_ok") |> text() =~ "RN-1"
+      assert second |> tool_message("call_ok") |> text() =~ "AshAgent.Test.CredentialCheck"
     end
   end
 
@@ -169,8 +174,9 @@ defmodule AshAgent.Run.ToolArgumentsTest do
       ])
 
       run = start!(nurse)
-      assert {:ok, :completed} = step(run)
+      assert {:ok, :queued} = step(run)
       assert invocations(run) == []
+      assert {:ok, :completed} = step(run)
 
       [_first, second] = ScriptedModel.requests()
       assert %{"errors" => [%{"message" => message}]} = refusal(second, "call_stray")
