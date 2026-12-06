@@ -22,7 +22,9 @@ defmodule AshAgent.Loop.Handles do
   @peek_max 16_000
   @grep_max 60
 
-  @doc "`limit` characters of `text` from `offset`. Args are `\"offset\"` and `\"limit\"`."
+  @doc """
+  `limit` characters of `text` from `offset`. `args` may hold an `"offset"` and a `"limit"`.
+  """
   @spec peek(String.t(), map()) :: map()
   def peek(text, args) when is_binary(text) do
     total = String.length(text)
@@ -40,7 +42,9 @@ defmodule AshAgent.Loop.Handles do
     }
   end
 
-  @doc "The matches of `args[\"pattern\"]` in `text`. `{:error, :bad_pattern}` for a blank one."
+  @doc """
+  The matches of the `"pattern"` in `args` within `text`. `{:error, :bad_pattern}` for a blank one.
+  """
   @spec grep(String.t(), map()) :: {:ok, map()} | {:error, :bad_pattern}
   def grep(text, args) when is_binary(text) do
     pattern = args["pattern"]
