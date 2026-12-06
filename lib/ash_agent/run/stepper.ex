@@ -266,6 +266,22 @@ defmodule AshAgent.Run.Stepper do
 
   defp taint(acc, _row), do: acc
 
+  # The governed calls a step stopped at: those to request, and the answers for those
+  # whose arguments cannot be read (`Toolset.request_args/2`).
+  defp requests(calls, toolset, seq) do
+    Enum.reduce(calls, {[], []}, fn call, {invoke, answers} ->
+      tool = Toolset.lookup(toolset, call.name)
+
+      case Toolset.request_args(tool, call.arguments) do
+        {:ok, args} ->
+          {invoke ++ [request(tool, call, seq, args)], answers}
+
+        {:error, messages} ->
+          {invoke, answers ++ [Journal.tool_result(call.id, Toolset.refusal(messages))]}
+      end
+    end)
+  end
+
   defp request(tool, call, seq, args) do
     %{
       tool_call_id: call.id,
@@ -507,16 +523,18 @@ defmodule AshAgent.Run.Stepper do
 
     cond do
       result.status == :awaiting_approval ->
-        calls =
-          Enum.map(result.pending_approvals, fn call ->
-            request(Toolset.lookup(toolset, call.name), call, acc.turn_seq)
-          end)
+        {calls, answers} = requests(result.pending_approvals, toolset, acc.turn_seq)
+        steps = Enum.map(answers, &Journal.step(&1, nil))
 
-        record(
-          acc.run,
-          Map.merge(counts, %{invocations: calls, outcome: :waiting, blocked_on: :tools}),
-          opts
-        )
+        # A call whose arguments cannot be read is answered in the same write that records
+        # the others' invocations (`results/7` does the same). With nothing left to wait
+        # for, the run goes straight back to the model, which reads why.
+        outcome =
+          if calls == [],
+            do: %{outcome: :queued},
+            else: %{invocations: calls, outcome: :waiting, blocked_on: :tools}
+
+        record(acc.run, counts |> Map.put(:steps, steps) |> Map.merge(outcome), opts)
 
       acc.limit? ->
         record(acc.run, Map.put(counts, :outcome, :queued), opts)

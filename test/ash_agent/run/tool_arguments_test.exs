@@ -256,7 +256,9 @@ defmodule AshAgent.Run.ToolArgumentsTest do
     end
 
     test "flat keys of no meaning are refused, not guessed around" do
-      assert {:error, [message]} = Toolset.normalize(tool(), %{"licence_number" => "RN-1", "foo" => 1})
+      assert {:error, [message]} =
+               Toolset.normalize(tool(), %{"licence_number" => "RN-1", "foo" => 1})
+
       assert message =~ ~s("foo")
 
       # Nothing is read as an input when none of the keys is one.
@@ -267,10 +269,14 @@ defmodule AshAgent.Run.ToolArgumentsTest do
       assert %{
                "error" => "not run: rejected",
                "code" => "invalid_arguments: one two",
-               "errors" => [%{"path" => "input", "message" => "one"}, %{"path" => "input", "message" => "two"}]
+               "errors" => [
+                 %{"path" => "input", "message" => "one"},
+                 %{"path" => "input", "message" => "two"}
+               ]
              } = Jason.decode!(Toolset.refusal(["one", "two"]))
 
-      assert byte_size(Jason.decode!(Toolset.refusal([String.duplicate("x", 500)]))["code"]) == 256
+      assert byte_size(Jason.decode!(Toolset.refusal([String.duplicate("x", 500)]))["code"]) ==
+               256
     end
 
     test "args/2 keeps returning a map: the inputs, or none when the arguments cannot be read" do

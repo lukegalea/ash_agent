@@ -286,7 +286,11 @@ defmodule AshAgent.Run.Toolset do
   end
 
   defp schema_keys(%{parameter_schema: schema}) when is_list(schema),
-    do: Enum.flat_map(schema, fn {key, _spec} -> [key]; _other -> [] end)
+    do:
+      Enum.flat_map(schema, fn
+        {key, _spec} -> [key]
+        _other -> []
+      end)
 
   defp schema_keys(_req_llm), do: []
 
