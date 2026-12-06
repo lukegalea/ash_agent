@@ -106,7 +106,10 @@ defmodule AshAgent.Loop do
     }
   rescue
     error ->
-      Logger.warning("ash_agent loop: prepare failed, messages unchanged: #{Exception.message(error)}")
+      Logger.warning(
+        "ash_agent loop: prepare failed, messages unchanged: #{Exception.message(error)}"
+      )
+
       %{messages: messages, notes: [], fail: nil, stats: %{}, context_used: nil}
   end
 
