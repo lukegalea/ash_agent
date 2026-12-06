@@ -88,7 +88,11 @@ Requires Elixir 1.20 or later.
   its criteria lock is not the run's, the run waits on a person instead. The done-condition sees the run with the
   model call that gave the answer counted.
 - A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
-
+- `AshAgent.Lineage.from_context/1`: the run, step, tool call and invocation an action was called from, read from
+  `context.ash_agent` (an invocation's stored run, step and tool call, or a direct governed read's run id; never a
+  run read out of the invocation's key, which a requester chooses). `AshAgent.Invocation.Executor.context/1` now
+  carries `run_id`, `step_seq` and `tool_call_id` from the row. A host stamps it on whatever it records on an agent's behalf, so the record traces back to the run.
+  `parse_invocation_key/1` is the inverse of `AshAgent.Run.Stepper.invocation_key/3`.
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
   version is the live one, so publishing retires the key's earlier published versions in the same transaction. Runs
   pinned to a retired version carry on. Not for a host where a separate release step chooses the live version.
