@@ -44,7 +44,11 @@ defmodule AshAgent.Run.Stepper do
        limit: the run is queued for its next step. The model answered: the answer is
        cast to the version's `output_type` (`AshAgent.Run.Output`) and completes the run,
        or, when it does not cast, the run gets a repair turn (up to `max_repairs`) and is
-       queued, and past that fails as `:rejected` with `"output_uncastable"`. A run under
+       queued, and past that fails as `:rejected` with `"output_uncastable"`. A turn with no
+       text and no tool call is not an answer to repair: the call is made again on the same
+       repair budget (the last retry with a note saying what was wrong), emitting
+       `[:ash_agent, :run, :empty_turn]`, and past the budget the run fails as `:rejected`
+       with `"empty_turn"`. A run under
        a mission is not done when its answer casts: its done-condition decides
        (`AshAgent.Mission.DoneCondition`), after one self-check turn when the host gives
        one.
@@ -572,21 +576,58 @@ defmodule AshAgent.Run.Stepper do
         done(run, version, output, counts, opts)
 
       {:error, reason} ->
-        if run.repair_count < max_repairs(version) do
-          repair = Journal.user_step(Output.repair_prompt(reason, version.output_type))
-          record(run, Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1}), opts)
-        else
-          record(
-            run,
-            Map.merge(counts, %{
-              outcome: :failed,
-              failure_class: :rejected,
-              error_code: "output_uncastable"
-            }),
-            opts
-          )
-        end
+        uncastable(run, version, text, reason, counts, opts)
     end
+  end
+
+  # An answer that does not cast. Its repair is a turn the model is asked to answer again
+  # in, up to the version's `max_repairs`. A turn with no text and no tool call is not an
+  # answer to repair, though: whatever the model was making, it was not an answer, and a
+  # request to "answer again with only the answer" tells a model that is still calling tools
+  # to stop. It is called again, on the same budget, and the last retry says what was wrong.
+  defp uncastable(run, version, text, reason, counts, opts) do
+    max = max_repairs(version)
+    empty? = blank?(text)
+
+    cond do
+      run.repair_count >= max ->
+        code = if empty?, do: "empty_turn", else: "output_uncastable"
+        if empty?, do: empty_turn_event(run, counts, :failed, run.repair_count)
+        input = Map.merge(counts, %{outcome: :failed, failure_class: :rejected, error_code: code})
+        record(run, input, opts)
+
+      empty? ->
+        {action, steps} =
+          if run.repair_count + 1 >= max,
+            do: {:nudge, [Journal.user_step(empty_turn_prompt())]},
+            else: {:retry, []}
+
+        empty_turn_event(run, counts, action, run.repair_count + 1)
+        input = Map.merge(counts, %{outcome: :queued, repairs: 1})
+        record(run, if(steps == [], do: input, else: Map.put(input, :steps, steps)), opts)
+
+      true ->
+        repair = Journal.user_step(Output.repair_prompt(reason, version.output_type))
+        record(run, Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1}), opts)
+    end
+  end
+
+  defp blank?(text), do: text |> to_string() |> String.trim() == ""
+
+  defp empty_turn_prompt,
+    do:
+      "Your last turn had no content: no tool call and no text. Continue the task by calling " <>
+        "a tool, or, if you are finished, give your final answer as text."
+
+  # Emitted when the step decides what to do with the turn, just before it is recorded (as
+  # `[:ash_agent, :run, :fail_fast]` is): `:retry` (called again unchanged), `:nudge` (called
+  # again with the note) or `:failed`. `repairs` is the run's repair count after the turn.
+  defp empty_turn_event(run, counts, action, repairs) do
+    :telemetry.execute(
+      [:ash_agent, :run, :empty_turn],
+      %{count: 1, output_tokens: counts.output_tokens},
+      %{run_id: run.id, action: action, repairs: repairs}
+    )
   end
 
   # --- done ----------------------------------------------------------------
