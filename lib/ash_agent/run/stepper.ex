@@ -709,7 +709,14 @@ defmodule AshAgent.Run.Stepper do
     Logger.error("agent run #{run.id}: step write refused: " <> Exception.message(error))
   end
 
+  # The answer and the verdict that quotes it are stored as text: a NUL the model wrote is
+  # shown as `\\u0000` (`AshAgent.Storable`) rather than failing the write.
   defp write(run, input, opts) do
+    input =
+      Enum.reduce([:output, :verdict], input, fn key, acc ->
+        if Map.has_key?(acc, key), do: Map.update!(acc, key, &AshAgent.Storable.mark/1), else: acc
+      end)
+
     run
     |> Ash.Changeset.for_update(:record_step, Map.put(input, :epoch, run.lease_epoch), opts)
     |> Ash.update()

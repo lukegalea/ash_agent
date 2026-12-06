@@ -138,7 +138,7 @@ defmodule AshAgent.Invocation.Changes.Request do
 
   # Arguments holding a NUL character cannot be stored (`AshAgent.Storable`): the
   # request is refused like any argument that does not fit, and its row keeps the
-  # arguments with the NUL removed, so the refusal itself can be recorded.
+  # arguments with each NUL marked as text, so the refusal itself can be recorded.
   defp route(changeset, target, mode, args, context) do
     case AshAgent.Storable.nul_paths(args) do
       [] ->
@@ -146,7 +146,7 @@ defmodule AshAgent.Invocation.Changes.Request do
 
       paths ->
         changeset
-        |> put_args(AshAgent.Storable.strip(args))
+        |> put_args(AshAgent.Storable.mark(args))
         |> reject(:invalid_arguments, Enum.map(paths, &nul_error/1))
     end
   end

@@ -70,10 +70,13 @@ defmodule AshAgent.Run.Journal do
     %{
       role: message.role,
       # A NUL cannot be stored (`AshAgent.Storable`); the journal is the record.
-      parts: AshAgent.Storable.strip(Transcript.to_parts([message])),
+      parts: AshAgent.Storable.mark(Transcript.to_parts([message])),
       tool_calls:
         for call <- message.tool_calls || [] do
-          %{"id" => call.id, "name" => call.function[:name] || call.function["name"]}
+          %{
+            "id" => AshAgent.Storable.mark(call.id),
+            "name" => AshAgent.Storable.mark(call.function[:name] || call.function["name"])
+          }
         end,
       prompt_fingerprint: fingerprint
     }
@@ -82,7 +85,7 @@ defmodule AshAgent.Run.Journal do
   @doc "A tool result for the call `call_id`, as a message."
   @spec tool_result(String.t(), String.t()) :: ReqLLM.Message.t()
   def tool_result(call_id, content),
-    do: Context.tool_result(call_id, AshAgent.Storable.strip(content))
+    do: Context.tool_result(call_id, AshAgent.Storable.mark(content))
 
   @doc "A user message the run adds itself, as a step."
   @spec user_step(String.t()) :: map()

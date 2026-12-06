@@ -409,8 +409,8 @@ defmodule AshAgent.RunTest do
       [row] = invocations(run)
       assert {row.status, row.failure_class} == {:rejected, :rejected}
       assert row.error_code =~ "licence_number contains a NUL character"
-      # Stored without the NUL, so the refusal itself could be recorded.
-      assert row.args["licence_number"] == "RN-1"
+      # Stored with the NUL marked as text, so the refusal itself could be recorded.
+      assert row.args["licence_number"] == "RN-\\u00001"
 
       assert {:ok, :completed} = step(run)
 
@@ -420,6 +420,63 @@ defmodule AshAgent.RunTest do
       assert %{"error" => "not run: rejected", "errors" => [error]} = Jason.decode!(text(tool))
       assert error["path"] == "licence_number"
       assert error["message"] =~ "send the call again without it"
+    end
+
+    test "a NUL in a key or a nested value of a tool call's arguments is refused, and named",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools,
+         [
+           {"call_nest", @record,
+            %{
+              "input" => %{
+                "licence_number" => "RN-1",
+                "clinician_name" => "SYNTHETIC Dana Reyes",
+                "extra" => %{"deep" => ["ok", "bad" <> <<0>>], ("k" <> <<0>>) => 1}
+              }
+            }}
+         ]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+      assert {:ok, :waiting} = step(run)
+
+      [row] = invocations(run)
+      assert {row.status, row.failure_class} == {:rejected, :rejected}
+      assert row.error_code =~ "NUL character"
+      assert row.error_code =~ "extra.deep.1" or row.error_code =~ "extra.k"
+      refute inspect(row.args) =~ <<0>>
+      refute inspect(row.rejection_details) =~ <<0>>
+
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "a NUL in a model's answer is kept visibly, not dropped, and the run completes",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~S({"recorded": "a\u0000b"})}])
+      run = start!(nurse)
+
+      assert {:ok, :completed} = step(run)
+
+      stored = Enum.map_join(steps(run), fn step -> inspect(step.parts) end)
+      refute stored =~ "ab"
+      assert stored =~ "\\u0000"
+      refute inspect(reload(run).output) =~ <<0>>
+    end
+
+    test "a NUL in a tool call's name or id does not fail the run", %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [{"call_" <> <<0>> <> "1", "no_such_" <> <<0>> <> "tool", %{"input" => %{}}}]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, outcome} = step(run)
+      assert outcome != :failed
+      assert %{status: status} = reload(run)
+      assert status != :failed
     end
 
     # A step write refused by the database fails the run, and the run says why without
