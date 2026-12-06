@@ -1235,6 +1235,58 @@ defmodule AshAgent.RunTest do
       assert [%{status: status}] = invocations(run)
       assert status in [:ready, :succeeded]
     end
+
+    # The three fixes meet here: a tool call holding a NUL is refused (it never fails the run),
+    # an empty turn is retried (it never counts as an answer), and neither disturbs the other.
+    test "a refused NUL call, then an empty turn, then the answer: the run completes", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_nul", "RN-" <> <<0>> <> "1")]},
+        {:empty, :tool_calls},
+        {:text, ~s({"missing": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+      [row] = invocations(run)
+      assert {row.status, row.failure_class} == {:rejected, :rejected}
+      assert row.args["licence_number"] == "RN-\\u00001"
+
+      # The model reads the refusal, then returns an empty turn: it is called again, once.
+      assert {:ok, :queued} = step(run)
+      assert %{status: :queued, repair_count: 1} = reload(run)
+      assert {:ok, :completed} = step(run)
+
+      assert [first, second, third] = ScriptedModel.requests()
+      assert length(second.messages) == length(first.messages) + 2
+      [tool] = for(%{role: :tool} = message <- second.messages, do: message)
+      assert tool.tool_call_id == "call_nul"
+      assert %{"error" => "not run: rejected"} = Jason.decode!(text(tool))
+      # The retry repeats the request it answered, with the nudge and nothing else added.
+      assert length(third.messages) == length(second.messages) + 1
+      assert text(List.last(third.messages)) =~ "no tool call and no text"
+      assert reload(run).output == %{"value" => %{"missing" => 0}}
+    end
+
+    test "empty turns after a refused NUL call fail as empty_turn, and the refusal stays recorded",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_nul", "RN-" <> <<0>> <> "1")]},
+        {:empty, :tool_calls},
+        {:empty, :tool_calls}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+
+      assert %{status: :failed, failure_class: :rejected, error_code: "empty_turn"} = reload(run)
+      assert [%{status: :rejected, args: %{"licence_number" => "RN-\\u00001"}}] = invocations(run)
+    end
   end
 
   defp user_text(text), do: %{role: :user, parts: [%{"type" => "text", "text" => text}]}
