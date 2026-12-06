@@ -228,10 +228,17 @@ defmodule AshAgent.Run.Stepper do
 
         case invocation(run, invocation_key(run, seq, call.id), opts) do
           nil ->
-            %{
-              acc
-              | invoke: acc.invoke ++ [request(tool, call, seq)]
-            }
+            case Toolset.request_args(tool, call.arguments) do
+              {:ok, args} ->
+                %{acc | invoke: acc.invoke ++ [request(tool, call, seq, args)]}
+
+              # Arguments that cannot be read are answered like a call to a tool the step
+              # did not offer: the model reads why, and the run goes on. Requesting them
+              # would write an invocation whose `args` is not a map, and the whole step's
+              # write would be refused.
+              {:error, messages} ->
+                add_result(acc, call.id, Toolset.refusal(messages))
+            end
 
           %{status: status} = row when status in @final_invocation ->
             acc
@@ -259,12 +266,12 @@ defmodule AshAgent.Run.Stepper do
 
   defp taint(acc, _row), do: acc
 
-  defp request(tool, call, seq) do
+  defp request(tool, call, seq, args) do
     %{
       tool_call_id: call.id,
       step_seq: seq,
       target: tool.target,
-      args: Toolset.args(tool, call.arguments)
+      args: args
     }
   end
 

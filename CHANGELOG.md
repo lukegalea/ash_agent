@@ -63,6 +63,16 @@ Requires Elixir 1.20 or later.
 
 ### Fixes:
 
+- A tool call whose arguments cannot be read no longer fails the run. A governed call whose `input` was a string
+  (or a list, a number, a boolean) became an invocation whose `args` was not a map, so the step's write was refused
+  and the whole run failed as `rejected` (`invalid`), with no cause recorded. Such a call is now answered, like a
+  call to a tool the step did not offer, with what is wrong (`not run: rejected`, `code: invalid_arguments: ...`,
+  one entry in `errors` for each message), and the run goes on; the other calls of the step run as before. A string
+  `input` is refused even when it holds JSON, as ash_ai refuses it in the loop. Arguments sent flat, with no `input`
+  (`{"path": "x"}`), are read as the action's inputs when every top-level key is one of its inputs or one of the
+  tool's own controls; any other key refuses the call and says the inputs go under `input`, where before the call
+  was read as having no inputs and refused for missing ones. In-loop reads read their arguments the same way.
+  `AshAgent.Run.Toolset` gains `normalize/2`, `request_args/2` and `refusal/1`; `args/2` keeps its return.
 - `approval_posture` takes `tenant_attribute`: the attribute of the row whose value is the tenant its
   `AshAgent.Approval.Authority` is asked about for a posture change, defaulting to the resource's primary key
   when that is a single attribute (a resource without one names an attribute; the compile-time check refuses a
