@@ -72,7 +72,18 @@ defmodule AshAgent.LoopTest do
     assert_receive {^ref, %{notes: 0}, %{fail: {"loop_repeat", _reason}, stats: %{max_repeat: 5}}}
   end
 
-  test "it is total over junk" do
+  test "junk messages with no window are passed over" do
     assert %{fail: nil} = Loop.prepare([1, nil, :x])
+  end
+
+  test "an error inside fold or guards fails the run, never passes the messages unguarded" do
+    # A window of 0 cannot be a share of anything.
+    assert {:fail, :permanent, "loop_guard_error", reason} =
+             Loop.prepare_messages(repeated(5), context_window: 0)
+
+    assert is_binary(reason)
+
+    assert {:fail, :permanent, "loop_guard_error", _reason} =
+             Loop.prepare_messages([1, nil, :x], context_window: 1_000)
   end
 end

@@ -75,23 +75,48 @@ defmodule AshAgent.Run.PrepareMessagesTest do
     refute Enum.any?(journal(run), fn row -> inspect(row.parts) =~ "steering note" end)
   end
 
-  test "a callback that raises costs the run nothing", %{run: run} do
-    prepare(fn _run, _messages -> raise "boom" end)
+  # A host that opts in to prepare_messages opts in to its guards: when the callback cannot
+  # answer, the run stops before the model call, as a failure that says so.
+  test "a callback that raises fails the run before the model is called", %{run: run} do
+    prepare(fn _run, _messages -> raise "SYNTHETIC boom" end)
 
-    assert {:ok, _outcome} = step(run)
-    assert length(ScriptedModel.requests()) == 1
-    assert reload(run).status != :failed
+    ExUnit.CaptureLog.capture_log(fn -> assert {:ok, :failed} = step(run) end)
+
+    assert %{status: :failed, failure_class: :permanent, error_code: "prepare_messages_raised"} =
+             reload(run)
+
+    assert ScriptedModel.requests() == []
   end
 
-  test "an answer the package does not know leaves the messages as they were", %{run: run} do
-    prepare(fn _run, _messages -> :nonsense end)
+  test "a callback that throws or exits fails the run the same way", %{run: run} do
+    prepare(fn _run, _messages -> throw(:nope) end)
+    ExUnit.CaptureLog.capture_log(fn -> assert {:ok, :failed} = step(run) end)
+    assert %{error_code: "prepare_messages_raised"} = reload(run)
+    assert ScriptedModel.requests() == []
+  end
 
+  for {name, answer} <- [
+        {"an unknown answer", :nonsense},
+        {"an empty conversation", {:ok, []}},
+        {"messages that are not messages", {:ok, [%{role: :user, content: "x"}]}},
+        {"a conversation that is not a list", {:ok, :messages}},
+        {"a failure with no code", {:fail, :permanent, nil, "why"}}
+      ] do
+    test "#{name} fails the run closed: the model is not called", %{run: run} do
+      answer = unquote(Macro.escape(answer))
+      prepare(fn _run, _messages -> answer end)
+
+      ExUnit.CaptureLog.capture_log(fn -> assert {:ok, :failed} = step(run) end)
+
+      assert %{status: :failed, error_code: "prepare_messages_invalid"} = reload(run)
+      assert ScriptedModel.requests() == []
+    end
+  end
+
+  test "a runtime without the callback is unchanged", %{run: run} do
+    Application.delete_env(:ash_agent, :test_prepare)
     assert {:ok, _outcome} = step(run)
-    [request] = ScriptedModel.requests()
-
-    assert Enum.any?(request.messages, fn m ->
-             m.role == :user and Enum.map_join(m.content, & &1.text) =~ "check RN-1"
-           end)
+    assert length(ScriptedModel.requests()) == 1
   end
 
   test "AshAgent.Loop.prepare_messages/2 is a ready callback answer", %{run: run} do

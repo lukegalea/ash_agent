@@ -61,8 +61,9 @@ defmodule AshAgent.Loop do
 
   @doc """
   The callback's answer: `{:ok, messages}` to call the model with, or
-  `{:fail, :permanent, code, reason}` to fail the run. Never raises: on an unexpected
-  error the messages go through unchanged.
+  `{:fail, :permanent, code, reason}` to fail the run. On an unexpected error inside the
+  fold or the guards it fails the run too (`loop_guard_error`): the messages never go
+  through unguarded.
   """
   @spec prepare_messages([map()], keyword()) ::
           {:ok, [map()]} | {:fail, :permanent, String.t(), String.t()}
@@ -106,11 +107,21 @@ defmodule AshAgent.Loop do
     }
   rescue
     error ->
-      Logger.warning(
-        "ash_agent loop: prepare failed, messages unchanged: #{Exception.message(error)}"
+      # A guard that cannot read the conversation is not a guard that found nothing: the run
+      # stops before the model call. The log and the reason name the kind of error, not its
+      # message, which can quote the conversation.
+      Logger.error(
+        "ash_agent loop: prepare failed, run stopped: #{inspect(error.__struct__)}\n" <>
+          Exception.format_stacktrace(__STACKTRACE__)
       )
 
-      %{messages: messages, notes: [], fail: nil, stats: %{}, context_used: nil}
+      %{
+        messages: messages,
+        notes: [],
+        fail: {"loop_guard_error", "the loop guards failed: #{inspect(error.__struct__)}"},
+        stats: %{},
+        context_used: nil
+      }
   end
 
   defp nudge(used) do

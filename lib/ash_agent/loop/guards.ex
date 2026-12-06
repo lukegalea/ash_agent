@@ -175,7 +175,7 @@ defmodule AshAgent.Loop.Guards do
   defp max_repeat(calls) do
     case calls
          |> Enum.reverse()
-         |> Enum.take_while(&(not (&1.class == :edit and not &1.failed?))) do
+         |> Enum.take_while(&(not edited?(&1))) do
       [] ->
         0
 
@@ -186,6 +186,9 @@ defmodule AshAgent.Loop.Guards do
         |> Enum.max()
     end
   end
+
+  # An edit that went through. A failed edit changes nothing, so it resets no count.
+  defp edited?(call), do: call.class == :edit and not call.failed?
 
   defp normalize(args) when is_binary(args) do
     case Jason.decode(args) do
@@ -199,14 +202,14 @@ defmodule AshAgent.Loop.Guards do
   defp reads_since_edit(calls) do
     calls
     |> Enum.reverse()
-    |> Enum.take_while(&(&1.class != :edit))
+    |> Enum.take_while(&(not edited?(&1)))
     |> Enum.count(&(&1.class == :read))
   end
 
   # Consecutive failing runs of one identical test call at the tail, with no edit
   # between them (reads may come between).
   defp failing_reruns(calls) do
-    tail = calls |> Enum.reverse() |> Enum.take_while(&(&1.class != :edit))
+    tail = calls |> Enum.reverse() |> Enum.take_while(&(not edited?(&1)))
 
     case Enum.filter(tail, &(&1.class == :test)) do
       [last | _] = tests ->

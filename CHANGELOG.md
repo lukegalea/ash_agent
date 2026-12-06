@@ -48,8 +48,9 @@ Requires Elixir 1.20 or later.
 - `AshAgent.Runtime.prepare_messages/2`, an optional callback, answers what the model sees before each model
   call of a step: `{:ok, messages}` to call with those, or `{:fail, class, code, reason}` to fail the run before
   the call (the class is a failure class, anything else counts as `:permanent`; the code becomes `error_code`).
-  Nothing it returns is recorded on the run, and a callback that raises is logged and the call goes ahead
-  unchanged.
+  Nothing it returns is recorded on the run. A callback that raises, or answers with anything else, fails the run
+  before the call (`prepare_messages_raised`, `prepare_messages_invalid`): the model is never called with the guards
+  skipped. A runtime without the callback is unchanged.
 - `AshAgent.Loop.prepare_messages/2` is a ready answer for it: it folds a long conversation
   (`AshAgent.Loop.Fold`, given a `:context_window`), reads it for loops and stalls
   (`AshAgent.Loop.Guards`: an identical call repeated since the last successful edit, reads without an edit, a

@@ -54,8 +54,11 @@ defmodule AshAgent.Runtime do
   `AshAgent.Loop.prepare_messages/2` is a ready answer: it folds a long conversation,
   steers away from loops and stalls, and fails a run that cannot make progress.
 
-  Nothing returned here is recorded on the run. A callback that raises is logged, and
-  the model is called with the conversation unchanged.
+  Nothing returned here is recorded on the run. A callback that raises, throws or exits,
+  or answers with anything else (an empty list, something that is not a list of
+  `ReqLLM.Message`s, a failure with no string code), fails the run before the model call
+  with `error_code` `prepare_messages_raised` or `prepare_messages_invalid`: a host that
+  has the callback has its guards, and the model is never called with them skipped.
   """
   @callback prepare_messages(run :: Ash.Resource.record(), messages :: [ReqLLM.Message.t()]) ::
               {:ok, [ReqLLM.Message.t()]}

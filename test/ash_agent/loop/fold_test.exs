@@ -59,4 +59,18 @@ defmodule AshAgent.Loop.FoldTest do
     messages = many(20, 100)
     assert Fold.fold(messages, 100, fold_at: 0.0, keep: 0, block: 1) == messages
   end
+
+  test "the latest tool result is never folded, whatever :keep says" do
+    messages = many(30, 4_000)
+
+    for keep <- [0, -3] do
+      folded = Fold.fold(messages, 50_000, keep: keep, block: 1)
+      assert List.last(folded) == List.last(messages)
+    end
+  end
+
+  test "a tool message with no content is passed over" do
+    messages = [%{role: :tool, tool_call_id: "c0"}] ++ many(30, 4_000)
+    assert is_list(Fold.fold(messages, 50_000, block: 1))
+  end
 end

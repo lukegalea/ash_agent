@@ -18,7 +18,7 @@ defmodule AshAgent.Loop.Fold do
   ## Options
 
     * `:fold_at`: fraction of the window, default `0.6`;
-    * `:keep`: most recent tool results never folded, default `6`;
+    * `:keep`: most recent tool results never folded, default `6`, at least `1`;
     * `:block`: results folded at a time, default `8`;
     * `:head`: characters of a folded result kept, default `400`.
   """
@@ -47,7 +47,8 @@ defmodule AshAgent.Loop.Fold do
   @spec fold([map()], pos_integer(), keyword()) :: [map()]
   def fold(messages, window, opts \\ []) do
     fold_at = Keyword.get(opts, :fold_at, 0.6)
-    keep = Keyword.get(opts, :keep, 6)
+    # The latest result is never folded: the model is about to act on it.
+    keep = opts |> Keyword.get(:keep, 6) |> max(1)
     block = Keyword.get(opts, :block, 8)
     head = Keyword.get(opts, :head, 400)
 
@@ -84,6 +85,8 @@ defmodule AshAgent.Loop.Fold do
       %{m | content: [ReqLLM.Message.ContentPart.text(stub)]}
     end
   end
+
+  defp elide(m, _head), do: m
 
   defp text(content) when is_binary(content), do: content
 

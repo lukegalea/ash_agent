@@ -146,6 +146,25 @@ defmodule AshAgent.Loop.GuardsTest do
     assert Enum.any?(Guards.evaluate(messages).notes, &(&1 =~ "wrote a tool call as text"))
   end
 
+  test "a text-call check with no assistant message yet is quiet" do
+    assert Guards.evaluate([%{role: :user, content: "go"}]).notes == []
+    assert Guards.evaluate([%{role: :system, content: "s"}]).notes == []
+    assert Guards.evaluate([]).notes == []
+  end
+
+  test "a failed edit changes nothing: it does not reset the reads or the failing reruns" do
+    reads = for i <- 1..16, do: {"read_file", %{"path" => "f#{i}"}, @ok}
+    failed_edit = {"edit", %{"path" => "x"}, ~s({"ok":false,"error":"no match"})}
+
+    stats =
+      Guards.evaluate(history(reads ++ [failed_edit, {"read_file", %{"path" => "g"}, @ok}])).stats
+
+    assert stats.reads_since_edit == 17
+
+    t = {"run_tests", %{"target" => "test/a_test.exs"}, @red}
+    assert Guards.evaluate(history([t, failed_edit, t])).stats.failing_reruns == 2
+  end
+
   test "a host's tool names extend the defaults, after any prefix__" do
     h = history(for i <- 1..4, do: {"kit__peek", %{"path" => "f#{i}"}, @ok})
     assert Guards.evaluate(h).stats.reads_since_edit == 0
