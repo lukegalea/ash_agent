@@ -1,4 +1,4 @@
-defmodule AshAgent.Test.Repo.Migrations.AddRunNarrowing do
+defmodule AshAgent.Test.Repo.Migrations.Narrowing do
   @moduledoc """
   Updates resources based on their most recent snapshots.
 

@@ -224,6 +224,32 @@ defmodule AshAgent.Run.NarrowingTest do
       assert Exception.message(error) =~ "lib/**"
     end
 
+    test "a narrowed tool-call limit stops the run before the version's would", %{nurse: nurse} do
+      published!()
+      {:ok, run} = start(nurse, %{limits: %{max_tool_calls: 1}})
+
+      # The version allows 8 tool calls; the narrowing allows 1.
+      Repo.update_all(
+        from(r in "agent_runs", where: r.id == type(^run.id, Ecto.UUID)),
+        set: [tool_call_count: 1]
+      )
+
+      assert {:ok, :waiting} = Stepper.step(Run, run.id, actor: %{id: "machinery"})
+
+      assert %{status: :waiting, blocked_on: :limit, error_code: "max_tool_calls"} =
+               Domain.get_run!(run.id)
+
+      assert ScriptedModel.requests() == []
+    end
+
+    test "a narrowed deadline is the run's, not the version's", %{nurse: nurse} do
+      published!()
+      {:ok, run} = start(nurse, %{limits: %{deadline: 60}})
+
+      # The version's deadline is an hour; the narrowing's is a minute.
+      assert DateTime.diff(run.deadline_at, DateTime.utc_now()) in 50..60
+    end
+
     test "a narrowed step limit stops the run before the version's would", %{nurse: nurse} do
       published!()
       {:ok, run} = start(nurse, %{limits: %{max_steps: 2}})
