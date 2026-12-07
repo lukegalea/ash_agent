@@ -23,7 +23,7 @@ verdict =
   )
 
 {:ok, result} =
-  AshAgent.Program.run(spec, %{"prefix" => "harness/lib"},
+  AshAgent.Program.run(spec, %{"prefix" => "lib"},
     host: MyApp.ProgramHost,
     host_context: %{run_id: run.id, actor: actor, tenant: tenant},
     toolset: AshAgent.Run.Toolset.build(version, actor, tenant),
