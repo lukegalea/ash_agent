@@ -63,6 +63,30 @@ Requires Elixir 1.20 or later.
 
 ### Fixes:
 
+- A tool call whose arguments cannot be read no longer fails the run. A governed call whose `input` was a string
+  (or a list, a number, a boolean) became an invocation whose `args` was not a map, so the step's write was refused
+  and the whole run failed as `rejected` (`invalid`), with no cause recorded. Such a call is now answered, like a
+  call to a tool the step did not offer, with what is wrong (`not run: rejected`, `code: invalid_arguments: ...`,
+  one entry in `errors` for each message), and the run goes on; the other calls of the step run as before. A string
+  `input` is refused even when it holds JSON, as ash_ai refuses it in the loop. Arguments sent flat, with no `input`
+  (`{"path": "x"}`), are read as the action's inputs when every top-level key is one of its inputs or one of the
+  tool's own controls; any other key refuses the call and says the inputs go under `input`, where before the call
+  was read as having no inputs and refused for missing ones. In-loop reads read their arguments the same way.
+  A governed call is requested from the text the model sent, read strictly, never from the loop's reading of it: the
+  loop closes what a cut-off text left open, strips code fences and trailing commas, and reads text it cannot repair
+  as no arguments, so a call could have been requested with arguments the model never wrote. Such a call is now
+  answered too. (An in-loop read still receives the loop's reading of its arguments.) The keys a refusal names are
+  few and cut short. `AshAgent.Run.Toolset` gains `normalize/2`, `request_args/2`, `sent/1` and `refusal/1`; `args/2`
+  keeps its return.
+
+- A NUL character (`\u0000`) a model writes no longer fails the run: PostgreSQL cannot store it. A governed tool
+  call whose arguments hold one (in a value, a nested value or a key) is refused at request time, the row names the
+  path, and the model can send the call again. In what is only a record (a journaled message, a tool call's name
+  or id, the answer, a tool result, an invocation's result) each NUL is stored as the text `\u0000`, never dropped
+  silently (`AshAgent.Storable.mark/1`). A step write the database refuses for any other reason is logged and fails
+  the run with its error's class, or `"error: <kind>"` (the exception's module and a database error's SQLSTATE
+  condition, never its message).
+
 - `approval_posture` takes `tenant_attribute`: the attribute of the row whose value is the tenant its
   `AshAgent.Approval.Authority` is asked about for a posture change, defaulting to the resource's primary key
   when that is a single attribute (a resource without one names an attribute; the compile-time check refuses a
@@ -76,7 +100,26 @@ Requires Elixir 1.20 or later.
   four eyes with `posture_floor?: true`; the validation verifies the invocation itself, and attaching `Governed`
   would refuse the sole administrator's and an operator's direct changes.
 
+- A model turn with no text and no tool call is no longer read as an answer that does not cast. A request to
+  "answer again with only the answer" tells a model that was still calling tools to stop, and a provider that
+  drops the call it was making returns exactly such a turn (with a finish reason of `tool_calls`; ash_ai's
+  `AshAi.ToolLoop.Result` does not carry the finish reason, so a run cannot tell this from an empty `stop`). The
+  call is now made again on the same repair budget (`max_repairs`), unchanged until the last retry, which adds a
+  note saying the turn had no tool call and no text. Past the budget the run fails as `:rejected` with
+  `error_code: "empty_turn"` instead of `"output_uncastable"`. Each empty turn emits
+  `[:ash_agent, :run, :empty_turn]` with the run's id, what became of it (`:retry`, `:nudge`, `:failed`) and its
+  repair count, and its tokens are counted like any call's. An empty turn can never complete a run, so no run
+  that completed before is affected; a text answer that does not cast is repaired as before.
+
 ### Features:
+
+- A request may say why it is made: `invoke` takes an optional `reason` and `request` accepts one, recorded on the
+  invocation's new `reason` attribute for whoever approves it (hosts generate a migration for the column). It is
+  free text, trimmed, blank read as none, and bounded at `AshAgent.Invocation.reason_max_length/0` (1,000)
+  characters: a longer one is refused on `reason` (`Ash.Error.Action.InvalidArgument` through `invoke`,
+  `InvalidAttribute` through `request`) and nothing is recorded. It is not part of a request's identity: no digest
+  covers it, an approval does not bind it, and a repeat request with the same key and other wording returns the
+  existing row with the reason it was first given. Additive and optional: a request without one is unchanged.
 
 - The verdict event: `[:ash_agent, :mission, :verdict]` (`AshAgent.Mission.Verdict.event/0`) is emitted after a
   run under a mission is moved on its verdict, by its done-condition or by a person's `decide`, with the run's id, its

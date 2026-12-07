@@ -44,7 +44,11 @@ defmodule AshAgent.Run.Stepper do
        limit: the run is queued for its next step. The model answered: the answer is
        cast to the version's `output_type` (`AshAgent.Run.Output`) and completes the run,
        or, when it does not cast, the run gets a repair turn (up to `max_repairs`) and is
-       queued, and past that fails as `:rejected` with `"output_uncastable"`. A run under
+       queued, and past that fails as `:rejected` with `"output_uncastable"`. A turn with no
+       text and no tool call is not an answer to repair: the call is made again on the same
+       repair budget (the last retry with a note saying what was wrong), emitting
+       `[:ash_agent, :run, :empty_turn]`, and past the budget the run fails as `:rejected`
+       with `"empty_turn"`. A run under
        a mission is not done when its answer casts: its done-condition decides
        (`AshAgent.Mission.DoneCondition`), after one self-check turn when the host gives
        one.
@@ -52,7 +56,10 @@ defmodule AshAgent.Run.Stepper do
   A model call that fails, or a profile the host cannot use now, records nothing more:
   the run stays `running` until its lease expires and `recover` queues it again. A
   record refused because the lease moved on ends the step as `:superseded`, having
-  changed nothing.
+  changed nothing. A record refused for any other reason is logged in full and fails
+  the run with its error's class; an error no class names is recorded as
+  `"error: <kind>"` (the innermost exception's module, and a database error's SQLSTATE
+  condition), never with its message.
 
   Every function returns `{:ok, outcome}` with `outcome` one of `outcomes/0`.
   `opts` carry the actor and tenant the run's rows are read and written with: the
@@ -184,9 +191,16 @@ defmodule AshAgent.Run.Stepper do
     settled =
       messages
       |> AshAi.ToolLoop.pending_tool_calls()
-      |> Enum.reduce(%{results: [], invoke: [], open?: false, tainted?: false}, fn call, acc ->
-        settle(call, acc, run, toolset, actor, seqs, opts)
-      end)
+      |> Enum.reduce(
+        %{
+          results: [],
+          invoke: [],
+          open?: false,
+          tainted?: false,
+          sent: Toolset.sent(messages)
+        },
+        fn call, acc -> settle(call, acc, run, toolset, actor, seqs, opts) end
+      )
 
     result_steps = Enum.map(settled.results, &Journal.step(&1, nil))
     taint = if settled.tainted?, do: %{tainted: true}, else: %{}
@@ -218,24 +232,36 @@ defmodule AshAgent.Run.Stepper do
     end
   end
 
+  # The call's id is stored as the journal and the invocation keep it (`AshAgent.Storable`),
+  # so a NUL in it reads back as the same id on every path.
   defp settle(call, acc, run, toolset, actor, seqs, opts) do
+    id = AshAgent.Storable.mark(call.id)
+
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
-        add_result(acc, call.id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
+        call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
+        add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
 
       %{in_loop?: false} = tool ->
-        seq = Map.get(seqs, call.id)
+        seq = Map.get(seqs, id)
 
-        case invocation(run, invocation_key(run, seq, call.id), opts) do
+        case invocation(run, invocation_key(run, seq, id), opts) do
           nil ->
-            %{
-              acc
-              | invoke: acc.invoke ++ [request(tool, call, seq)]
-            }
+            case Toolset.request_args(tool, Map.get(acc.sent, call.id, call.arguments)) do
+              {:ok, args} ->
+                %{acc | invoke: acc.invoke ++ [request(tool, call, seq, args)]}
+
+              # Arguments that cannot be read are answered like a call to a tool the step
+              # did not offer: the model reads why, and the run goes on. Requesting them
+              # would write an invocation whose `args` is not a map, and the whole step's
+              # write would be refused.
+              {:error, messages} ->
+                add_result(acc, id, Toolset.refusal(messages))
+            end
 
           %{status: status} = row when status in @final_invocation ->
             acc
-            |> add_result(call.id, content(row, opts))
+            |> add_result(id, content(row, opts))
             |> taint(row)
 
           _open ->
@@ -243,7 +269,7 @@ defmodule AshAgent.Run.Stepper do
         end
 
       nil ->
-        add_result(acc, call.id, Jason.encode!(%{error: "this tool is not offered"}))
+        add_result(acc, id, Jason.encode!(%{error: "this tool is not offered"}))
     end
   end
 
@@ -259,12 +285,30 @@ defmodule AshAgent.Run.Stepper do
 
   defp taint(acc, _row), do: acc
 
-  defp request(tool, call, seq) do
+  # The governed calls a step stopped at: those to request, and the answers for those
+  # whose arguments cannot be read (`Toolset.request_args/2`).
+  defp requests(calls, toolset, seq, messages) do
+    sent = Toolset.sent(messages)
+
+    Enum.reduce(calls, {[], []}, fn call, {invoke, answers} ->
+      tool = Toolset.lookup(toolset, call.name)
+
+      case Toolset.request_args(tool, Map.get(sent, call.id, call.arguments)) do
+        {:ok, args} ->
+          {invoke ++ [request(tool, call, seq, args)], answers}
+
+        {:error, messages} ->
+          {invoke, answers ++ [Journal.tool_result(call.id, Toolset.refusal(messages))]}
+      end
+    end)
+  end
+
+  defp request(tool, call, seq, args) do
     %{
-      tool_call_id: call.id,
+      tool_call_id: AshAgent.Storable.mark(call.id),
       step_seq: seq,
       target: tool.target,
-      args: Toolset.args(tool, call.arguments)
+      args: args
     }
   end
 
@@ -500,16 +544,20 @@ defmodule AshAgent.Run.Stepper do
 
     cond do
       result.status == :awaiting_approval ->
-        calls =
-          Enum.map(result.pending_approvals, fn call ->
-            request(Toolset.lookup(toolset, call.name), call, acc.turn_seq)
-          end)
+        {calls, answers} =
+          requests(result.pending_approvals, toolset, acc.turn_seq, result.messages)
 
-        record(
-          acc.run,
-          Map.merge(counts, %{invocations: calls, outcome: :waiting, blocked_on: :tools}),
-          opts
-        )
+        steps = Enum.map(answers, &Journal.step(&1, nil))
+
+        # A call whose arguments cannot be read is answered in the same write that records
+        # the others' invocations (`results/7` does the same). With nothing left to wait
+        # for, the run goes straight back to the model, which reads why.
+        outcome =
+          if calls == [],
+            do: %{outcome: :queued},
+            else: %{invocations: calls, outcome: :waiting, blocked_on: :tools}
+
+        record(acc.run, counts |> Map.put(:steps, steps) |> Map.merge(outcome), opts)
 
       acc.limit? ->
         record(acc.run, Map.put(counts, :outcome, :queued), opts)
@@ -528,21 +576,58 @@ defmodule AshAgent.Run.Stepper do
         done(run, version, output, counts, opts)
 
       {:error, reason} ->
-        if run.repair_count < max_repairs(version) do
-          repair = Journal.user_step(Output.repair_prompt(reason, version.output_type))
-          record(run, Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1}), opts)
-        else
-          record(
-            run,
-            Map.merge(counts, %{
-              outcome: :failed,
-              failure_class: :rejected,
-              error_code: "output_uncastable"
-            }),
-            opts
-          )
-        end
+        uncastable(run, version, text, reason, counts, opts)
     end
+  end
+
+  # An answer that does not cast. Its repair is a turn the model is asked to answer again
+  # in, up to the version's `max_repairs`. A turn with no text and no tool call is not an
+  # answer to repair, though: whatever the model was making, it was not an answer, and a
+  # request to "answer again with only the answer" tells a model that is still calling tools
+  # to stop. It is called again, on the same budget, and the last retry says what was wrong.
+  defp uncastable(run, version, text, reason, counts, opts) do
+    max = max_repairs(version)
+    empty? = blank?(text)
+
+    cond do
+      run.repair_count >= max ->
+        code = if empty?, do: "empty_turn", else: "output_uncastable"
+        if empty?, do: empty_turn_event(run, counts, :failed, run.repair_count)
+        input = Map.merge(counts, %{outcome: :failed, failure_class: :rejected, error_code: code})
+        record(run, input, opts)
+
+      empty? ->
+        {action, steps} =
+          if run.repair_count + 1 >= max,
+            do: {:nudge, [Journal.user_step(empty_turn_prompt())]},
+            else: {:retry, []}
+
+        empty_turn_event(run, counts, action, run.repair_count + 1)
+        input = Map.merge(counts, %{outcome: :queued, repairs: 1})
+        record(run, if(steps == [], do: input, else: Map.put(input, :steps, steps)), opts)
+
+      true ->
+        repair = Journal.user_step(Output.repair_prompt(reason, version.output_type))
+        record(run, Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1}), opts)
+    end
+  end
+
+  defp blank?(text), do: text |> to_string() |> String.trim() == ""
+
+  defp empty_turn_prompt,
+    do:
+      "Your last turn had no content: no tool call and no text. Continue the task by calling " <>
+        "a tool, or, if you are finished, give your final answer as text."
+
+  # Emitted when the step decides what to do with the turn, just before it is recorded (as
+  # `[:ash_agent, :run, :fail_fast]` is): `:retry` (called again unchanged), `:nudge` (called
+  # again with the note) or `:failed`. `repairs` is the run's repair count after the turn.
+  defp empty_turn_event(run, counts, action, repairs) do
+    :telemetry.execute(
+      [:ash_agent, :run, :empty_turn],
+      %{count: 1, output_tokens: counts.output_tokens},
+      %{run_id: run.id, action: action, repairs: repairs}
+    )
   end
 
   # --- done ----------------------------------------------------------------
@@ -759,14 +844,34 @@ defmodule AshAgent.Run.Stepper do
 
       {:error, error} ->
         cond do
-          lost?(error) -> {:stop, {:ok, :superseded}}
-          input[:outcome] == :failed -> {:stop, {:error, error}}
-          true -> {:stop, fail_with(run, error, opts)}
+          lost?(error) ->
+            {:stop, {:ok, :superseded}}
+
+          input[:outcome] == :failed ->
+            log_refused(run, error)
+            {:stop, {:error, error}}
+
+          true ->
+            log_refused(run, error)
+            {:stop, fail_with(run, error, opts)}
         end
     end
   end
 
+  # A refused step write that fails the run is logged in full: the row keeps only its
+  # class and code (`fail_with/3`), and a host's own records may say nothing more.
+  defp log_refused(run, error) do
+    Logger.error("agent run #{run.id}: step write refused: " <> Exception.message(error))
+  end
+
+  # The answer and the verdict that quotes it are stored as text: a NUL the model wrote is
+  # shown as `\\u0000` (`AshAgent.Storable`) rather than failing the write.
   defp write(run, input, opts) do
+    input =
+      Enum.reduce([:output, :verdict], input, fn key, acc ->
+        if Map.has_key?(acc, key), do: Map.update!(acc, key, &AshAgent.Storable.mark/1), else: acc
+      end)
+
     run
     |> Ash.Changeset.for_update(:record_step, Map.put(input, :epoch, run.lease_epoch), opts)
     |> Ash.update()
@@ -776,8 +881,33 @@ defmodule AshAgent.Run.Stepper do
     {class, code} = Failure.classify(error)
     class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
 
-    fail(run, class, code, opts)
+    fail(run, class, with_cause(code, error), opts)
   end
+
+  # An error no class names (`"error"`) keeps what kind of error it was, so a failed run
+  # says why without its log: the innermost exception's module, and for a database
+  # error its SQLSTATE condition (`"error: Postgrex.Error untranslatable_character"`).
+  # Never the error's message, which may quote the data being written.
+  defp with_cause("error", error), do: String.slice("error: " <> cause(error), 0, 256)
+  defp with_cause(code, _error), do: code
+
+  defp cause(%{__struct__: Postgrex.Error, postgres: %{code: code}}) when is_atom(code),
+    do: "Postgrex.Error #{code}"
+
+  defp cause(%{errors: [first | _]}), do: cause(first)
+  defp cause(%{error: inner}) when is_map(inner), do: cause(inner)
+
+  # Ash keeps an unknown error as its message only; a database error's message starts
+  # with its SQLSTATE and condition, which is all that is taken from it.
+  defp cause(%{__struct__: module, error: inner}) when is_binary(inner) do
+    case Regex.run(~r/\bERROR [0-9A-Z]{5} \(([a-z_]+)\)/, inner) do
+      [_, condition] -> "Postgrex.Error #{condition}"
+      nil -> inspect(module)
+    end
+  end
+
+  defp cause(%{__struct__: module}), do: inspect(module)
+  defp cause(_error), do: "unknown"
 
   defp fail(run, class, code, opts),
     do: record(run, %{outcome: :failed, failure_class: class, error_code: code}, opts)
