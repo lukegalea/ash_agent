@@ -153,6 +153,17 @@ defmodule AshAgent.VerifyWithTest do
     assert entry["lineage"] == nil
   end
 
+  test "the entry fingerprints the request and the result it judged" do
+    assert {:ok, _} = run(:compose, %{request: "refund?"})
+    assert_received {:recorded, %{"subject" => %{"request" => request, "result" => result}}}
+    assert request =~ ~r/^[0-9a-f]{64}$/
+    assert result =~ ~r/^[0-9a-f]{64}$/
+
+    assert {:ok, _} = run(:compose, %{request: "another?"})
+    assert_received {:recorded, %{"subject" => %{"request" => other}}}
+    refute other == request
+  end
+
   test "telemetry carries the entry" do
     ref = make_ref()
     pid = self()

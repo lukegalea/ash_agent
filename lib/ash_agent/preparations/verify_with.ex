@@ -87,6 +87,7 @@ defmodule AshAgent.Preparations.VerifyWith do
       |> Map.merge(%{
         "resource" => inspect(resource),
         "action" => to_string(action),
+        "subject" => subject_digest(evidence),
         "lineage" => AshAgent.Lineage.from_context(input.context)
       })
 
@@ -108,6 +109,17 @@ defmodule AshAgent.Preparations.VerifyWith do
       "version" => opts[:version],
       "question" => opts[:question]
     }
+  end
+
+  # What was judged, as digests of the request the claim was judged against and the result
+  # it judged. A recorder keyed on the criterion alone cannot tell two runs apart; a
+  # recorder keyed on this cannot confuse them.
+  defp subject_digest(evidence) do
+    digest = fn value ->
+      :crypto.hash(:sha256, :erlang.term_to_binary(value)) |> Base.encode16(case: :lower)
+    end
+
+    %{"request" => digest.(evidence["request"]), "result" => digest.(evidence["result"])}
   end
 
   defp judge(opts, criterion, evidence) do
