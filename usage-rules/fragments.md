@@ -373,6 +373,13 @@ end
     nothing) has succeeded and answered it: the answer is content the host did not write. In-loop reads and writes
     that stay inside never taint it. It is set once and never cleared, and nothing here enforces it: a host reports it
     (an evaluation's injection lane) or admits on it. Hosts generate a migration for the column.
+14. A run may be started narrowed (`narrowing` on `start`, `AshAgent.Run.Narrowing`): `tools` a subset of the pinned
+    version's toolset, `write_scope` path globs, `limits` each at most the version's, `variables` the instructions
+    declare, and `decided_by`. Anything that widens (a tool the version does not pin, a higher limit) refuses the run;
+    a narrowing never needs a publish because it only removes authority. The normalized narrowing and its sha256
+    digest are recorded on the run (`narrowing`, `narrowing_digest`); each step offers only its tools, and the claim
+    checks its limits. `write_scope` is recorded, not enforced here: check `Narrowing.write_allowed?/2` in your write
+    tools. Hosts generate a migration for the two columns.
 
 ### What you add on the resources
 

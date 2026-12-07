@@ -63,7 +63,7 @@ defmodule AshAgent.Run.Changes.ClaimStep do
   end
 
   defp decide(changeset, run, version) do
-    limits = Map.new(version.limits || %{}, fn {key, value} -> {to_string(key), value} end)
+    limits = AshAgent.Run.Narrowing.effective_limits(version.limits, run.narrowing)
     now = DateTime.utc_now()
     spent = spent_meter(run)
 

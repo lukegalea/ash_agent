@@ -38,6 +38,16 @@ defmodule AshAgent.Run.Changes.Start do
   budget the version's `token_budget`. A run with no key gets a fresh one. Its first
   step is enqueued in the same transaction.
 
+  ## A narrowed run
+
+  A `narrowing` argument (`AshAgent.Run.Narrowing`) starts a per-call, ephemeral agent:
+  the same pinned version with less authority. It is checked against the pinned version
+  before anything else is decided: a tool the version does not pin, or a limit above the
+  version's, refuses the run. Its variables join the run's own before the variables check,
+  its limits lower the deadline and token budget set here (and the step and tool-call
+  limits the claim checks), and the normalized narrowing and its digest are recorded on the
+  run. Each step then offers only the narrowing's tools (`AshAgent.Run.Toolset.build/4`).
+
   ## The subject
 
   A run that names the record it is about (`subject_type` and `subject_id`, both or
@@ -57,7 +67,7 @@ defmodule AshAgent.Run.Changes.Start do
 
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Invocation.NoPrincipal
-  alias AshAgent.Run.{Enqueue, Info, Subject}
+  alias AshAgent.Run.{Enqueue, Info, Narrowing, Subject}
 
   @impl true
   def change(changeset, _opts, context) do
@@ -102,9 +112,11 @@ defmodule AshAgent.Run.Changes.Start do
 
     with {:ok, version} <- version(changeset, key),
          {:ok, version} <- Definition.check_pinned(version, draft?: not live?(changeset)),
+         {:ok, narrowing} <- narrowing(changeset, version),
+         changeset = narrowed_variables(changeset, narrowing),
          :ok <- variables(changeset, version),
          {:ok, principal} <- principal(changeset, version, context) do
-      limits = stringify(version.limits || %{})
+      limits = Narrowing.effective_limits(version.limits, narrowing)
       mission = mission(changeset)
 
       Ash.Changeset.force_change_attributes(changeset, %{
@@ -112,7 +124,9 @@ defmodule AshAgent.Run.Changes.Start do
         agent_version_id: version.id,
         executing_principal: principal,
         budget_limit: limits["token_budget"],
-        deadline_at: deadline(earliest(limits["deadline"], mission && mission.deadline))
+        deadline_at: deadline(earliest(limits["deadline"], mission && mission.deadline)),
+        narrowing: narrowing,
+        narrowing_digest: Narrowing.digest(narrowing)
       })
     else
       {:error, error} -> Ash.Changeset.add_error(changeset, error)
@@ -298,6 +312,55 @@ defmodule AshAgent.Run.Changes.Start do
     end
   end
 
+  defp narrowing(changeset, version) do
+    run_variables = Ash.Changeset.get_attribute(changeset, :variables) || %{}
+
+    case Narrowing.validate(
+           Ash.Changeset.get_argument(changeset, :narrowing),
+           version,
+           run_variables
+         ) do
+      {:ok, narrowing} ->
+        case mission_scope(narrowing, mission(changeset)) do
+          :ok ->
+            {:ok, narrowing}
+
+          {:error, message} ->
+            {:error,
+             Ash.Error.Changes.InvalidArgument.exception(field: :narrowing, message: message)}
+        end
+
+      {:error, message} ->
+        {:error, Ash.Error.Changes.InvalidArgument.exception(field: :narrowing, message: message)}
+    end
+  end
+
+  # A narrowed run under a mission only shrinks the mission's approved write scope: the
+  # approval binds that scope, so a narrowing outside it would execute authority the
+  # person did not approve.
+  defp mission_scope(%{"write_scope" => globs}, %{write_scope: %{"paths" => paths}})
+       when is_list(paths) do
+    case Enum.reject(globs, &Narrowing.within_scope?(&1, paths)) do
+      [] ->
+        :ok
+
+      outside ->
+        {:error,
+         "a narrowing cannot widen the mission's write scope; outside it: " <>
+           Enum.join(outside, ", ") <> " (approved: " <> Enum.join(paths, ", ") <> ")"}
+    end
+  end
+
+  defp mission_scope(_narrowing, _mission), do: :ok
+
+  # A narrowing's variables join the run's own (validate/3 refused any that clash).
+  defp narrowed_variables(changeset, %{"variables" => values}) do
+    current = Ash.Changeset.get_attribute(changeset, :variables) || %{}
+    Ash.Changeset.force_change_attribute(changeset, :variables, Map.merge(current, values))
+  end
+
+  defp narrowed_variables(changeset, _narrowing), do: changeset
+
   defp variables(changeset, version) do
     values = Ash.Changeset.get_attribute(changeset, :variables) || %{}
 
@@ -360,6 +423,4 @@ defmodule AshAgent.Run.Changes.Start do
     do: DateTime.add(DateTime.utc_now(), seconds, :second)
 
   defp deadline(_none), do: nil
-
-  defp stringify(map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
 end
