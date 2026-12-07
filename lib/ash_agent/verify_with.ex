@@ -11,6 +11,10 @@ defmodule AshAgent.VerifyWith do
   (`AshAgent.Preparations.VerifyWith`); the package runs it after the action, builds a
   verdict entry, emits it as telemetry and hands it to the host's recorder.
 
+  The recorder runs after the action, outside its transaction: a crash between the two
+  leaves the result without its verdict, and it can never leave a verdict without its
+  result. A host that needs the two committed together records inside its own action.
+
       action :compose_reply, :map do
         argument :request, :string, allow_nil?: false
         run prompt(...)
