@@ -11,8 +11,10 @@ defmodule AshAgent.Program.Steps do
     * `Value`: a FEEL expression (reduce, collect, return).
     * `Source`: a map's list, checked against the map's `max`.
     * `Filter`: the elements for which a FEEL predicate holds.
-    * `Tool`, `Decide`, `Ask`, `CallProgram`: effects, through the host
-      (`AshAgent.Program.Host`) and the journal (`AshAgent.Program.Journal`).
+    * `Tool`: an effect, through the host (`AshAgent.Program.Host`) and the
+      journal (`AshAgent.Program.Journal`). Its arguments are read as a governed
+      tool call's are (`AshAgent.Run.Toolset.request_args/2`) when the run gives a
+      toolset, and a refused reading fails the step with the step's own words.
     * `Branch`: a switch; it runs the chosen body's compiled sub-Reactor.
 
   `Reactor.Step.Map` runs map bodies.
@@ -68,6 +70,8 @@ defmodule AshAgent.Program.Steps do
 
   @doc false
   # Runs `fun` unless the journal already holds this step's result for this request.
+  # The result is marked (`AshAgent.Storable`) before it is stored, so a NUL a tool
+  # returned reads as the same visible text on the first run and on every replay.
   def journaled(context, request, fun) do
     program = program(context)
     path = path(context)
@@ -83,9 +87,15 @@ defmodule AshAgent.Program.Steps do
         {:ok, result}
 
       :error ->
-        call = %{host_context: program.host_context, program_digest: program.digest, path: path}
+        call = %{
+          host_context: program.host_context,
+          program_digest: program.digest,
+          path: path,
+          lineage: Map.get(program, :lineage) || %{}
+        }
 
         with {:ok, result} <- fun.(program.host, call) do
+          result = AshAgent.Storable.mark(result)
           :ok = Journal.put(program.journal, key, result)
           {:ok, result}
         end
@@ -97,6 +107,49 @@ defmodule AshAgent.Program.Steps do
   rescue
     ArgumentError ->
       :crypto.hash(:sha256, :erlang.term_to_binary(request)) |> Base.encode16(case: :lower)
+  end
+
+  @doc false
+  # Reads a tool step's arguments the way a governed call's are read: the run's
+  # toolset says what the tool accepts (`AshAgent.Run.Toolset.request_args/2`), so a
+  # flat map is accepted only when every key is an input or a control. Arguments
+  # holding a NUL are refused: an invocation of them could never be stored, so the
+  # step fails here, before anything is sent or journalled.
+  def read_arguments(context, tool, args) do
+    program = program(context)
+
+    with :ok <- json_object(args),
+         [] <- AshAgent.Storable.nul_paths(args),
+         {:ok, args} <- read_with(program.toolset, tool, args) do
+      {:ok, args}
+    else
+      [path | _] = paths ->
+        {:error, "arguments hold a NUL character at #{Enum.join(paths, ", ")} (first: #{path})"}
+
+      {:error, messages} when is_list(messages) ->
+        {:error, Enum.join(messages, " ")}
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
+    end
+  end
+
+  defp json_object(args) when is_map(args), do: :ok
+  defp json_object(_args), do: {:error, "the arguments must be a JSON object"}
+
+  defp read_with(nil, _tool, args), do: {:ok, args}
+
+  defp read_with(toolset, tool, args) do
+    case AshAgent.Run.Toolset.lookup(toolset, tool) do
+      nil ->
+        {:error, "this tool is not offered to the run"}
+
+      offered ->
+        case AshAgent.Run.Toolset.request_args(offered, args) do
+          {:ok, args} -> {:ok, args}
+          {:error, messages} -> {:error, messages}
+        end
+    end
   end
 
   @doc false
@@ -185,10 +238,11 @@ defmodule AshAgent.Program.Steps.Tool do
 
   @impl true
   def run(arguments, context, options) do
-    with {:ok, args} <-
-           Steps.evaluate_values(options[:args], Steps.feel_context(arguments, context)) do
-      tool = options[:tool]
+    tool = options[:tool]
 
+    with {:ok, args} <-
+           Steps.evaluate_values(options[:args], Steps.feel_context(arguments, context)),
+         {:ok, args} <- Steps.read_arguments(context, tool, args) do
       Steps.journaled(context, %{"tool" => tool, "args" => args}, fn host, call ->
         host.call_tool(tool, args, call)
       end)
@@ -199,95 +253,6 @@ defmodule AshAgent.Program.Steps.Tool do
   defp wrap({:ok, value}, _context), do: {:ok, value}
   defp wrap({:error, reason}, context) when is_binary(reason), do: Steps.error(context, reason)
   defp wrap({:error, reason}, context), do: Steps.error(context, inspect(reason))
-end
-
-defmodule AshAgent.Program.Steps.Decide do
-  @moduledoc "A decision table evaluated through the host, journaled."
-  use Reactor.Step
-  alias AshAgent.Program.Steps
-
-  @impl true
-  def run(arguments, context, options) do
-    host = Steps.program(context).host
-
-    if Steps.optional(host, :decide, 3) do
-      with {:ok, inputs} <-
-             Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
-           {:ok, value} <-
-             Steps.journaled(context, %{"table" => options[:table], "inputs" => inputs}, fn host,
-                                                                                            call ->
-               host.decide(options[:table], inputs, call)
-             end) do
-        {:ok, value}
-      else
-        {:error, reason} ->
-          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
-      end
-    else
-      Steps.error(context, "the host evaluates no decision tables (decide/3)")
-    end
-  end
-end
-
-defmodule AshAgent.Program.Steps.Ask do
-  @moduledoc "A tool-free model call through the host, journaled."
-  use Reactor.Step
-  alias AshAgent.Program.Steps
-
-  @impl true
-  def run(arguments, context, options) do
-    host = Steps.program(context).host
-
-    if Steps.optional(host, :ask, 3) do
-      value_result =
-        case options[:value] do
-          nil -> {:ok, nil}
-          expr -> Steps.evaluate(expr, Steps.feel_context(arguments, context))
-        end
-
-      with {:ok, value} <- value_result,
-           {:ok, answer} <-
-             Steps.journaled(context, %{"prompt" => options[:prompt], "value" => value}, fn host,
-                                                                                            call ->
-               host.ask(options[:prompt], value, call)
-             end) do
-        {:ok, answer}
-      else
-        {:error, reason} ->
-          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
-      end
-    else
-      Steps.error(context, "the host offers no model calls (ask/3)")
-    end
-  end
-end
-
-defmodule AshAgent.Program.Steps.CallProgram do
-  @moduledoc "A saved program run through the host, journaled."
-  use Reactor.Step
-  alias AshAgent.Program.Steps
-
-  @impl true
-  def run(arguments, context, options) do
-    host = Steps.program(context).host
-
-    if Steps.optional(host, :run_program, 3) do
-      with {:ok, inputs} <-
-             Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
-           {:ok, value} <-
-             Steps.journaled(context, %{"program" => options[:ref], "inputs" => inputs}, fn host,
-                                                                                            call ->
-               host.run_program(options[:ref], inputs, call)
-             end) do
-        {:ok, value}
-      else
-        {:error, reason} ->
-          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
-      end
-    else
-      Steps.error(context, "the host runs no saved programs (run_program/3)")
-    end
-  end
 end
 
 defmodule AshAgent.Program.Steps.Branch do

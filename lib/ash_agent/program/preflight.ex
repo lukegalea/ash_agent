@@ -30,12 +30,7 @@ defmodule AshAgent.Program.Preflight do
       read_only?: true,
       tools: [],
       writes: [],
-      programs: [],
-      tables: [],
       max_tool_calls: 0,
-      max_asks: 0,
-      max_decisions: 0,
-      max_programs: 0,
       problems: []
     ]
 
@@ -45,12 +40,7 @@ defmodule AshAgent.Program.Preflight do
             read_only?: boolean(),
             tools: [String.t()],
             writes: [String.t()],
-            programs: [String.t()],
-            tables: [String.t()],
             max_tool_calls: non_neg_integer(),
-            max_asks: non_neg_integer(),
-            max_decisions: non_neg_integer(),
-            max_programs: non_neg_integer(),
             problems: [String.t()]
           }
   end
@@ -61,7 +51,7 @@ defmodule AshAgent.Program.Preflight do
     * `:tools`: the allowed tool names (a list), or `:any`. Default `:any`.
     * `:effects`: tool name to `:read` or another effect. A tool with no entry is
       treated as writing.
-    * `:max_tool_calls`, `:max_asks`: budgets for the worst case. Default: no limit.
+    * `:max_tool_calls`: a budget for the worst case. Default: no limit.
   """
   @spec check(Spec.t(), keyword()) :: Verdict.t()
   def check(%Spec{} = spec, options \\ []) do
@@ -77,7 +67,6 @@ defmodule AshAgent.Program.Preflight do
       []
       |> check_tools(tools, allowed)
       |> check_budget(:max_tool_calls, counts.tool, options, "tool calls")
-      |> check_budget(:max_asks, counts.ask, options, "model calls")
 
     %Verdict{
       digest: spec.digest,
@@ -85,12 +74,7 @@ defmodule AshAgent.Program.Preflight do
       read_only?: writes == [],
       tools: tools,
       writes: writes,
-      programs: names.programs |> MapSet.to_list() |> Enum.sort(),
-      tables: names.tables |> MapSet.to_list() |> Enum.sort(),
       max_tool_calls: counts.tool,
-      max_asks: counts.ask,
-      max_decisions: counts.decide,
-      max_programs: counts.program,
       problems: Enum.reverse(problems)
     }
   end
@@ -114,14 +98,11 @@ defmodule AshAgent.Program.Preflight do
     end
   end
 
-  @zero %{tool: 0, ask: 0, decide: 0, program: 0}
+  @zero %{tool: 0}
 
   defp count(steps, factor), do: Enum.reduce(steps, @zero, &add(&2, count_step(&1, factor)))
 
   defp count_step(%Step{kind: :tool}, factor), do: %{@zero | tool: factor}
-  defp count_step(%Step{kind: :ask}, factor), do: %{@zero | ask: factor}
-  defp count_step(%Step{kind: :decide}, factor), do: %{@zero | decide: factor}
-  defp count_step(%Step{kind: :program}, factor), do: %{@zero | program: factor}
   defp count_step(%Step{kind: :map} = step, factor), do: count(step.steps, factor * step.max)
 
   defp count_step(%Step{kind: :switch} = step, factor) do
@@ -137,41 +118,29 @@ defmodule AshAgent.Program.Preflight do
   defp add(a, b), do: Map.merge(a, b, fn _k, x, y -> x + y end)
 
   defp names(steps) do
-    Enum.reduce(
-      steps,
-      %{tools: MapSet.new([]), programs: MapSet.new([]), tables: MapSet.new([])},
-      fn step, acc ->
-        acc =
-          case step.kind do
-            :tool -> %{acc | tools: MapSet.put(acc.tools, step.tool)}
-            :program -> %{acc | programs: MapSet.put(acc.programs, step.ref)}
-            :decide -> %{acc | tables: MapSet.put(acc.tables, step.table)}
-            _ -> acc
-          end
+    Enum.reduce(steps, %{tools: MapSet.new([])}, fn step, acc ->
+      acc =
+        case step.kind do
+          :tool -> %{acc | tools: MapSet.put(acc.tools, step.tool)}
+          _ -> acc
+        end
 
-        bodies =
-          case step.kind do
-            :map ->
-              [step.steps]
+      bodies =
+        case step.kind do
+          :map ->
+            [step.steps]
 
-            :switch ->
-              Enum.map(step.cases, & &1.body.steps) ++
-                if(step.default, do: [step.default.steps], else: [])
+          :switch ->
+            Enum.map(step.cases, & &1.body.steps) ++
+              if(step.default, do: [step.default.steps], else: [])
 
-            _ ->
-              []
-          end
+          _ ->
+            []
+        end
 
-        Enum.reduce(bodies, acc, fn body, acc ->
-          inner = names(body)
-
-          %{
-            tools: MapSet.union(acc.tools, inner.tools),
-            programs: MapSet.union(acc.programs, inner.programs),
-            tables: MapSet.union(acc.tables, inner.tables)
-          }
-        end)
-      end
-    )
+      Enum.reduce(bodies, acc, fn body, acc ->
+        %{tools: MapSet.union(acc.tools, names(body).tools)}
+      end)
+    end)
   end
 end

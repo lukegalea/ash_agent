@@ -23,10 +23,9 @@ defmodule AshAgent.Program.Spec do
         ]
       }
 
-  Every string in `args`, `inputs`, `over`, `where`, `expr`, `on`, `when` and `value`
-  is a FEEL expression; to pass a literal string, quote it in FEEL (`"\\"lib/\\""`).
-  JSON numbers, booleans, `null`, arrays and objects in `args` and `inputs` are
-  literals.
+  Every string in `args`, `over`, `where`, `expr` and `value` is a FEEL expression;
+  to pass a literal string, quote it in FEEL (`"\\"lib/\\""`). JSON numbers,
+  booleans, `null`, arrays and objects in `args` are literals.
 
   ## Step kinds
 
@@ -41,12 +40,6 @@ defmodule AshAgent.Program.Spec do
     * `switch`: the first case whose `when` holds runs its `steps`; otherwise
       `default`. The result is the chosen body's `emit` step (default: the last), or
       `null` when nothing ran.
-    * `decide`: evaluate a published decision table (`table`, `inputs`) through the
-      host (`c:AshAgent.Program.Host.decide/3`).
-    * `ask`: a tool-free model call (`prompt`, optional `value`) through the host
-      (`c:AshAgent.Program.Host.ask/3`). The only step that uses a model.
-    * `program`: run a saved program (`ref`, `inputs`) through the host
-      (`c:AshAgent.Program.Host.run_program/3`).
     * `return`: the program's result (`value`); last, at the top level, at most once.
       Without one the result is the last top-level step's.
     * `delegate` is reserved for child runs (decision D6) and refused until they land.
@@ -62,7 +55,7 @@ defmodule AshAgent.Program.Spec do
   @max_steps 200
   @max_map 10_000
   @max_concurrency 16
-  @kinds ~w(tool map filter reduce collect switch decide ask program return delegate)
+  @kinds ~w(tool map filter reduce collect switch return delegate)
   @input_types ~w(string number integer boolean list object any)
   @reserved ~w(true false null and or not for in return if then else some every satisfies between instance of function item)
 
@@ -80,13 +73,8 @@ defmodule AshAgent.Program.Spec do
       :emit,
       :where,
       :expr,
-      :table,
-      :prompt,
-      :value,
-      :ref,
       :default,
       args: %{},
-      inputs: %{},
       steps: [],
       cases: [],
       deps: nil
@@ -100,7 +88,6 @@ defmodule AshAgent.Program.Spec do
             path: String.t(),
             tool: String.t() | nil,
             args: %{String.t() => value_source()},
-            inputs: %{String.t() => value_source()},
             over: AshAgent.Program.Feel.Expr.t() | nil,
             as: String.t() | nil,
             max: pos_integer() | nil,
@@ -111,10 +98,6 @@ defmodule AshAgent.Program.Spec do
             expr: AshAgent.Program.Feel.Expr.t() | nil,
             cases: [%{when: AshAgent.Program.Feel.Expr.t(), body: body()}],
             default: body() | nil,
-            table: String.t() | nil,
-            prompt: String.t() | nil,
-            value: AshAgent.Program.Feel.Expr.t() | nil,
-            ref: String.t() | nil,
             deps: MapSet.t(String.t())
           }
   end
@@ -442,24 +425,6 @@ defmodule AshAgent.Program.Spec do
       )
 
     {%{step | cases: cases, default: default, deps: deps}, state}
-  end
-
-  defp parse_kind(%Step{kind: :decide} = step, raw, visible, state) do
-    state = require_string(raw, "table", step.path, state)
-    {inputs, deps, state} = values(raw, "inputs", step.path, visible, state)
-    {%{step | table: raw["table"], inputs: inputs, deps: deps}, state}
-  end
-
-  defp parse_kind(%Step{kind: :ask} = step, raw, visible, state) do
-    state = require_string(raw, "prompt", step.path, state)
-    {value, state} = expression(raw, "value", step.path, visible, state, required: false)
-    {%{step | prompt: raw["prompt"], value: value, deps: expr_deps(value)}, state}
-  end
-
-  defp parse_kind(%Step{kind: :program} = step, raw, visible, state) do
-    state = require_string(raw, "ref", step.path, state)
-    {inputs, deps, state} = values(raw, "inputs", step.path, visible, state)
-    {%{step | ref: raw["ref"], inputs: inputs, deps: deps}, state}
   end
 
   # Helpers.

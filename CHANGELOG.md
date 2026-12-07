@@ -102,6 +102,17 @@ Requires Elixir 1.20 or later.
 
 ### Features:
 
+- Tool programs (`AshAgent.Program`): a model writes a small JSON program of the run's own governed tools, glued with
+  FEEL (`AshAgent.Program.Feel`), and the package validates it path by path (`AshAgent.Program.Spec`), checks the
+  whole program before anything runs (`AshAgent.Program.Preflight`: every tool, the combined effects, the worst-case
+  fan-out), compiles it to module-backed Reactor steps (`AshAgent.Program.Compiler`), and runs it through the host
+  (`AshAgent.Program.Host`). A program offers sequence, `switch`, a bounded `map`, `filter`, `reduce`/`collect`, a
+  governed `tool` call and `return`; it does not offer a decision table, a model call or a call of another program.
+  A step's arguments are read as an ordinary governed call's when the run gives its `AshAgent.Run.Toolset`; arguments
+  holding a NUL are refused with the step's path, and a result holding one is stored as visible text, so a replay
+  gives the same value. The journal (`AshAgent.Program.Journal`) replays completed effect steps, the host rules on
+  the whole program once with `gate/2`, and a gate that raises refuses the program. `to_mermaid/2` draws the graph.
+
 - The verdict event: `[:ash_agent, :mission, :verdict]` (`AshAgent.Mission.Verdict.event/0`) is emitted after a
   run under a mission is moved on its verdict, by its done-condition or by a person's `decide`, with the run's id, its
   mission's id, the verdict, the status it moved to and the source (identifiers and the verdict only, nothing of

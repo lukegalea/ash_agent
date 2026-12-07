@@ -81,10 +81,7 @@ defmodule AshAgent.Program.Schema do
              "required" => ["steps"],
              "properties" => %{"steps" => body, "emit" => id}
            }
-         }, ["cases"]},
-      "decide" => {%{"table" => %{"type" => "string"}, "inputs" => values}, ["table"]},
-      "ask" => {%{"prompt" => %{"type" => "string"}, "value" => feel}, ["prompt"]},
-      "program" => {%{"ref" => %{"type" => "string"}, "inputs" => values}, ["ref"]}
+         }, ["cases"]}
     }
 
     step_variants =

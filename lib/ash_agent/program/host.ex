@@ -3,46 +3,41 @@
 
 defmodule AshAgent.Program.Host do
   @moduledoc """
-  What a host supplies so a tool program can act. The package knows no tool, table,
-  model or saved program: every effect goes through these callbacks.
+  What a host supplies so a tool program can act. The package knows no tool: every
+  effect goes through `call_tool/3`, and every program is ruled on as a whole by
+  `gate/2`.
 
-  Each receives a `t:call/0`: the host's own context (the run, its actor, its
+  Each call receives a `t:call/0`: the host's own context (the run, its actor, its
   narrowed toolset), the program's digest and the step's path, such as
-  `"notes[3].body"`, so the host can key its own records the way the journal does.
+  `"notes[3].body"`, and the lineage the program runs under
+  (`AshAgent.Lineage`). The host can key its own records the way the journal does,
+  and attribute a step's effect exactly like an ordinary call.
 
   A host must route `call_tool/3` through its governed path (for `ash_agent`, an
   invocation of the run's toolset), so a program can never do what the run itself
-  may not. `gate/2` is where the host rules on a whole program before any step
-  runs (`AshAgent.Program.Preflight`).
+  may not. When a run gives `AshAgent.Program.run/3` its toolset, a tool step's
+  arguments are already read as a governed call's (`AshAgent.Program.Steps`), so
+  `call_tool/3` receives the action's inputs.
   """
 
   @type call :: %{
           host_context: term(),
           program_digest: String.t(),
-          path: String.t()
+          path: String.t(),
+          lineage: map()
         }
 
-  @doc "Calls the tool named `tool` with `args` (string keys)."
+  @doc "Calls the tool named `tool` with `args` (the action's inputs, string keys)."
   @callback call_tool(tool :: String.t(), args :: map(), call()) ::
-              {:ok, term()} | {:error, term()}
-
-  @doc "Evaluates the decision table `table` with `inputs`."
-  @callback decide(table :: String.t(), inputs :: map(), call()) ::
-              {:ok, term()} | {:error, term()}
-
-  @doc "A tool-free model call: `prompt` about `value` (nil when the step gives none)."
-  @callback ask(prompt :: String.t(), value :: term(), call()) :: {:ok, term()} | {:error, term()}
-
-  @doc "Runs the saved program `ref` with `inputs` and returns its result."
-  @callback run_program(ref :: String.t(), inputs :: map(), call()) ::
               {:ok, term()} | {:error, term()}
 
   @doc """
   Rules on a whole program before it runs, from its pre-flight verdict
   (`AshAgent.Program.Preflight.Verdict`). `:allow` runs it; anything else refuses it.
+  An exception is refused too: a gate that cannot answer never lets a program run.
   """
   @callback gate(AshAgent.Program.Preflight.Verdict.t(), host_context :: term()) ::
               :allow | {:deny, term()} | {:defer, term()}
 
-  @optional_callbacks decide: 3, ask: 3, run_program: 3, gate: 2
+  @optional_callbacks gate: 2
 end

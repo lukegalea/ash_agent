@@ -27,6 +27,11 @@ defmodule AshAgent.Program do
     resumes by being run again.
   * **Reviewable**: `to_mermaid/2` draws the compiled graph.
 
+  A program offers sequence, a branch, a map with a bound, calls of the run's own
+  governed tools, FEEL glue, whole-program pre-flight and a replay journal. It does
+  not offer a decision table, a model call or a call of another program: this
+  package leaves those out rather than guessing what a host would mean by them.
+
   A run lasts one request: seconds to minutes. A program that must wait on a
   person or a timer is a host concern (enqueue a job that runs it again, and the
   journal replays what finished).
@@ -76,7 +81,15 @@ defmodule AshAgent.Program do
     * `:host` (required): the module implementing `AshAgent.Program.Host`.
     * `:host_context`: passed to every host callback and to `gate/2`.
     * `:journal`: `{module, state}` implementing `AshAgent.Program.Journal`.
-    * `:tools`, `:effects`, `:max_tool_calls`, `:max_asks`: pre-flight
+    * `:toolset`: an `AshAgent.Run.Toolset.t/0`; a tool step's arguments are read
+      by `AshAgent.Run.Toolset.request_args/2`, the same reading an ordinary tool
+      call gets, and a tool outside it is refused. Without one, a step's arguments
+      must already be a JSON object (the host's `call_tool/3` then owns their
+      reading).
+    * `:lineage`: the run, step, tool call and invocation the program is running
+      under, as `AshAgent.Lineage` reads them. Every host call carries it, so a
+      step's effect is attributed exactly like an ordinary call.
+    * `:tools`, `:effects`, `:max_tool_calls`: pre-flight
       (`AshAgent.Program.Preflight.check/2`).
     * `:max_concurrency`, `:timeout`: passed to `Reactor.run/4`.
   """
@@ -96,7 +109,9 @@ defmodule AshAgent.Program do
           journal: Keyword.get(options, :journal),
           digest: spec.digest,
           names: compiled.names,
-          prefix: ""
+          prefix: "",
+          toolset: Keyword.get(options, :toolset),
+          lineage: Keyword.get(options, :lineage) || %{}
         },
         telemetry_metadata: %{ash_agent_program: spec.digest}
       }
@@ -137,9 +152,16 @@ defmodule AshAgent.Program do
 
   defp allowed(verdict, host, context) do
     if Code.ensure_loaded?(host) and function_exported?(host, :gate, 2) do
-      case host.gate(verdict, context) do
-        :allow -> :ok
-        other -> {:error, {:refused, verdict, other}}
+      try do
+        case host.gate(verdict, context) do
+          :allow -> :ok
+          other -> {:error, {:refused, verdict, other}}
+        end
+      rescue
+        exception -> {:error, {:refused, verdict, {:gate_failed, Exception.message(exception)}}}
+      catch
+        kind, reason ->
+          {:error, {:refused, verdict, {:gate_failed, "#{kind}: #{inspect(reason)}"}}}
       end
     else
       :ok

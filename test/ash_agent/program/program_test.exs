@@ -17,6 +17,10 @@ defmodule AshAgent.ProgramTest.Host do
   def call_tool(tool, args, call) do
     record(call, {:tool, tool, args})
 
+    Agent.update(call.host_context, fn state ->
+      Map.update(state, :lineages, [call.lineage], &[call.lineage | &1])
+    end)
+
     if fail?(call),
       do: {:error, "unavailable"},
       else: tool(tool, args)
@@ -38,25 +42,8 @@ defmodule AshAgent.ProgramTest.Host do
 
   defp tool("read_visit", %{"id" => id}), do: {:ok, Map.fetch!(@visits, id)}
   defp tool("close_visit", %{"id" => id}), do: {:ok, %{"closed" => id}}
+  defp tool("nul_text", _), do: {:ok, %{"text" => "a" <> <<0>> <> "b"}}
   defp tool(other, _), do: {:error, "no tool #{other}"}
-
-  @impl true
-  def decide("triage", %{"length" => length}, call) do
-    record(call, {:decide, length})
-    {:ok, if(length > 2000, do: "review", else: "file")}
-  end
-
-  @impl true
-  def ask(prompt, value, call) do
-    record(call, {:ask, prompt})
-    {:ok, "summary of #{length(List.wrap(value))} items"}
-  end
-
-  @impl true
-  def run_program("count_north", _inputs, call) do
-    record(call, {:program, "count_north"})
-    {:ok, 2}
-  end
 
   @impl true
   def gate(_verdict, nil), do: :allow
@@ -132,10 +119,33 @@ defmodule AshAgent.ProgramTest do
   end
 
   defp run(document, inputs, agent, options \\ []) do
+    options = Keyword.put_new(options, :toolset, toolset())
     Program.run(document, inputs, [host: Host, host_context: agent] ++ options)
   end
 
   defp calls(agent), do: agent |> Agent.get(& &1.calls) |> Enum.reverse()
+  defp lineages(agent), do: agent |> Agent.get(&Map.get(&1, :lineages, [])) |> Enum.reverse()
+
+  # The run's toolset, in the shape `AshAgent.Run.Toolset` gives a host: the names
+  # each action takes as inputs, and no controls.
+  defp toolset do
+    read = fn inputs ->
+      %{
+        resolved: %{action: %{type: :read}},
+        inputs: MapSet.new(inputs),
+        controls: MapSet.new()
+      }
+    end
+
+    struct!(AshAgent.Run.Toolset,
+      by_name: %{
+        "list_visits" => read.(["clinic"]),
+        "read_visit" => read.(["id"]),
+        "close_visit" => read.(["id"]),
+        "nul_text" => read.([])
+      }
+    )
+  end
 
   test "a map over a tool's list, a filter and a return run without a model", %{agent: agent} do
     assert {:ok, result} = run(@long_notes, %{"clinic" => "north"}, agent)
@@ -235,28 +245,143 @@ defmodule AshAgent.ProgramTest do
     assert Enum.any?(calls(agent), fn {path, _} -> path == "triaged[2].route.cases[0].closed" end)
   end
 
-  test "decide, ask and program steps go through the host", %{agent: agent} do
-    document = %{
-      "steps" => [
-        %{
-          "id" => "visit",
-          "kind" => "tool",
-          "tool" => "read_visit",
-          "args" => %{"id" => "\"v3\""}
-        },
-        %{
-          "id" => "route",
-          "kind" => "decide",
-          "table" => "triage",
-          "inputs" => %{"length" => "string length(visit.notes)"}
-        },
-        %{"id" => "summary", "kind" => "ask", "prompt" => "Summarise", "value" => "[visit.id]"},
-        %{"id" => "north", "kind" => "program", "ref" => "count_north"},
-        %{"kind" => "return", "value" => "[route, summary, north]"}
-      ]
-    }
+  describe "the governed call a step is" do
+    test "a step's arguments are read as an ordinary call's are; a refusal names the step", %{
+      agent: agent
+    } do
+      document = %{
+        "steps" => [
+          %{
+            "id" => "visit",
+            "kind" => "tool",
+            "tool" => "read_visit",
+            "args" => %{"input" => "\"v1\""}
+          }
+        ]
+      }
 
-    assert {:ok, %{value: ["review", "summary of 1 items", 2]}} = run(document, %{}, agent)
+      assert {:error, {:failed, errors}} = run(document, %{}, agent)
+      assert inspect(errors) =~ "visit: `input` must be a JSON object"
+      assert inspect(errors) =~ "but it was a string"
+      assert calls(agent) == []
+    end
+
+    test "flat arguments are accepted only when every key is an input of the tool", %{
+      agent: agent
+    } do
+      document = %{
+        "steps" => [
+          %{
+            "id" => "visit",
+            "kind" => "tool",
+            "tool" => "read_visit",
+            "args" => %{"id" => "\"v1\"", "shoe_size" => "9"}
+          }
+        ]
+      }
+
+      assert {:error, {:failed, errors}} = run(document, %{}, agent)
+      assert inspect(errors) =~ "visit:"
+      assert inspect(errors) =~ "\"shoe_size\""
+      assert inspect(errors) =~ "not inputs of this tool"
+      assert calls(agent) == []
+    end
+
+    test "arguments holding a NUL are refused before anything is called or journalled", %{
+      agent: agent
+    } do
+      {:ok, journal} = Journal.Memory.start_link()
+      options = [journal: {Journal.Memory, journal}]
+
+      document = %{
+        "steps" => [
+          %{
+            "id" => "visit",
+            "kind" => "tool",
+            "tool" => "read_visit",
+            "args" => %{"id" => ["a" <> <<0>> <> "b"]}
+          }
+        ]
+      }
+
+      assert {:error, {:failed, errors}} = run(document, %{}, agent, options)
+      assert inspect(errors) =~ "visit: arguments hold a NUL character at id.0"
+      assert calls(agent) == []
+      assert Journal.Memory.entries(journal) == %{}
+    end
+
+    test "a NUL in a result is stored as visible text, and a replay gives the same value", %{
+      agent: agent
+    } do
+      {:ok, journal} = Journal.Memory.start_link()
+      options = [journal: {Journal.Memory, journal}]
+
+      document = %{
+        "steps" => [%{"id" => "n", "kind" => "tool", "tool" => "nul_text"}]
+      }
+
+      assert {:ok, %{value: first}} = run(document, %{}, agent, options)
+      assert first == %{"text" => "a\\u0000b"}
+
+      assert {:ok, %{value: second}} = run(document, %{}, agent, options)
+      assert second == first
+      assert length(calls(agent)) == 1
+    end
+
+    test "every host call carries the program digest, its path and the run's lineage", %{
+      agent: agent
+    } do
+      lineage = %{
+        invocation_id: "inv-1",
+        run_id: "run-1",
+        step_seq: 3,
+        tool_call_id: "call_1"
+      }
+
+      document = %{
+        "steps" => [
+          %{"id" => "visits", "kind" => "tool", "tool" => "list_visits"},
+          %{
+            "id" => "notes",
+            "kind" => "map",
+            "over" => "visits.ids",
+            "max" => 3,
+            "steps" => [
+              %{
+                "id" => "visit",
+                "kind" => "tool",
+                "tool" => "read_visit",
+                "args" => %{"id" => "item"}
+              }
+            ]
+          }
+        ]
+      }
+
+      assert {:ok, %{digest: digest}} = run(document, %{}, agent, lineage: lineage)
+      assert lineages(agent) != []
+      assert Enum.all?(lineages(agent), &(&1 == lineage))
+      assert length(lineages(agent)) == 4
+
+      assert AshAgent.Lineage.from_context(%{ash_agent: hd(lineages(agent))}) == %{
+               invocation_id: "inv-1",
+               run_id: "run-1",
+               step_id: "3",
+               tool_call_id: "call_1"
+             }
+
+      assert {:ok, %{digest: ^digest}} = run(document, %{}, agent, lineage: lineage)
+    end
+
+    test "a gate that cannot answer refuses the whole program and runs nothing", %{agent: agent} do
+      Agent.update(agent, &Map.put(&1, :gate, fn _verdict -> raise "gate down" end))
+
+      assert {:error, {:refused, verdict, {:gate_failed, "gate down"}}} =
+               run(@long_notes, %{"clinic" => "north"}, agent)
+
+      assert verdict.ok?
+      assert calls(agent) == []
+    end
   end
 
   describe "the journal" do

@@ -15,7 +15,9 @@ runs (the run and step fragments, the step cycle and the runtime behaviour), and
 approval binds and whether it still holds (`AshAgent.Invocation.Approval`), the approver facts behaviour
 (`AshAgent.Approval.Authority`) and the tenant approval posture (`AshAgent.Approval.Posture`), and missions: the
 mission fragment (goal, criteria lock, envelope, write scope, a person's approval), the run binding, and the
-done-condition behaviour that decides when a run under a mission is done (`AshAgent.Mission.DoneCondition`).
+done-condition behaviour that decides when a run under a mission is done (`AshAgent.Mission.DoneCondition`), and tool
+programs: model-written JSON programs of governed tool calls with FEEL glue, compiled to module-backed Reactor steps,
+pre-flighted whole and replayed from a journal (`AshAgent.Program`).
 
 ## Understanding AshAgent
 
@@ -44,3 +46,5 @@ declarations; the application turns them into resources.
   them.
 - [triggers](usage-rules/triggers.md): the ash_oban triggers a host declares.
 - [host-behaviours](usage-rules/host-behaviours.md): the behaviours a host implements.
+- [tool-programs](usage-rules/tool-programs.md): model-written programs of governed tool calls, their host seam and
+  what they do not offer.

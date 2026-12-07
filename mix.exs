@@ -101,6 +101,7 @@ defmodule AshAgent.MixProject do
         {"README.md", title: "Home"},
         "documentation/topics/what-the-host-supplies.md",
         "documentation/topics/approval-postures.md",
+        "documentation/topics/tool-programs.md",
         "documentation/topics/the-boundary.md",
         "CHANGELOG.md"
       ],

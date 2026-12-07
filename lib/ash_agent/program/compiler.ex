@@ -228,15 +228,6 @@ defmodule AshAgent.Program.Compiler do
   defp implementation(%Step{kind: :filter} = step),
     do: {Steps.Filter, over: step.over, where: step.where, as: step.as}
 
-  defp implementation(%Step{kind: :decide} = step),
-    do: {Steps.Decide, table: step.table, inputs: step.inputs}
-
-  defp implementation(%Step{kind: :ask} = step),
-    do: {Steps.Ask, prompt: step.prompt, value: step.value}
-
-  defp implementation(%Step{kind: :program} = step),
-    do: {Steps.CallProgram, ref: step.ref, inputs: step.inputs}
-
   # A switch body: its own Reactor whose inputs are the names it reads from
   # outside, returning its emit step.
   defp compile_bodies(bodies, env, slots) do
