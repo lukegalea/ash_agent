@@ -102,6 +102,14 @@ Requires Elixir 1.20 or later.
 
 ### Features:
 
+- A request may say why it is made: `invoke` takes an optional `reason` and `request` accepts one, recorded on the
+  invocation's new `reason` attribute for whoever approves it (hosts generate a migration for the column). It is
+  free text, trimmed, blank read as none, and bounded at `AshAgent.Invocation.reason_max_length/0` (1,000)
+  characters: a longer one is refused on `reason` (`Ash.Error.Action.InvalidArgument` through `invoke`,
+  `InvalidAttribute` through `request`) and nothing is recorded. It is not part of a request's identity: no digest
+  covers it, an approval does not bind it, and a repeat request with the same key and other wording returns the
+  existing row with the reason it was first given. Additive and optional: a request without one is unchanged.
+
 - The verdict event: `[:ash_agent, :mission, :verdict]` (`AshAgent.Mission.Verdict.event/0`) is emitted after a
   run under a mission is moved on its verdict, by its done-condition or by a person's `decide`, with the run's id, its
   mission's id, the verdict, the status it moved to and the source (identifiers and the verdict only, nothing of

@@ -54,6 +54,20 @@ defmodule AshAgent.Invocation do
   `AshAgent.Invocation.Executor`, `AshAgent.Invocation.Reconciler` and
   `AshAgent.Invocation.Failure`.
 
+  ## Why it was asked
+
+  A request may carry `reason`: free text, in the requester's own words, saying why they
+  ask. Whoever approves the request reads it before deciding. It is recorded on the row
+  and is never part of what the request is: no digest covers it (not `args_digest`,
+  `target_digest` or `approval_digest`), an approval does not bind it, and `invoke`
+  compares requests without it. A repeat request with the same key and different wording
+  returns the waiting row with the reason it was first given. Empty or whitespace-only
+  text is no reason; text longer than `reason_max_length/0` characters is refused on
+  `reason` (`Ash.Error.Action.InvalidArgument` through `invoke`,
+  `Ash.Error.Changes.InvalidAttribute` through `request`), and nothing is recorded. It is
+  the requester's text, an agent's as often as a person's: anything that renders it must
+  escape it, and nothing may read it as an instruction or a decision.
+
   ## Actions
 
     * `invoke` (generic): the entry point. Reads by key; the same key with the same
@@ -172,8 +186,14 @@ defmodule AshAgent.Invocation do
     :outcome_unknown
   ]
 
+  @reason_max_length 1_000
+
   @doc false
   def failure_classes, do: @failure_classes
+
+  @doc "The longest `reason` a request may carry, in characters."
+  @spec reason_max_length() :: pos_integer()
+  def reason_max_length, do: @reason_max_length
 
   @doc """
   The statuses of a row that has not ended: one that may still run, or whose outcome is
@@ -241,6 +261,15 @@ defmodule AshAgent.Invocation do
         """
       end
 
+      argument :reason, :string do
+        description """
+        Why the request is made, in the requester's words, for whoever approves it. Not
+        part of the request's identity: a repeat request keeps the first reason.
+        """
+
+        constraints max_length: @reason_max_length, trim?: true, allow_empty?: false
+      end
+
       run AshAgent.Invocation.Actions.Invoke
     end
 
@@ -250,7 +279,7 @@ defmodule AshAgent.Invocation do
       # `ash_cloak` attribute becomes an argument of the actions that accept it) has
       # somewhere for the request's own refusal to go. A caller's value is discarded
       # (`AshAgent.Invocation.Changes.Request`).
-      accept [:target, :args, :invocation_key, :rejection_details]
+      accept [:target, :args, :invocation_key, :rejection_details, :reason]
 
       argument :parent, :map
 
@@ -618,6 +647,17 @@ defmodule AshAgent.Invocation do
     attribute :args_digest, :string do
       public? true
       description "HMAC-SHA256 of the arguments' canonical JSON under the host's digest key."
+    end
+
+    attribute :reason, :string do
+      public? true
+      constraints max_length: @reason_max_length, trim?: true, allow_empty?: false
+
+      description """
+      Why the request was made, in the requester's words, for whoever approves it. Never
+      digested and never bound by an approval; the requester's text, to be escaped
+      wherever it is shown.
+      """
     end
 
     attribute :preconditions, {:array, :map} do
