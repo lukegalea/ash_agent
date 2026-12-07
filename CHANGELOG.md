@@ -100,6 +100,17 @@ Requires Elixir 1.20 or later.
   four eyes with `posture_floor?: true`; the validation verifies the invocation itself, and attaching `Governed`
   would refuse the sole administrator's and an operator's direct changes.
 
+- A model turn with no text and no tool call is no longer read as an answer that does not cast. A request to
+  "answer again with only the answer" tells a model that was still calling tools to stop, and a provider that
+  drops the call it was making returns exactly such a turn (with a finish reason of `tool_calls`; ash_ai's
+  `AshAi.ToolLoop.Result` does not carry the finish reason, so a run cannot tell this from an empty `stop`). The
+  call is now made again on the same repair budget (`max_repairs`), unchanged until the last retry, which adds a
+  note saying the turn had no tool call and no text. Past the budget the run fails as `:rejected` with
+  `error_code: "empty_turn"` instead of `"output_uncastable"`. Each empty turn emits
+  `[:ash_agent, :run, :empty_turn]` with the run's id, what became of it (`:retry`, `:nudge`, `:failed`) and its
+  repair count, and its tokens are counted like any call's. An empty turn can never complete a run, so no run
+  that completed before is affected; a text answer that does not cast is repaired as before.
+
 ### Features:
 
 - A request may say why it is made: `invoke` takes an optional `reason` and `request` accepts one, recorded on the

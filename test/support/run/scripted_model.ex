@@ -8,6 +8,8 @@ defmodule AshAgent.Test.ScriptedModel do
 
     * `{:tools, [{id, name, arguments}]}`: the model calls those tools;
     * `{:text, text}`: the model answers;
+    * `{:empty, finish_reason}`: a turn with no tool call and no text, reporting that
+      finish reason (a provider that dropped the call it was making, say);
     * `{:error, reason}`: the call fails to open;
     * `{:die, reason}`: the calling process exits with `reason`, as a worker killed
       during its model call.
@@ -94,6 +96,8 @@ defmodule AshAgent.Test.ScriptedModel do
 
   defp respond({:text, text}, model, messages),
     do: response([ReqLLM.StreamChunk.text(text)], :stop, model, messages)
+
+  defp respond({:empty, finish}, model, messages), do: response([], finish, model, messages)
 
   defp response(chunks, finish, model, messages) do
     {:ok, handle} =
