@@ -146,6 +146,15 @@ Requires Elixir 1.20 or later.
   its criteria lock is not the run's, the run waits on a person instead. The done-condition sees the run with the
   model call that gave the answer counted.
 - A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
+- Extract, then verify (`AshAgent.Preparations.VerifyWith`): a declared verifier question on a generic action,
+  typically a prompt-backed one, judged over the result after the action succeeds and recorded with it. The verdict
+  vocabulary is `met | not_met | review | insufficient`; only `met` passes, and a judge that fails or answers outside
+  the vocabulary is `insufficient`. `on_low` is `:record` (advisory, default), `:flag` (the entry under
+  `:verification` on a map result) or `{:route, action}` (a declared review action); the action is never failed.
+  The judge is a behaviour (`AshAgent.VerifyWith.Judge`); the default judges through `ash_acceptance`'s judged
+  criteria when that package is loaded (it is not a dependency). The host records the entry
+  (`AshAgent.VerifyWith.Recorder`); it carries the calling run's lineage. Telemetry:
+  `[:ash_agent, :verify_with, :verdict]`.
 - `AshAgent.Lineage.from_context/1`: the run, step, tool call and invocation an action was called from, read from
   `context.ash_agent` (an invocation's stored run, step and tool call, or a direct governed read's run id; never a
   run read out of the invocation's key, which a requester chooses). `AshAgent.Invocation.Executor.context/1` now
