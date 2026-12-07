@@ -153,11 +153,6 @@ defmodule AshAgent.Program.Steps do
   end
 
   @doc false
-  def optional(host, callback, arity) do
-    Code.ensure_loaded?(host) and function_exported?(host, callback, arity)
-  end
-
-  @doc false
   def error(context, message), do: {:error, "#{path(context)}: #{message}"}
 end
 
