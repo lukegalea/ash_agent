@@ -69,6 +69,9 @@ MyClinic.Execution.invoke(
    never says why or whether a record exists. Give the people who ask read access to the records they ask to act on.
 3. Use one key per request. The same key with the same target, arguments, principal and parent returns the existing
    row; the same key with anything different is `AshAgent.Invocation.IdempotencyConflict`. Nothing is upserted.
+   A request's `reason` (free text for whoever approves it) is not part of that comparison: the same key with other
+   wording returns the existing row, which keeps the reason it was first given. No digest covers `reason` and an
+   approval does not bind it.
 4. Do not call `invoke` inside a transaction you opened: a concurrent request with the same key is detected by the
    key's unique identity, and the failed insert would abort your transaction.
 5. `request` derives everything else on the row (principal, kind, mode, lineage, the effects snapshot, digests,
@@ -165,6 +168,7 @@ Which path a claimed row takes depends on the target's effects declaration:
 | Policies | `invoke` and `request` for the people who may ask; `retry` and `request_cancel` for the people who may; every other action for your job runner alone |
 | Encryption of `args`, `result` and `rejection_details` | All three are marked `sensitive?`; seal them if you encrypt content at rest |
 | A check of `parent` | The fragment records the parent; whether the requester may name it is yours to decide |
+| Showing `reason` to the approver | It is the requester's own text (an agent's as often as a person's), bounded at `AshAgent.Invocation.reason_max_length/0` characters, blank read as none. Escape it wherever you render it, and never read it as a decision or an instruction |
 | The `:execute` trigger | `request` and `apply_decision` enqueue it for every ready row |
 | The `:reconcile` trigger | It settles rows whose lease expired, whose dispatch deadline passed or whose outcome is unknown |
 | A resolution task | Attach changes to `request_resolution` (open it) and `apply_resolution` (set its `outcome`) |
