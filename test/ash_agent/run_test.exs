@@ -215,19 +215,23 @@ defmodule AshAgent.RunTest do
   end
 
   describe "trying a draft" do
-    defp draft!(instructions) do
+    defp draft!(instructions, limits \\ %{}) do
       Domain.create_agent_draft!(%{
         key: @agent,
         instructions: instructions,
         model_profile: "in_zone",
         toolset: [],
-        limits: %{
-          max_steps: 3,
-          max_tool_calls: 3,
-          deadline: 600,
-          token_budget: 10_000,
-          max_repairs: 1
-        }
+        limits:
+          Map.merge(
+            %{
+              max_steps: 3,
+              max_tool_calls: 3,
+              deadline: 600,
+              token_budget: 10_000,
+              max_repairs: 1
+            },
+            limits
+          )
       })
     end
 
@@ -390,6 +394,140 @@ defmodule AshAgent.RunTest do
                  }
                ]
              }
+    end
+
+    # A model can send `\\u0000` inside a tool call's JSON arguments, which decodes to a NUL
+    # that PostgreSQL cannot store: the request is refused like any argument that does not
+    # fit, the run keeps going, and the model is told what to fix.
+    test "a tool call whose arguments hold a NUL is refused at request time; the run continues",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_nul", "RN-" <> <<0>> <> "1")]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+
+      [row] = invocations(run)
+      assert {row.status, row.failure_class} == {:rejected, :rejected}
+      assert row.error_code =~ "licence_number contains a NUL character"
+      # Stored with the NUL marked as text, so the refusal itself could be recorded.
+      assert row.args["licence_number"] == "RN-\\u00001"
+
+      assert {:ok, :completed} = step(run)
+
+      [_first, second] = ScriptedModel.requests()
+      [tool] = for(%{role: :tool} = message <- second.messages, do: message)
+      assert tool.tool_call_id == "call_nul"
+      assert %{"error" => "not run: rejected", "errors" => [error]} = Jason.decode!(text(tool))
+      assert error["path"] == "licence_number"
+      assert error["message"] =~ "send the call again without it"
+    end
+
+    test "a NUL in a key or a nested value of a tool call's arguments is refused, and named",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools,
+         [
+           {"call_nest", @record,
+            %{
+              "input" => %{
+                "licence_number" => "RN-1",
+                "clinician_name" => "SYNTHETIC Dana Reyes",
+                "extra" => %{"deep" => ["ok", "bad" <> <<0>>], ("k" <> <<0>>) => 1}
+              }
+            }}
+         ]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+      assert {:ok, :waiting} = step(run)
+
+      [row] = invocations(run)
+      assert {row.status, row.failure_class} == {:rejected, :rejected}
+      assert row.error_code =~ "NUL character"
+      assert row.error_code =~ "extra.deep.1" or row.error_code =~ "extra.k"
+      refute inspect(row.args) =~ <<0>>
+      refute inspect(row.rejection_details) =~ <<0>>
+
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "a NUL in a model's answer is kept visibly, not dropped, and the run completes",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~S({"recorded": "a\u0000b"})}])
+      run = start!(nurse)
+
+      assert {:ok, :completed} = step(run)
+
+      stored = Enum.map_join(steps(run), fn step -> inspect(step.parts) end)
+      refute stored =~ "ab"
+      assert stored =~ "\\u0000"
+      refute inspect(reload(run).output) =~ <<0>>
+    end
+
+    test "a NUL in the id of a call to an offered governed tool does not fail the run",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_" <> <<0>> <> "1", "RN-1")]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+
+      # The id is kept as the journal keeps it: marked, never dropped.
+      assert [%{tool_call_id: "call_\\u00001"}] = invocations(run)
+    end
+
+    test "a NUL in a tool call's name or id does not fail the run", %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [{"call_" <> <<0>> <> "1", "no_such_" <> <<0>> <> "tool", %{"input" => %{}}}]},
+        {:text, ~s({"recorded": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, outcome} = step(run)
+      assert outcome != :failed
+      assert %{status: status} = reload(run)
+      assert status != :failed
+    end
+
+    # A step write refused by the database fails the run, and the run says why without
+    # its log: the error's kind and SQLSTATE condition, never its message.
+    test "a refused step write fails the run with its cause recorded", %{nurse: nurse} do
+      Repo.query!("""
+      CREATE FUNCTION refuse_sentinel_step() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.parts::text LIKE '%SYNTHETIC-REFUSE-STEP%' THEN
+          RAISE EXCEPTION 'refused by test trigger' USING ERRCODE = '22P05';
+        END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql
+      """)
+
+      Repo.query!("""
+      CREATE TRIGGER refuse_sentinel_step BEFORE INSERT ON agent_steps
+      FOR EACH ROW EXECUTE FUNCTION refuse_sentinel_step()
+      """)
+
+      ScriptedModel.script!([{:text, "SYNTHETIC-REFUSE-STEP"}])
+      run = start!(nurse)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, :failed} = step(run)
+        end)
+
+      assert %{status: :failed, failure_class: :permanent, error_code: code} = reload(run)
+      assert code == "error: Postgrex.Error untranslatable_character"
+      assert log =~ "agent run #{run.id}: step write refused"
+      assert log =~ "refused by test trigger"
     end
 
     test "a governed call is an invocation the run waits for; its recorded result is what the model reads",
@@ -957,6 +1095,197 @@ defmodule AshAgent.RunTest do
              })
 
       assert AshAgent.Invocation.Changes.Claim.runs?(%{mode: :live, effects: %{}})
+    end
+  end
+
+  describe "an empty turn" do
+    # A turn with no tool call and no text cannot be an answer: the model was, as far as the
+    # run can tell, still working. It is called again before the answer-repair path, which
+    # would tell it to answer with text, and each retry is a repair of the version's budget.
+
+    defp empty_events(run_id) do
+      :telemetry.attach(
+        "empty-turn-#{run_id}",
+        [:ash_agent, :run, :empty_turn],
+        fn _event, measurements, metadata, test ->
+          send(test, {:empty_turn, measurements, metadata})
+        end,
+        self()
+      )
+
+      on_exit(fn -> :telemetry.detach("empty-turn-#{run_id}") end)
+    end
+
+    defp three_repairs!(nurse) do
+      published!()
+      draft = draft!("Answer in one line.", %{max_repairs: 3, max_steps: 10})
+      try!(nurse, draft)
+    end
+
+    test "the single retry carries a nudge naming the problem, and the run carries on", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:text, ~s({"missing": 0})}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert %{status: :queued, repair_count: 1} = reload(run)
+      assert {:ok, :completed} = step(run)
+
+      assert [first, second] = ScriptedModel.requests()
+      assert length(second.messages) == length(first.messages) + 1
+      assert %{role: :user} = nudge = List.last(second.messages)
+      assert text(nudge) =~ "no tool call and no text"
+      refute text(nudge) =~ "could not be read as"
+      assert reload(run).output == %{"value" => %{"missing" => 0}}
+      assert [:user, :assistant] = Enum.map(steps(run), & &1.role)
+    end
+
+    test "earlier retries repeat the call unchanged, and only the last one adds the nudge", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([
+        {:empty, :tool_calls},
+        {:empty, :tool_calls},
+        {:empty, :tool_calls},
+        {:text, ~s({"missing": 0})}
+      ])
+
+      run = three_repairs!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :completed} = step(run)
+
+      assert [one, two, three, four] = ScriptedModel.requests()
+      assert two.messages == one.messages
+      assert three.messages == one.messages
+      assert length(four.messages) == length(one.messages) + 1
+      assert text(List.last(four.messages)) =~ "no tool call and no text"
+      # The empty turns are not recorded; the nudge and the answer are.
+      assert [:user, :assistant] = Enum.map(steps(run), & &1.role)
+    end
+
+    test "past the budget the run fails as empty_turn, not as an uncastable answer", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:empty, :tool_calls}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+
+      assert %{status: :failed, failure_class: :rejected, error_code: "empty_turn"} = reload(run)
+    end
+
+    test "an empty turn that reports stop is handled the same way: the run cannot tell them apart",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :stop}, {:empty, :stop}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+      assert %{error_code: "empty_turn"} = reload(run)
+    end
+
+    test "a text answer that does not cast is still repaired as an answer", %{nurse: nurse} do
+      Application.put_env(:ash_agent, :check_reader_output, :integer)
+      ScriptedModel.script!([{:text, "many"}, {:text, "still many"}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+      assert %{error_code: "output_uncastable"} = reload(run)
+    end
+
+    test "every retried call is counted: tokens, model calls and the repair", %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:empty, :tool_calls}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert %{prompt_tokens_used: 40, output_tokens_used: 8, repair_count: 1} = reload(run)
+      assert {:ok, :failed} = step(run)
+      assert %{prompt_tokens_used: 80, output_tokens_used: 16, tool_call_count: 0} = reload(run)
+    end
+
+    test "each empty turn emits an event saying what became of it", %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:empty, :tool_calls}])
+      run = start!(nurse)
+      empty_events(run.id)
+
+      assert {:ok, :queued} = step(run)
+
+      assert_receive {:empty_turn, %{count: 1, output_tokens: 8},
+                      %{run_id: run_id, action: :nudge, repairs: 1}}
+
+      assert run_id == run.id
+
+      assert {:ok, :failed} = step(run)
+      assert_receive {:empty_turn, %{count: 1}, %{run_id: ^run_id, action: :failed, repairs: 1}}
+    end
+
+    test "a run whose model answers with a tool call after an empty turn goes on to its tools",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:empty, :tool_calls}, {:tools, [record_call("call-1", "RN-1")]}])
+      run = start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :waiting} = step(run)
+      assert [%{status: status}] = invocations(run)
+      assert status in [:ready, :succeeded]
+    end
+
+    # The three fixes meet here: a tool call holding a NUL is refused (it never fails the run),
+    # an empty turn is retried (it never counts as an answer), and neither disturbs the other.
+    test "a refused NUL call, then an empty turn, then the answer: the run completes", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_nul", "RN-" <> <<0>> <> "1")]},
+        {:empty, :tool_calls},
+        {:text, ~s({"missing": 0})}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+      [row] = invocations(run)
+      assert {row.status, row.failure_class} == {:rejected, :rejected}
+      assert row.args["licence_number"] == "RN-\\u00001"
+
+      # The model reads the refusal, then returns an empty turn: it is called again, once.
+      assert {:ok, :queued} = step(run)
+      assert %{status: :queued, repair_count: 1} = reload(run)
+      assert {:ok, :completed} = step(run)
+
+      assert [first, second, third] = ScriptedModel.requests()
+      assert length(second.messages) == length(first.messages) + 2
+      [tool] = for(%{role: :tool} = message <- second.messages, do: message)
+      assert tool.tool_call_id == "call_nul"
+      assert %{"error" => "not run: rejected"} = Jason.decode!(text(tool))
+      # The retry repeats the request it answered, with the nudge and nothing else added.
+      assert length(third.messages) == length(second.messages) + 1
+      assert text(List.last(third.messages)) =~ "no tool call and no text"
+      assert reload(run).output == %{"value" => %{"missing" => 0}}
+    end
+
+    test "empty turns after a refused NUL call fail as empty_turn, and the refusal stays recorded",
+         %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [record_call("call_nul", "RN-" <> <<0>> <> "1")]},
+        {:empty, :tool_calls},
+        {:empty, :tool_calls}
+      ])
+
+      run = start!(nurse)
+
+      assert {:ok, :waiting} = step(run)
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :failed} = step(run)
+
+      assert %{status: :failed, failure_class: :rejected, error_code: "empty_turn"} = reload(run)
+      assert [%{status: :rejected, args: %{"licence_number" => "RN-\\u00001"}}] = invocations(run)
     end
   end
 

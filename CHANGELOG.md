@@ -18,6 +18,12 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- An invocation resource that names its run resource (`run` in its `invocation` section) must attach
+  `AshAgent.Run.Changes.Wake` to its updates, or it does not compile. Without it every run's tool call waited for
+  the `:step` sweep before the run moved on.
+- The run fragment gains `mission_id`, `criteria_lock`, `envelope`, `prompt_tokens_used`, `output_tokens_used`,
+  `self_checked?` and `verdict`, and `blocked_on` takes `:review`: hosts generate a migration for the columns.
+
 - Approval postures (`AshAgent.Approval.Posture`): which person decides an approval is now the package's rule,
   so small organizations, and organizations being set up, do not need a second person for every act. Hosts name
   an `AshAgent.Approval.Authority` implementation as `authority` in the `invocation` section (required, checked
@@ -39,8 +45,47 @@ Requires Elixir 1.20 or later.
   invocation as `AshAgent.Validations.Governed` does, now public as `Governed.verify/3`. A refusal is
   `AshAgent.Approval.PostureChangeRefused`, which a request through `invoke` does not meet at request time.
 
+- `AshAgent.Runtime.prepare_messages/2`, an optional callback, answers what the model sees before each model
+  call of a step: `{:ok, messages}` to call with those, or `{:fail, class, code, reason}` to fail the run before
+  the call (the class is a failure class, anything else counts as `:permanent`; the code becomes `error_code`).
+  Nothing it returns is recorded on the run. A callback that raises, or answers with anything else, fails the run
+  before the call (`prepare_messages_raised`, `prepare_messages_invalid`): the model is never called with the guards
+  skipped. A runtime without the callback is unchanged.
+- `AshAgent.Loop.prepare_messages/2` is a ready answer for it: it folds a long conversation
+  (`AshAgent.Loop.Fold`, given a `:context_window`), reads it for loops and stalls
+  (`AshAgent.Loop.Guards`: an identical call repeated since the last successful edit, reads without an edit, a
+  failing test run again with no edit between, print debugging, a tool call written as text, edits not yet
+  checked), steers with one trailing note, and fails a run that cannot make progress with `loop_repeat`,
+  `no_progress_reading` or `rerun_failing`. `AshAgent.Loop.Handles` is the reading half of result handles
+  (`peek/2`, `grep/2` over a stored result). Emits `[:ash_agent, :loop, :guard]` and
+  `[:ash_agent, :run, :fail_fast]`.
+
 
 ### Fixes:
+
+- A tool call whose arguments cannot be read no longer fails the run. A governed call whose `input` was a string
+  (or a list, a number, a boolean) became an invocation whose `args` was not a map, so the step's write was refused
+  and the whole run failed as `rejected` (`invalid`), with no cause recorded. Such a call is now answered, like a
+  call to a tool the step did not offer, with what is wrong (`not run: rejected`, `code: invalid_arguments: ...`,
+  one entry in `errors` for each message), and the run goes on; the other calls of the step run as before. A string
+  `input` is refused even when it holds JSON, as ash_ai refuses it in the loop. Arguments sent flat, with no `input`
+  (`{"path": "x"}`), are read as the action's inputs when every top-level key is one of its inputs or one of the
+  tool's own controls; any other key refuses the call and says the inputs go under `input`, where before the call
+  was read as having no inputs and refused for missing ones. In-loop reads read their arguments the same way.
+  A governed call is requested from the text the model sent, read strictly, never from the loop's reading of it: the
+  loop closes what a cut-off text left open, strips code fences and trailing commas, and reads text it cannot repair
+  as no arguments, so a call could have been requested with arguments the model never wrote. Such a call is now
+  answered too. (An in-loop read still receives the loop's reading of its arguments.) The keys a refusal names are
+  few and cut short. `AshAgent.Run.Toolset` gains `normalize/2`, `request_args/2`, `sent/1` and `refusal/1`; `args/2`
+  keeps its return.
+
+- A NUL character (`\u0000`) a model writes no longer fails the run: PostgreSQL cannot store it. A governed tool
+  call whose arguments hold one (in a value, a nested value or a key) is refused at request time, the row names the
+  path, and the model can send the call again. In what is only a record (a journaled message, a tool call's name
+  or id, the answer, a tool result, an invocation's result) each NUL is stored as the text `\u0000`, never dropped
+  silently (`AshAgent.Storable.mark/1`). A step write the database refuses for any other reason is logged and fails
+  the run with its error's class, or `"error: <kind>"` (the exception's module and a database error's SQLSTATE
+  condition, never its message).
 
 - `approval_posture` takes `tenant_attribute`: the attribute of the row whose value is the tenant its
   `AshAgent.Approval.Authority` is asked about for a posture change, defaulting to the resource's primary key
@@ -55,8 +100,66 @@ Requires Elixir 1.20 or later.
   four eyes with `posture_floor?: true`; the validation verifies the invocation itself, and attaching `Governed`
   would refuse the sole administrator's and an operator's direct changes.
 
+- A model turn with no text and no tool call is no longer read as an answer that does not cast. A request to
+  "answer again with only the answer" tells a model that was still calling tools to stop, and a provider that
+  drops the call it was making returns exactly such a turn (with a finish reason of `tool_calls`; ash_ai's
+  `AshAi.ToolLoop.Result` does not carry the finish reason, so a run cannot tell this from an empty `stop`). The
+  call is now made again on the same repair budget (`max_repairs`), unchanged until the last retry, which adds a
+  note saying the turn had no tool call and no text. Past the budget the run fails as `:rejected` with
+  `error_code: "empty_turn"` instead of `"output_uncastable"`. Each empty turn emits
+  `[:ash_agent, :run, :empty_turn]` with the run's id, what became of it (`:retry`, `:nudge`, `:failed`) and its
+  repair count, and its tokens are counted like any call's. An empty turn can never complete a run, so no run
+  that completed before is affected; a text answer that does not cast is repaired as before.
+
 ### Features:
 
+- A request may say why it is made: `invoke` takes an optional `reason` and `request` accepts one, recorded on the
+  invocation's new `reason` attribute for whoever approves it (hosts generate a migration for the column). It is
+  free text, trimmed, blank read as none, and bounded at `AshAgent.Invocation.reason_max_length/0` (1,000)
+  characters: a longer one is refused on `reason` (`Ash.Error.Action.InvalidArgument` through `invoke`,
+  `InvalidAttribute` through `request`) and nothing is recorded. It is not part of a request's identity: no digest
+  covers it, an approval does not bind it, and a repeat request with the same key and other wording returns the
+  existing row with the reason it was first given. Additive and optional: a request without one is unchanged.
+
+- The verdict event: `[:ash_agent, :mission, :verdict]` (`AshAgent.Mission.Verdict.event/0`) is emitted after a
+  run under a mission is moved on its verdict, by its done-condition or by a person's `decide`, with the run's id, its
+  mission's id, the verdict, the status it moved to and the source (identifiers and the verdict only, nothing of
+  the run's content). A host can route on the verdict, not just the status.
+
+- Missions (`AshAgent.Mission`): the goal-bound unit of agent work. A mission binds a goal held as acceptance
+  criteria and their lock, an envelope of four meters (prompt tokens, output tokens, tool calls, a deadline), a
+  write scope, an agent version and a subject; a person approves it over a digest of the goal, the lock and the
+  envelope (`AshAgent.Mission.Approval`), and a revision of any of them needs approving again. `start` with
+  `mission_id` binds a run to it.
+- A done-condition (`AshAgent.Mission.DoneCondition`) decides when a run under a mission is done: deterministic
+  observations, then the journeys the change touches, then judged criteria. `met` completes the run, `not_met`
+  gives a repair turn naming the failed criteria within `max_repairs`, anything else waits on a person (`decide`).
+  The verdict, in the acceptance verdict vocabulary, is recorded on the run; unknown never passes. A host may give
+  one self-check turn before it runs. Observed criteria use `AshAcceptance.AgentRun.Criterion` when it is loaded;
+  the package does not depend on it.
+  The done-condition runs under a lease of its own (`lease_for/2`, default 300 000 ms), renewed through
+  `record_step` (`lease_for` with outcome `:running`) under the same epoch, so a slow check is not taken over by
+  `recover`.
+  The run's evidence is gathered once per check and shared: a judge gets it, with the final answer, in its
+  `opts` (`evidence`, `output`), so judging never re-runs the host's checks.
+  A run is judged only against the goal approved when it started: when the mission's approval no longer holds, or
+  its criteria lock is not the run's, the run waits on a person instead. The done-condition sees the run with the
+  model call that gave the answer counted.
+- A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
+- Extract, then verify (`AshAgent.Preparations.VerifyWith`): a declared verifier question on a generic action,
+  typically a prompt-backed one, judged over the result after the action succeeds and recorded with it. The verdict
+  vocabulary is `met | not_met | review | insufficient`; only `met` passes, and a judge that fails or answers outside
+  the vocabulary is `insufficient`. `on_low` is `:record` (advisory, default), `:flag` (the entry under
+  `:verification` on a map result) or `{:route, action}` (a declared review action); the action is never failed.
+  The judge is a behaviour (`AshAgent.VerifyWith.Judge`); the default judges through `ash_acceptance`'s judged
+  criteria when that package is loaded (it is not a dependency). The host records the entry
+  (`AshAgent.VerifyWith.Recorder`); it carries the calling run's lineage. Telemetry:
+  `[:ash_agent, :verify_with, :verdict]`.
+- `AshAgent.Lineage.from_context/1`: the run, step, tool call and invocation an action was called from, read from
+  `context.ash_agent` (an invocation's stored run, step and tool call, or a direct governed read's run id; never a
+  run read out of the invocation's key, which a requester chooses). `AshAgent.Invocation.Executor.context/1` now
+  carries `run_id`, `step_seq` and `tool_call_id` from the row. A host stamps it on whatever it records on an agent's behalf, so the record traces back to the run.
+  `parse_invocation_key/1` is the inverse of `AshAgent.Run.Stepper.invocation_key/3`.
 - `AshAgent.AgentVersion.Changes.RetireSuperseded`: a change a host adds to `apply_publish` when its latest published
   version is the live one, so publishing retires the key's earlier published versions in the same transaction. Runs
   pinned to a retired version carry on. Not for a host where a separate release step chooses the live version.

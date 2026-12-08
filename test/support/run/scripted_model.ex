@@ -8,6 +8,8 @@ defmodule AshAgent.Test.ScriptedModel do
 
     * `{:tools, [{id, name, arguments}]}`: the model calls those tools;
     * `{:text, text}`: the model answers;
+    * `{:empty, finish_reason}`: a turn with no tool call and no text, reporting that
+      finish reason (a provider that dropped the call it was making, say);
     * `{:error, reason}`: the call fails to open;
     * `{:die, reason}`: the calling process exits with `reason`, as a worker killed
       during its model call.
@@ -75,8 +77,27 @@ defmodule AshAgent.Test.ScriptedModel do
     |> response(:tool_calls, model, messages)
   end
 
+  # `{:streamed_tools, [{id, name, json_text}]}`: the arguments arrive as the text a provider
+  # streams, in fragments, so they can be any text at all (valid JSON or not).
+  defp respond({:streamed_tools, calls}, model, messages) do
+    calls
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {{id, name, text}, i} ->
+      {head, tail} = String.split_at(text, div(String.length(text), 2))
+
+      [
+        ReqLLM.StreamChunk.tool_call(name, %{}, %{id: id, index: i}),
+        ReqLLM.StreamChunk.meta(%{tool_call_args: %{index: i, fragment: head}}),
+        ReqLLM.StreamChunk.meta(%{tool_call_args: %{index: i, fragment: tail}})
+      ]
+    end)
+    |> response(:tool_calls, model, messages)
+  end
+
   defp respond({:text, text}, model, messages),
     do: response([ReqLLM.StreamChunk.text(text)], :stop, model, messages)
+
+  defp respond({:empty, finish}, model, messages), do: response([], finish, model, messages)
 
   defp response(chunks, finish, model, messages) do
     {:ok, handle} =

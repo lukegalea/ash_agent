@@ -70,7 +70,17 @@ defmodule AshAgent.Test.Domain do
       define :settle_budget, action: :settle
       define :extend_run, action: :extend, args: [:tokens]
       define :request_run_cancel, action: :request_cancel
+      define :decide_run, action: :decide, args: [:decision]
+      define :extend_run_envelope, action: :extend_envelope
       define :step_run, action: :step, args: [:primary_key]
+    end
+
+    resource AshAgent.Test.Mission do
+      define :define_mission, action: :define
+      define :revise_mission, action: :revise
+      define :approve_mission, action: :approve, args: [:digest]
+      define :retire_mission, action: :retire
+      define :get_mission, action: :read, get_by: [:id]
     end
 
     resource AshAgent.Test.Step do

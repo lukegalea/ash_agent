@@ -44,12 +44,22 @@ defmodule AshAgent.Run.Stepper do
        limit: the run is queued for its next step. The model answered: the answer is
        cast to the version's `output_type` (`AshAgent.Run.Output`) and completes the run,
        or, when it does not cast, the run gets a repair turn (up to `max_repairs`) and is
-       queued, and past that fails as `:rejected` with `"output_uncastable"`.
+       queued, and past that fails as `:rejected` with `"output_uncastable"`. A turn with no
+       text and no tool call is not an answer to repair: the call is made again on the same
+       repair budget (the last retry with a note saying what was wrong), emitting
+       `[:ash_agent, :run, :empty_turn]`, and past the budget the run fails as `:rejected`
+       with `"empty_turn"`. A run under
+       a mission is not done when its answer casts: its done-condition decides
+       (`AshAgent.Mission.DoneCondition`), after one self-check turn when the host gives
+       one.
 
   A model call that fails, or a profile the host cannot use now, records nothing more:
   the run stays `running` until its lease expires and `recover` queues it again. A
   record refused because the lease moved on ends the step as `:superseded`, having
-  changed nothing.
+  changed nothing. A record refused for any other reason is logged in full and fails
+  the run with its error's class; an error no class names is recorded as
+  `"error: <kind>"` (the innermost exception's module, and a database error's SQLSTATE
+  condition), never with its message.
 
   Every function returns `{:ok, outcome}` with `outcome` one of `outcomes/0`.
   `opts` carry the actor and tenant the run's rows are read and written with: the
@@ -61,6 +71,7 @@ defmodule AshAgent.Run.Stepper do
 
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Invocation.Failure
+  alias AshAgent.Mission.{Approval, Verdict}
   alias AshAgent.Run.{Budget, Info, Journal, Output, Toolset}
 
   @outcomes [
@@ -180,9 +191,16 @@ defmodule AshAgent.Run.Stepper do
     settled =
       messages
       |> AshAi.ToolLoop.pending_tool_calls()
-      |> Enum.reduce(%{results: [], invoke: [], open?: false, tainted?: false}, fn call, acc ->
-        settle(call, acc, run, toolset, actor, seqs, opts)
-      end)
+      |> Enum.reduce(
+        %{
+          results: [],
+          invoke: [],
+          open?: false,
+          tainted?: false,
+          sent: Toolset.sent(messages)
+        },
+        fn call, acc -> settle(call, acc, run, toolset, actor, seqs, opts) end
+      )
 
     result_steps = Enum.map(settled.results, &Journal.step(&1, nil))
     taint = if settled.tainted?, do: %{tainted: true}, else: %{}
@@ -214,24 +232,36 @@ defmodule AshAgent.Run.Stepper do
     end
   end
 
+  # The call's id is stored as the journal and the invocation keep it (`AshAgent.Storable`),
+  # so a NUL in it reads back as the same id on every path.
   defp settle(call, acc, run, toolset, actor, seqs, opts) do
+    id = AshAgent.Storable.mark(call.id)
+
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
-        add_result(acc, call.id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
+        call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
+        add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
 
       %{in_loop?: false} = tool ->
-        seq = Map.get(seqs, call.id)
+        seq = Map.get(seqs, id)
 
-        case invocation(run, invocation_key(run, seq, call.id), opts) do
+        case invocation(run, invocation_key(run, seq, id), opts) do
           nil ->
-            %{
-              acc
-              | invoke: acc.invoke ++ [request(tool, call, seq)]
-            }
+            case Toolset.request_args(tool, Map.get(acc.sent, call.id, call.arguments)) do
+              {:ok, args} ->
+                %{acc | invoke: acc.invoke ++ [request(tool, call, seq, args)]}
+
+              # Arguments that cannot be read are answered like a call to a tool the step
+              # did not offer: the model reads why, and the run goes on. Requesting them
+              # would write an invocation whose `args` is not a map, and the whole step's
+              # write would be refused.
+              {:error, messages} ->
+                add_result(acc, id, Toolset.refusal(messages))
+            end
 
           %{status: status} = row when status in @final_invocation ->
             acc
-            |> add_result(call.id, content(row, opts))
+            |> add_result(id, content(row, opts))
             |> taint(row)
 
           _open ->
@@ -239,7 +269,7 @@ defmodule AshAgent.Run.Stepper do
         end
 
       nil ->
-        add_result(acc, call.id, Jason.encode!(%{error: "this tool is not offered"}))
+        add_result(acc, id, Jason.encode!(%{error: "this tool is not offered"}))
     end
   end
 
@@ -255,12 +285,30 @@ defmodule AshAgent.Run.Stepper do
 
   defp taint(acc, _row), do: acc
 
-  defp request(tool, call, seq) do
+  # The governed calls a step stopped at: those to request, and the answers for those
+  # whose arguments cannot be read (`Toolset.request_args/2`).
+  defp requests(calls, toolset, seq, messages) do
+    sent = Toolset.sent(messages)
+
+    Enum.reduce(calls, {[], []}, fn call, {invoke, answers} ->
+      tool = Toolset.lookup(toolset, call.name)
+
+      case Toolset.request_args(tool, Map.get(sent, call.id, call.arguments)) do
+        {:ok, args} ->
+          {invoke ++ [request(tool, call, seq, args)], answers}
+
+        {:error, messages} ->
+          {invoke, answers ++ [Journal.tool_result(call.id, Toolset.refusal(messages))]}
+      end
+    end)
+  end
+
+  defp request(tool, call, seq, args) do
     %{
-      tool_call_id: call.id,
+      tool_call_id: AshAgent.Storable.mark(call.id),
       step_seq: seq,
       target: tool.target,
-      args: Toolset.args(tool, call.arguments)
+      args: args
     }
   end
 
@@ -323,15 +371,75 @@ defmodule AshAgent.Run.Stepper do
             context: tool_context(run, actor, opts).context
           )
 
-        reserved(run, opts, fn run ->
-          stream(run, version, toolset, messages, loop_opts, fingerprint, opts)
-        end)
+        case prepare_messages(runtime, run, messages) do
+          {:ok, messages} ->
+            reserved(run, opts, fn run ->
+              stream(run, version, toolset, messages, loop_opts, fingerprint, opts)
+            end)
+
+          {:fail, class, code, reason} ->
+            Logger.warning(
+              "agent run #{run.id}: failed before the model call: #{code} (#{reason})"
+            )
+
+            :telemetry.execute([:ash_agent, :run, :fail_fast], %{count: 1}, %{
+              run_id: run.id,
+              class: class,
+              code: code,
+              reason: reason
+            })
+
+            class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
+            fail(run, class, code, opts)
+        end
 
       {:error, reason} ->
         Logger.warning("agent run #{run.id}: no model to call: #{inspect(reason)}")
         {:ok, :interrupted}
     end
   end
+
+  # The host's last word on what the model sees (`c:AshAgent.Runtime.prepare_messages/2`),
+  # before the budget is held for the call. A host that has the callback has its guards:
+  # a callback that raises, or answers with something that is not a conversation, fails the
+  # run before the model call (never calls on with the guards skipped).
+  defp prepare_messages(runtime, run, messages) do
+    if exported?(runtime, :prepare_messages, 2) do
+      try do
+        runtime.prepare_messages(run, messages) |> prepared()
+      catch
+        kind, reason ->
+          # The kind and the stack, not the message: it can quote the conversation.
+          Logger.error(
+            "agent run #{run.id}: prepare_messages #{kind}: #{error_kind(kind, reason)}\n" <>
+              Exception.format_stacktrace(__STACKTRACE__)
+          )
+
+          {:fail, :permanent, "prepare_messages_raised", "prepare_messages #{kind}"}
+      end
+    else
+      {:ok, messages}
+    end
+  end
+
+  defp error_kind(:error, %{__struct__: module}), do: inspect(module)
+  defp error_kind(_kind, _reason), do: "(not an exception)"
+
+  defp prepared({:ok, [_ | _] = prepared} = answer) do
+    if Enum.all?(prepared, &match?(%ReqLLM.Message{}, &1)),
+      do: answer,
+      else: invalid_prepared()
+  end
+
+  defp prepared({:fail, class, code, reason}) when is_atom(class) and is_binary(code),
+    do: {:fail, class, code, if(is_binary(reason), do: reason, else: inspect(reason))}
+
+  defp prepared(_other), do: invalid_prepared()
+
+  defp invalid_prepared,
+    do:
+      {:fail, :permanent, "prepare_messages_invalid",
+       "prepare_messages did not answer {:ok, messages} or {:fail, class, code, reason}"}
 
   # The call is made only once what is left of the budget is held for it.
   defp reserved(run, opts, call) do
@@ -429,21 +537,27 @@ defmodule AshAgent.Run.Stepper do
     counts = %{
       model_calls: 1,
       tool_calls: length(result.tool_calls_made || []),
-      prompt_fingerprint: fingerprint
+      prompt_fingerprint: fingerprint,
+      prompt_tokens: usage(result.usage, :input_tokens),
+      output_tokens: usage(result.usage, :output_tokens)
     }
 
     cond do
       result.status == :awaiting_approval ->
-        calls =
-          Enum.map(result.pending_approvals, fn call ->
-            request(Toolset.lookup(toolset, call.name), call, acc.turn_seq)
-          end)
+        {calls, answers} =
+          requests(result.pending_approvals, toolset, acc.turn_seq, result.messages)
 
-        record(
-          acc.run,
-          Map.merge(counts, %{invocations: calls, outcome: :waiting, blocked_on: :tools}),
-          opts
-        )
+        steps = Enum.map(answers, &Journal.step(&1, nil))
+
+        # A call whose arguments cannot be read is answered in the same write that records
+        # the others' invocations (`results/7` does the same). With nothing left to wait
+        # for, the run goes straight back to the model, which reads why.
+        outcome =
+          if calls == [],
+            do: %{outcome: :queued},
+            else: %{invocations: calls, outcome: :waiting, blocked_on: :tools}
+
+        record(acc.run, counts |> Map.put(:steps, steps) |> Map.merge(outcome), opts)
 
       acc.limit? ->
         record(acc.run, Map.put(counts, :outcome, :queued), opts)
@@ -459,27 +573,258 @@ defmodule AshAgent.Run.Stepper do
   defp answer(run, version, text, counts, opts) do
     case Output.cast(text, version.output_type) do
       {:ok, output} ->
-        record(run, Map.merge(counts, %{outcome: :completed, output: output}), opts)
+        done(run, version, output, counts, opts)
 
       {:error, reason} ->
-        if run.repair_count < max_repairs(version) do
-          repair = Journal.user_step(Output.repair_prompt(reason, version.output_type))
-          record(run, Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1}), opts)
-        else
-          record(
-            run,
-            Map.merge(counts, %{
-              outcome: :failed,
-              failure_class: :rejected,
-              error_code: "output_uncastable"
-            }),
-            opts
-          )
+        uncastable(run, version, text, reason, counts, opts)
+    end
+  end
+
+  # An answer that does not cast. Its repair is a turn the model is asked to answer again
+  # in, up to the version's `max_repairs`. A turn with no text and no tool call is not an
+  # answer to repair, though: whatever the model was making, it was not an answer, and a
+  # request to "answer again with only the answer" tells a model that is still calling tools
+  # to stop. It is called again, on the same budget, and the last retry says what was wrong.
+  defp uncastable(run, version, text, reason, counts, opts) do
+    max = max_repairs(version)
+    empty? = blank?(text)
+
+    cond do
+      run.repair_count >= max ->
+        code = if empty?, do: "empty_turn", else: "output_uncastable"
+        if empty?, do: empty_turn_event(run, counts, :failed, run.repair_count)
+        input = Map.merge(counts, %{outcome: :failed, failure_class: :rejected, error_code: code})
+        record(run, input, opts)
+
+      empty? ->
+        {action, steps} =
+          if run.repair_count + 1 >= max,
+            do: {:nudge, [Journal.user_step(empty_turn_prompt())]},
+            else: {:retry, []}
+
+        empty_turn_event(run, counts, action, run.repair_count + 1)
+        input = Map.merge(counts, %{outcome: :queued, repairs: 1})
+        record(run, if(steps == [], do: input, else: Map.put(input, :steps, steps)), opts)
+
+      true ->
+        repair = Journal.user_step(Output.repair_prompt(reason, version.output_type))
+        record(run, Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1}), opts)
+    end
+  end
+
+  defp blank?(text), do: text |> to_string() |> String.trim() == ""
+
+  defp empty_turn_prompt,
+    do:
+      "Your last turn had no content: no tool call and no text. Continue the task by calling " <>
+        "a tool, or, if you are finished, give your final answer as text."
+
+  # Emitted when the step decides what to do with the turn, just before it is recorded (as
+  # `[:ash_agent, :run, :fail_fast]` is): `:retry` (called again unchanged), `:nudge` (called
+  # again with the note) or `:failed`. `repairs` is the run's repair count after the turn.
+  defp empty_turn_event(run, counts, action, repairs) do
+    :telemetry.execute(
+      [:ash_agent, :run, :empty_turn],
+      %{count: 1, output_tokens: counts.output_tokens},
+      %{run_id: run.id, action: action, repairs: repairs}
+    )
+  end
+
+  # --- done ----------------------------------------------------------------
+
+  # A run with no mission is done when its answer casts. A run under a mission gets its
+  # self-check turn first, when the host gives one, then its done-condition's verdict
+  # routes it (`AshAgent.Mission.DoneCondition`), recorded in the same write that moves it.
+  defp done(%{mission_id: nil} = run, _version, output, counts, opts),
+    do: record(run, Map.merge(counts, %{outcome: :completed, output: output}), opts)
+
+  defp done(run, version, output, counts, opts) do
+    condition = Info.done_condition(run.__struct__)
+
+    case mission(run, opts) do
+      {:ok, mission} ->
+        case self_check(condition, run, mission) do
+          nil ->
+            case renew(condition, run, mission, opts) do
+              {:renewed, run} ->
+                verdict = bound_verdict(condition, run, mission, output, counts, opts)
+                route(run, version, output, verdict, counts, opts)
+
+              {:lost, result} ->
+                result
+            end
+
+          prompt ->
+            step = Journal.user_step(prompt)
+            self_check = %{steps: [step], outcome: :queued, self_checked: true}
+            record(run, Map.merge(counts, self_check), opts)
+        end
+
+      {:error, reason} ->
+        verdict = unchecked(run, "the run's mission cannot be read: #{inspect(reason)}")
+        route(run, version, output, verdict, counts, opts)
+    end
+  end
+
+  defp mission(run, opts) do
+    case Info.mission(run.__struct__) do
+      nil ->
+        {:error, :no_mission_resource}
+
+      resource ->
+        case Ash.get(resource, run.mission_id,
+               tenant: opts[:tenant],
+               authorize?: false,
+               not_found_error?: false
+             ) do
+          {:ok, nil} -> {:error, :not_found}
+          other -> other
         end
     end
   end
 
+  defp self_check(_condition, %{self_checked?: true}, _mission), do: nil
+
+  defp self_check(condition, run, mission) do
+    if exported?(condition, :self_check_prompt, 2) do
+      case condition.self_check_prompt(run, mission) do
+        prompt when is_binary(prompt) and prompt != "" -> prompt
+        _none -> nil
+      end
+    end
+  end
+
+  # The done-condition gets a lease of its own (`c:AshAgent.Mission.DoneCondition.lease_for/2`),
+  # renewed from now under the same epoch through `record_step`, so checks slower than what
+  # was left of the claimed lease are not taken over by `recover`. A lease already lost ends
+  # the step as `:superseded` before any check runs.
+  defp renew(condition, run, mission, opts) do
+    lease_for =
+      if exported?(condition, :lease_for, 2),
+        do: condition.lease_for(run, mission),
+        else: AshAgent.Mission.DoneCondition.default_lease_for()
+
+    # Tagged apart from the step's own results: a lost lease stops with `{:ok, :superseded}`,
+    # which must not read as a renewed run.
+    case record_step(run, %{outcome: :running, lease_for: lease_for}, opts) do
+      {:ok, renewed} -> {:renewed, renewed}
+      {:stop, result} -> {:lost, result}
+    end
+  end
+
+  # A module is loaded on first use, so a callback check must load it first: in a fresh VM
+  # `function_exported?/3` is false for a module nothing has called yet.
+  defp exported?(module, function, arity),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
+
+  # A run is judged against the goal that was approved when it started. A mission whose
+  # approval no longer holds (revised, or retired, since), or whose criteria lock is not the
+  # one the run started under, decides nothing: a person does. The done-condition sees the
+  # run with this step's model call and tool calls counted, as its evidence must.
+  defp bound_verdict(condition, run, mission, output, counts, opts) do
+    cond do
+      not Approval.current?(mission) ->
+        unchecked(run, "the mission's approval no longer holds: it changed after the run started")
+
+      mission.criteria_lock != run.criteria_lock ->
+        unchecked(run, "the mission's criteria lock is not the one the run started under")
+
+      true ->
+        verdict(condition, counted(run, counts), mission, output, opts)
+    end
+  end
+
+  defp counted(run, counts) do
+    %{
+      run
+      | step_count: run.step_count + counts.model_calls,
+        tool_call_count: run.tool_call_count + counts.tool_calls,
+        prompt_tokens_used: run.prompt_tokens_used + counts.prompt_tokens,
+        output_tokens_used: run.output_tokens_used + counts.output_tokens
+    }
+  end
+
+  # The done-condition's verdict; one that cannot be had is `insufficient`, never a pass.
+  defp verdict(condition, run, mission, output, opts) do
+    case condition.check(run, mission, output, opts) do
+      {:ok, %{} = verdict} ->
+        verdict = Map.new(verdict, fn {key, value} -> {to_string(key), value} end)
+        Map.put(verdict, "verdict", Verdict.normal(verdict["verdict"]))
+
+      other ->
+        unchecked(run, "the done-condition gave no verdict: #{inspect(other)}")
+    end
+  rescue
+    error -> unchecked(run, "the done-condition raised: #{Exception.message(error)}")
+  end
+
+  defp unchecked(run, reason),
+    do: %{
+      "verdict" => "insufficient",
+      "criteria_lock" => run.criteria_lock,
+      "criteria" => [],
+      "reasons" => [reason]
+    }
+
+  defp route(run, _version, output, %{"verdict" => "met"} = verdict, counts, opts),
+    do:
+      record_verdict(
+        run,
+        Map.merge(counts, %{outcome: :completed, output: output, verdict: verdict}),
+        opts
+      )
+
+  defp route(run, version, output, %{"verdict" => "not_met"} = verdict, counts, opts) do
+    if run.repair_count < max_repairs(version) do
+      repair = Journal.user_step(Verdict.repair_prompt(verdict))
+
+      record_verdict(
+        run,
+        Map.merge(counts, %{steps: [repair], outcome: :queued, repairs: 1, verdict: verdict}),
+        opts
+      )
+    else
+      record_verdict(
+        run,
+        Map.merge(counts, %{
+          outcome: :failed,
+          output: output,
+          verdict: verdict,
+          failure_class: :rejected,
+          error_code: "criteria_not_met"
+        }),
+        opts
+      )
+    end
+  end
+
+  defp route(run, _version, output, verdict, counts, opts) do
+    record_verdict(
+      run,
+      Map.merge(counts, %{
+        outcome: :waiting,
+        blocked_on: :review,
+        output: output,
+        verdict: verdict
+      }),
+      opts
+    )
+  end
+
   # --- records -------------------------------------------------------------
+
+  # A record that moves a run under a mission on its verdict: as `record/3`, and once the
+  # write holds, the verdict event (`AshAgent.Mission.Verdict.emit/2`).
+  defp record_verdict(run, input, opts) do
+    case record_step(run, input, opts) do
+      {:ok, recorded} ->
+        Verdict.emit(recorded, :done_condition)
+        {:ok, recorded.status}
+
+      {:stop, result} ->
+        result
+    end
+  end
 
   # A record that ends the step: its outcome is the step's.
   defp record(run, input, opts) do
@@ -499,14 +844,34 @@ defmodule AshAgent.Run.Stepper do
 
       {:error, error} ->
         cond do
-          lost?(error) -> {:stop, {:ok, :superseded}}
-          input[:outcome] == :failed -> {:stop, {:error, error}}
-          true -> {:stop, fail_with(run, error, opts)}
+          lost?(error) ->
+            {:stop, {:ok, :superseded}}
+
+          input[:outcome] == :failed ->
+            log_refused(run, error)
+            {:stop, {:error, error}}
+
+          true ->
+            log_refused(run, error)
+            {:stop, fail_with(run, error, opts)}
         end
     end
   end
 
+  # A refused step write that fails the run is logged in full: the row keeps only its
+  # class and code (`fail_with/3`), and a host's own records may say nothing more.
+  defp log_refused(run, error) do
+    Logger.error("agent run #{run.id}: step write refused: " <> Exception.message(error))
+  end
+
+  # The answer and the verdict that quotes it are stored as text: a NUL the model wrote is
+  # shown as `\\u0000` (`AshAgent.Storable`) rather than failing the write.
   defp write(run, input, opts) do
+    input =
+      Enum.reduce([:output, :verdict], input, fn key, acc ->
+        if Map.has_key?(acc, key), do: Map.update!(acc, key, &AshAgent.Storable.mark/1), else: acc
+      end)
+
     run
     |> Ash.Changeset.for_update(:record_step, Map.put(input, :epoch, run.lease_epoch), opts)
     |> Ash.update()
@@ -516,8 +881,33 @@ defmodule AshAgent.Run.Stepper do
     {class, code} = Failure.classify(error)
     class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
 
-    fail(run, class, code, opts)
+    fail(run, class, with_cause(code, error), opts)
   end
+
+  # An error no class names (`"error"`) keeps what kind of error it was, so a failed run
+  # says why without its log: the innermost exception's module, and for a database
+  # error its SQLSTATE condition (`"error: Postgrex.Error untranslatable_character"`).
+  # Never the error's message, which may quote the data being written.
+  defp with_cause("error", error), do: String.slice("error: " <> cause(error), 0, 256)
+  defp with_cause(code, _error), do: code
+
+  defp cause(%{__struct__: Postgrex.Error, postgres: %{code: code}}) when is_atom(code),
+    do: "Postgrex.Error #{code}"
+
+  defp cause(%{errors: [first | _]}), do: cause(first)
+  defp cause(%{error: inner}) when is_map(inner), do: cause(inner)
+
+  # Ash keeps an unknown error as its message only; a database error's message starts
+  # with its SQLSTATE and condition, which is all that is taken from it.
+  defp cause(%{__struct__: module, error: inner}) when is_binary(inner) do
+    case Regex.run(~r/\bERROR [0-9A-Z]{5} \(([a-z_]+)\)/, inner) do
+      [_, condition] -> "Postgrex.Error #{condition}"
+      nil -> inspect(module)
+    end
+  end
+
+  defp cause(%{__struct__: module}), do: inspect(module)
+  defp cause(_error), do: "unknown"
 
   defp fail(run, class, code, opts),
     do: record(run, %{outcome: :failed, failure_class: class, error_code: code}, opts)
@@ -570,6 +960,15 @@ defmodule AshAgent.Run.Stepper do
   end
 
   defp tokens(_usage), do: 0
+
+  defp usage(usage, key) when is_map(usage) do
+    case Map.get(usage, key) do
+      n when is_integer(n) and n >= 0 -> n
+      _ -> 0
+    end
+  end
+
+  defp usage(_usage, _key), do: 0
 
   defp no_authority(reason)
        when is_atom(reason) and not is_nil(reason) and not is_boolean(reason),

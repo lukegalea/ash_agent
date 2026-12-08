@@ -1,0 +1,275 @@
+# SPDX-FileCopyrightText: 2026 Luke Galea
+# SPDX-License-Identifier: MIT
+
+defmodule AshAgent.Mission do
+  @moduledoc """
+  A Spark fragment for a mission: the goal-bound unit of agent work. A mission binds a goal
+  held as acceptance criteria, an envelope, a write scope and an agent version, and a
+  person approves it. A run started under a mission (`AshAgent.Run`'s `start` with
+  `mission_id`) is done when its done-condition finds the criteria met, not when its answer
+  casts (`AshAgent.Mission.DoneCondition`).
+
+      defmodule MyClinic.Execution.Mission do
+        use Ash.Resource,
+          domain: MyClinic.Execution,
+          data_layer: AshPostgres.DataLayer,
+          fragments: [AshAgent.Mission]
+
+        postgres do
+          table "agent_missions"
+          repo MyClinic.Repo
+        end
+
+        mission do
+          execution_identity MyClinic.ExecutionIdentity
+        end
+      end
+
+  The host names it in its run resource's `run` section (`mission MyClinic.Execution.Mission`).
+
+  ## What a mission holds
+
+  | Field | Content |
+  |---|---|
+  | goal | `goal_item` (the acceptance item's id) and `goal_version`, the `criteria` themselves as data, and `criteria_lock`, the digest of the criteria's lock entries as the host's acceptance tooling computes it |
+  | envelope | four meters: `max_prompt_tokens`, `max_output_tokens`, `max_tool_calls`, and `deadline` (seconds from a run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
+  | write scope | `write_scope`: what the mission may change, `%{"actions" => [...], "paths" => [...]}` |
+  | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |
+  | subject | `subject_type` and `subject_id`: the record the mission is about, as a run's |
+  | approval | `approved_by`, `approved_at` and `approval_digest` (`AshAgent.Mission.Approval`) |
+
+  A criterion is a map with string keys and at least an `"id"`. One with an `"observe"`
+  list is checked deterministically over what the run recorded; one without is judged
+  (`AshAgent.Mission.DoneCondition`). The package reads no other field of it.
+
+  ## Lifecycle
+
+  `define` writes a `:draft`. `approve` is a person's act over the digest they were shown,
+  and makes it `:approved`. `revise` changes the goal, the lock or the envelope; a change
+  to what the approval bound returns it to `:draft`. The write scope and the agent version
+  have no action that changes them: a mission that needs others is a new mission. The
+  approval binds them too (`AshAgent.Mission.Approval`), so a host action that changed
+  them would leave the approval stale. `retire`
+  ends it: no run starts under a retired mission.
+
+  A run starts under a mission only while its approval holds
+  (`AshAgent.Mission.Approval.current?/1`).
+
+  ## Durability
+
+  A mission is a row, and every verdict its done-condition reaches is recorded on the run
+  before the run is moved on it (`AshAgent.Run`'s `verdict`), so a run under a mission
+  resumes from its journal after a restart as any run does. `durable?` is the host's
+  marker for missions it schedules on durable workers; the package records it and does
+  not read it.
+
+  ## What the fragment does not declare
+
+  A primary key's companions (tenancy, ownership), policies (who may define, approve,
+  revise or retire a mission is the host's decision), triggers, encryption and the
+  `postgres` block.
+  """
+
+  use Spark.Dsl.Fragment,
+    of: Ash.Resource,
+    extensions: [AshAgent.Mission.Dsl]
+
+  @goal [:goal_item, :goal_version, :criteria, :criteria_lock]
+  @envelope [:max_prompt_tokens, :max_output_tokens, :max_tool_calls, :deadline]
+
+  actions do
+    defaults [:read]
+
+    create :define do
+      description "Write a mission as a draft, for a person to approve."
+
+      accept @goal ++
+               @envelope ++
+               [
+                 :mission_key,
+                 :write_scope,
+                 :agent_key,
+                 :agent_version_id,
+                 :subject_type,
+                 :subject_id,
+                 :durable?
+               ]
+
+      validate attribute_does_not_equal(:criteria, []),
+        message: "a mission without a goal is not a mission"
+    end
+
+    update :revise do
+      description """
+      Change the goal, the criteria lock or the envelope. A change to what an approval bound
+      returns the mission to draft.
+      """
+
+      accept @goal ++ @envelope
+      require_atomic? false
+
+      validate attribute_does_not_equal(:status, :retired)
+
+      validate attribute_does_not_equal(:criteria, []),
+        message: "a mission without a goal is not a mission"
+
+      change AshAgent.Mission.Changes.Revise
+    end
+
+    update :approve do
+      description "A person approves the mission, binding the digest they were shown."
+      accept []
+      require_atomic? false
+
+      argument :digest, :string do
+        description "The digest of the mission as it was shown (`AshAgent.Mission.Approval.digest/1`)."
+        allow_nil? false
+        constraints max_length: 64
+      end
+
+      validate attribute_does_not_equal(:status, :retired)
+      change AshAgent.Mission.Changes.Approve
+    end
+
+    update :retire do
+      description "End the mission: no run starts under it again."
+      accept []
+      change set_attribute(:status, :retired)
+    end
+  end
+
+  attributes do
+    uuid_primary_key :id
+
+    attribute :mission_key, :string do
+      allow_nil? false
+      public? true
+      constraints max_length: 512
+      default &AshAgent.Mission.Approval.new_key/0
+      description "The mission's stable key, unique per tenant."
+    end
+
+    attribute :status, :atom do
+      allow_nil? false
+      public? true
+      default :draft
+      constraints one_of: [:draft, :approved, :retired]
+    end
+
+    attribute :goal_item, :string do
+      allow_nil? false
+      public? true
+      constraints max_length: 512
+      description "The acceptance item the mission's goal is."
+    end
+
+    attribute :goal_version, :integer do
+      public? true
+      constraints min: 1
+      description "The version of the acceptance item, when it has one."
+    end
+
+    attribute :criteria, {:array, :map} do
+      allow_nil? false
+      public? true
+      default []
+
+      description """
+      The goal's acceptance criteria, as data with string keys: each has an `"id"`, and one
+      checked deterministically has an `"observe"` list.
+      """
+    end
+
+    attribute :criteria_lock, :string do
+      allow_nil? false
+      public? true
+      constraints max_length: 256
+
+      description "The digest of the criteria's lock entries, as the host's acceptance tooling computes it."
+    end
+
+    attribute :max_prompt_tokens, :integer do
+      public? true
+      constraints min: 1
+      description "Prompt tokens a run of the mission may spend."
+    end
+
+    attribute :max_output_tokens, :integer do
+      public? true
+      constraints min: 1
+      description "Output tokens a run of the mission may spend."
+    end
+
+    attribute :max_tool_calls, :integer do
+      public? true
+      constraints min: 1
+      description "Tool calls a run of the mission may make."
+    end
+
+    attribute :deadline, :integer do
+      public? true
+      constraints min: 1
+      description "Seconds a run of the mission has, from its start."
+    end
+
+    attribute :write_scope, :map do
+      allow_nil? false
+      public? true
+      default %{}
+
+      description """
+      What the mission may change: `%{"actions" => ["Resource.action", ...], "paths" => [glob, ...]}`.
+      Recorded for the done-condition's footprint checks; fixed once the mission is defined.
+      """
+    end
+
+    attribute :agent_key, :string do
+      allow_nil? false
+      public? true
+      constraints max_length: 255
+    end
+
+    attribute :agent_version_id, :uuid do
+      allow_nil? false
+      public? true
+      description "The agent version every run of the mission pins."
+    end
+
+    attribute :subject_type, :string do
+      public? true
+      constraints max_length: 255
+      description "The resource of the record the mission is about, as its module name."
+    end
+
+    attribute :subject_id, :string do
+      public? true
+      constraints max_length: 255
+    end
+
+    attribute :durable?, :boolean do
+      allow_nil? false
+      public? true
+      default true
+
+      description "Whether the host schedules the mission's runs on durable workers. Recorded, not read."
+    end
+
+    attribute :approved_by, :map do
+      public? true
+
+      description "The person who approved the mission: their principal (`AshAgent.ExecutionIdentity`), with string keys."
+    end
+
+    attribute :approved_at, :utc_datetime_usec, public?: true
+
+    attribute :approval_digest, :string do
+      public? true
+      constraints max_length: 64
+      description "The digest the approval bound (`AshAgent.Mission.Approval.digest/1`)."
+    end
+  end
+
+  identities do
+    identity :unique_key, [:mission_key]
+  end
+end

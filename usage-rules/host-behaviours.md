@@ -94,6 +94,28 @@ of the resource that includes `AshAgent.Run`.
    `status/2`. The names follow the GenAI semantic conventions at the version `AshAgent.OpenTelemetry.version/0`
    pins. Do not add instructions, messages, tool arguments or results to these spans.
 
+## `AshAgent.Mission.DoneCondition`
+
+```elixir
+use AshAgent.Mission.DoneCondition   # the staged check, every callback below overridable
+
+@callback check(run, mission, output, opts) :: {:ok, verdict} | {:error, term}
+@callback self_check_prompt(run, mission) :: String.t() | nil          # default nil
+@callback evidence(run, mission, output, opts) :: {:ok, term} | {:error, term}
+@callback evidence_opts(run, mission, opts) :: keyword                # default []
+@callback evaluator() :: module | nil       # default AshAcceptance.AgentRun.Criterion when loaded
+@callback journeys(run, mission, observed, opts) :: {:ok, [entry]} | {:error, term}  # default {:ok, []}
+@callback judge(criterion, run, mission, opts) :: entry               # default insufficient
+```
+
+1. The staged check runs observed criteria (deterministic, over `evidence/4`), then `journeys/4`, then `judge/4` for
+   criteria without `"observe"`; a later stage runs only when the earlier found nothing `not_met`.
+2. The default evidence reads the run, its steps and its invocations into `AshAcceptance.AgentRun.Records`, reached
+   by name at run time: this package does not depend on it. Add what the rows do not hold with `evidence_opts/3`
+   (`checks:`, `changes:`, `tree:`); run those checks yourself, outside the agent's tools.
+3. A verdict entry is `%{"id", "version", "verdict", "reasons", "stage"}`, with the acceptance verdict vocabulary
+   (`AshAgent.Mission.Verdict`). Anything outside it, an error or a raise is `insufficient`: never a pass.
+
 ## `AshAgent.FailureClass` (a protocol)
 
 ```elixir
@@ -149,3 +171,25 @@ end
    `:uncertain`, never `:succeeded`.
 7. Keep sealed content out of entries: no arguments, results, messages or judged text in `summary`. Set `recorded?`
    to `false` when the record's content was erased or its telemetry never arrived.
+
+## Lineage of what an agent produced
+
+When an action an agent run calls records something (a finding, a judgment, a verification), stamp it with
+`AshAgent.Lineage.from_context(input.context)` (or `changeset.context`). It names the run, step, tool call and
+invocation, or only the run for a direct governed read, and is `nil` outside an agent run. Do not parse
+`invocation_key` yourself: its form belongs to the package.
+
+## `AshAgent.VerifyWith.Judge` and `AshAgent.VerifyWith.Recorder`
+
+```elixir
+@callback verify(criterion, evidence, opts) :: {:ok, %{"verdict" => v, "reasons" => [..], "cited" => [..]}} | {:error, term}
+@callback record(entry, Ash.ActionInput.t()) :: any
+```
+
+1. Declare a verifier on the action with `prepare {AshAgent.Preparations.VerifyWith, question: ..., against: [...]}`,
+   not in the action's `run`: it must see the result after the action succeeded.
+2. A judge answers only with the four verdicts. Never return `met` for an answer you could not check: unknown is
+   `insufficient`.
+3. Keep the verifier advisory unless a person or a deterministic check owns the consequence: route low verdicts to a
+   review action rather than failing the action.
+4. Record entries in your own store through a recorder; the package keeps none.

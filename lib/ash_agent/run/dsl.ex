@@ -37,6 +37,22 @@ defmodule AshAgent.Run.Dsl do
       runtime: [
         type: {:behaviour, AshAgent.Runtime},
         doc: "The module implementing `AshAgent.Runtime`: how a step reaches a model."
+      ],
+      mission: [
+        type: :atom,
+        doc: """
+        The host's resource that includes `AshAgent.Mission`. Optional: with it, `start` may
+        name a `mission_id`, and the run is bound to that approved mission. Without it, no run
+        has a mission.
+        """
+      ],
+      done_condition: [
+        type: {:behaviour, AshAgent.Mission.DoneCondition},
+        default: AshAgent.Mission.DoneCondition.Default,
+        doc: """
+        The module implementing `AshAgent.Mission.DoneCondition`: what decides that a run under
+        a mission is done. Read only for runs that have a mission.
+        """
       ]
     ]
   }
@@ -45,7 +61,8 @@ defmodule AshAgent.Run.Dsl do
   The `run` section a host fills on a resource that includes the `AshAgent.Run`
   fragment. The fragment brings this extension with it.
 
-  Every option is required, and checked when the resource compiles. A resource that also
+  `agent_version`, `step`, `invocation` and `runtime` are required, and checked when the
+  resource compiles; `mission` and `done_condition` are optional. A resource that also
   uses `AshOban` must declare a trigger named `:step` running the `:step` action and one
   named `:recover` running the `:recover` action; see `usage-rules/triggers.md`.
 

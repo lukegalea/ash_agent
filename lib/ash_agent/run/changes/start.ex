@@ -21,6 +21,16 @@ defmodule AshAgent.Run.Changes.Start do
   where it decides whether the actor may start this agent at all: a refusal is an
   `AshAgent.Invocation.NoPrincipal` (forbidden), and no run is written.
 
+  ## A run under a mission
+
+  A run that names a `mission_id` (the host's `AshAgent.Mission` resource, named in its
+  `run` section) is bound to it first. The mission is read as the actor, its approval must
+  still hold (`AshAgent.Mission.Approval.current?/1`), and it must be for the agent asked
+  for. The run then pins the mission's version (live or not, and whatever the release
+  pins), takes the mission's `criteria_lock` and its envelope's meters (`envelope`), its
+  subject when the run names none, and the earlier of the version's and the mission's
+  deadlines.
+
   The host is also told the run's `mode` (as `:mode` in the context it is given): a run
   that is not live may execute as someone else, such as an evaluation principal.
 
@@ -53,6 +63,7 @@ defmodule AshAgent.Run.Changes.Start do
   def change(changeset, _opts, context) do
     changeset
     |> default_key()
+    |> bind_mission(context)
     |> read_subject(context)
     |> Ash.Changeset.before_action(&pin(&1, context))
     |> Ash.Changeset.after_action(&Enqueue.step/2)
@@ -94,13 +105,14 @@ defmodule AshAgent.Run.Changes.Start do
          :ok <- variables(changeset, version),
          {:ok, principal} <- principal(changeset, version, context) do
       limits = stringify(version.limits || %{})
+      mission = mission(changeset)
 
       Ash.Changeset.force_change_attributes(changeset, %{
         agent_key: version.key,
         agent_version_id: version.id,
         executing_principal: principal,
         budget_limit: limits["token_budget"],
-        deadline_at: deadline(limits["deadline"])
+        deadline_at: deadline(earliest(limits["deadline"], mission && mission.deadline))
       })
     else
       {:error, error} -> Ash.Changeset.add_error(changeset, error)
@@ -110,11 +122,116 @@ defmodule AshAgent.Run.Changes.Start do
   defp live?(changeset), do: Ash.Changeset.get_attribute(changeset, :mode) == :live
 
   defp version(changeset, key) do
-    case Ash.Changeset.get_argument(changeset, :agent_version_id) do
-      nil -> released_or_latest(changeset, key)
-      id -> named(changeset, key, id)
+    case {mission(changeset), Ash.Changeset.get_argument(changeset, :agent_version_id)} do
+      {nil, nil} -> released_or_latest(changeset, key)
+      {nil, id} -> named(changeset, key, id)
+      {mission, _ignored} -> mission_version(changeset, key, mission)
     end
   end
+
+  # --- the mission ----------------------------------------------------------
+
+  # A run that names a mission is bound to it before anything else: the mission is read
+  # as the actor (one the actor cannot read is refused like one that does not exist), its
+  # approval must still hold, and it must be a mission for the agent asked for. The run
+  # takes the mission's criteria lock, its envelope's meters and, when it names none, its
+  # subject; `pin` then pins the mission's version and the earlier of the two deadlines.
+  defp bind_mission(changeset, context) do
+    case Ash.Changeset.get_attribute(changeset, :mission_id) do
+      nil -> changeset
+      id -> bind_mission(changeset, context, Info.mission(changeset.resource), id)
+    end
+  end
+
+  defp bind_mission(changeset, _context, nil, _id) do
+    Ash.Changeset.add_error(changeset,
+      field: :mission_id,
+      message: "this run resource names no mission resource"
+    )
+  end
+
+  defp bind_mission(changeset, context, resource, id) do
+    key = Ash.Changeset.get_argument(changeset, :agent)
+
+    case Ash.get(
+           resource,
+           id,
+           Ash.Context.to_opts(context, tenant: changeset.tenant, not_found_error?: false)
+         ) do
+      {:ok, nil} ->
+        Ash.Changeset.add_error(changeset, field: :mission_id, message: "no such mission")
+
+      {:ok, mission} ->
+        cond do
+          not AshAgent.Mission.Approval.current?(mission) ->
+            Ash.Changeset.add_error(changeset,
+              field: :mission_id,
+              message: "the mission is not approved, or its approval no longer holds"
+            )
+
+          mission.agent_key != key ->
+            Ash.Changeset.add_error(changeset,
+              field: :mission_id,
+              message: "the mission is for #{mission.agent_key}, not #{key}"
+            )
+
+          true ->
+            changeset
+            |> Ash.Changeset.set_context(%{ash_agent_mission: mission})
+            |> Ash.Changeset.force_change_attributes(
+              %{criteria_lock: mission.criteria_lock, envelope: envelope(mission)}
+              |> Map.merge(mission_subject(changeset, mission))
+            )
+        end
+
+      {:error, error} ->
+        Ash.Changeset.add_error(changeset, error)
+    end
+  end
+
+  defp mission(changeset), do: changeset.context[:ash_agent_mission]
+
+  defp mission_subject(changeset, mission) do
+    if is_nil(Ash.Changeset.get_attribute(changeset, :subject_id)) and
+         not is_nil(mission.subject_id),
+       do: %{subject_type: mission.subject_type, subject_id: mission.subject_id},
+       else: %{}
+  end
+
+  defp envelope(mission) do
+    %{
+      "prompt_tokens" => mission.max_prompt_tokens,
+      "output_tokens" => mission.max_output_tokens,
+      "tool_calls" => mission.max_tool_calls
+    }
+    |> Map.reject(fn {_meter, limit} -> is_nil(limit) end)
+  end
+
+  # The version the mission was approved for: a live run under a mission pins it even when
+  # it is not the latest published one; `check_pinned` still refuses a draft for a live run.
+  defp mission_version(changeset, key, mission) do
+    case changeset.resource
+         |> Info.agent_version()
+         |> Ash.get(mission.agent_version_id,
+           tenant: changeset.tenant,
+           authorize?: false,
+           not_found_error?: false
+         ) do
+      {:ok, %{key: ^key} = version} ->
+        {:ok, version}
+
+      _gone ->
+        {:error,
+         Ash.Error.Changes.InvalidAttribute.exception(
+           field: :mission_id,
+           message: "the mission's agent version of #{key} does not exist"
+         )}
+    end
+  end
+
+  defp earliest(nil, other), do: other
+  defp earliest(one, nil), do: one
+  defp earliest(one, other), do: min(one, other)
 
   # A live run starts on what the active release pins, so a version published after it is
   # not live until a release promotes it. A run that is not live measures the latest
