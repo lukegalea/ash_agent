@@ -213,6 +213,13 @@ defmodule AshAgent.OpenLineage do
       )
 
       :error
+  catch
+    kind, value ->
+      Logger.warning(
+        "open lineage emitter failed: #{inspect(kind)} #{inspect(value)}; event not emitted"
+      )
+
+      :error
   end
 
   # A configured value that is not an emitter is a host mistake. It must not
