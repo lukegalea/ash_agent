@@ -148,8 +148,18 @@ defmodule AshAgent.OpenLineageTest do
           actor: nurse
         )
 
+      clinician =
+        Domain.register_clinician!(%{
+          name: "SYNTHETIC Dana Reyes",
+          license_number: "RN-#{System.unique_integer([:positive])}"
+        })
+
+      # A subject sets its own `ash_agent` context; the invocation lineage stays.
       child =
-        Domain.start_run!(@agent, "SYNTHETIC: a child run",
+        Domain.start_run!(
+          @agent,
+          "SYNTHETIC: a child run",
+          %{subject_type: "AshAgent.Test.Clinician", subject_id: clinician.id},
           actor: nurse,
           context: %{ash_agent: %{invocation_id: invitation.id}}
         )
@@ -163,7 +173,12 @@ defmodule AshAgent.OpenLineageTest do
       assert facet["job"] == %{"namespace" => "ash_agent", "name" => @read}
       assert facet["_producer"] == OpenLineage.producer()
 
-      refute_content(event, ["SYNTHETIC: a child run", nurse.id])
+      refute_content(event, [
+        "SYNTHETIC: a child run",
+        "SYNTHETIC Dana Reyes",
+        clinician.id,
+        nurse.id
+      ])
     end
   end
 
