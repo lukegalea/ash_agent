@@ -178,6 +178,10 @@ defmodule AshAgent.Run do
     end
   end
 
+  changes do
+    change AshAgent.OpenLineage.Change, on: [:create, :update]
+  end
+
   actions do
     defaults [:read]
 
