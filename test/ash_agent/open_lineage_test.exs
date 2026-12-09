@@ -109,6 +109,21 @@ defmodule AshAgent.OpenLineageTest do
       refute OpenLineage.configured?()
       assert OpenLineage.emit(%{"eventType" => "START"}) == :none
     end
+
+    test "a host's own update action on the run resource is unchanged", %{nurse: nurse} do
+      # This action is the host's, with the package's defaults: at least one action on
+      # the run resource requires atomic execution unless every change supports it, and
+      # an adapter that is off must not decide that for the host.
+      run = start!(nurse)
+
+      assert {:ok, updated} =
+               Domain.get_run!(run.id)
+               |> Ash.Changeset.for_update(:stamp_origin, %{origin: :assistant})
+               |> Ash.update(actor: machinery())
+
+      assert updated.origin == :assistant
+      assert events() == []
+    end
   end
 
   describe "START" do
@@ -170,7 +185,14 @@ defmodule AshAgent.OpenLineageTest do
 
       assert %{"parent" => facet} = event["run"]["facets"]
       assert facet["run"] == %{"runId" => parent.id}
-      assert facet["job"] == %{"namespace" => "ash_agent", "name" => @read}
+      # The parent job is the parent run's job, exactly as its own events name it,
+      # never the invocation's target: one run must not appear under two job names.
+      assert facet["job"] == %{
+               "namespace" => parent_event["job"]["namespace"],
+               "name" => parent_event["job"]["name"]
+             }
+
+      assert facet["job"]["name"] == @agent
       assert facet["_producer"] == OpenLineage.producer()
 
       refute_content(event, [
@@ -289,6 +311,22 @@ defmodule AshAgent.OpenLineageTest do
         end)
 
       assert log =~ "open lineage emitter raised"
+    end
+
+    test "that throws or exits is contained, and does not change the run's write", %{nurse: nurse} do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Application.put_env(:ash_agent, :open_lineage, fn _event -> throw(:sink_down) end)
+          run = start!(nurse)
+          assert run.status == :queued
+          assert OpenLineage.emit(%{"eventType" => "START"}) == :error
+
+          Application.put_env(:ash_agent, :open_lineage, fn _event -> exit(:sink_down) end)
+          assert OpenLineage.emit(%{"eventType" => "START"}) == :error
+          assert Domain.get_run!(run.id).status == :queued
+        end)
+
+      assert log =~ "open lineage emitter failed"
     end
 
     test "that is misconfigured is logged and drops the event" do

@@ -63,10 +63,11 @@ defmodule AshAgent.OpenLineage do
   A run started by an invocation's target (`AshAgent.Invocation.Executor` hands
   it `context.ash_agent`) is a child of that invocation's run. Its `START`
   carries the OpenLineage parent facet: the parent invocation's `run_id` as the
-  parent run, and the invocation's target as the parent job. The lineage
-  columns the invocation already records are the whole source; nothing is
-  parsed out of a key, and a start outside an invocation has no parent and no
-  facet.
+  parent run, and that parent run's `agent_key` as the parent job — the same
+  job name the parent run's own events carry, so one run never appears under
+  two names. The lineage columns the invocation already records are the whole
+  source; nothing is parsed out of a key, and a start outside an invocation has
+  no parent and no facet.
   """
 
   require Logger

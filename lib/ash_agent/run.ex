@@ -181,7 +181,12 @@ defmodule AshAgent.Run do
   end
 
   changes do
-    change AshAgent.OpenLineage.Change, on: [:create, :update]
+    # A run's `START`: any create of the run resource, since a create is the start of
+    # a run. The terminal events are attached per update action that can end one
+    # (`claim_step`, `record_step`, `request_cancel`, `decide`), never globally: this
+    # change does not implement `atomic/3`, and a global one would refuse every host
+    # update action on this resource that requires atomic execution, emitter or not.
+    change AshAgent.OpenLineage.Change, on: [:create]
   end
 
   actions do
@@ -233,6 +238,7 @@ defmodule AshAgent.Run do
       change filter(expr(status in [:queued, :waiting]))
       change optimistic_lock(:lease_epoch)
       change AshAgent.Run.Changes.ClaimStep
+      change AshAgent.OpenLineage.Change
     end
 
     update :record_step do
@@ -308,6 +314,7 @@ defmodule AshAgent.Run do
 
       change filter(expr(status == :running and lease_epoch == ^arg(:epoch)))
       change AshAgent.Run.Changes.RecordStep
+      change AshAgent.OpenLineage.Change
     end
 
     update :recover do
@@ -388,6 +395,7 @@ defmodule AshAgent.Run do
       change set_attribute(:lease_expires_at, nil)
       change set_attribute(:blocked_on, nil)
       change AshAgent.Run.Changes.CancelInvocations
+      change AshAgent.OpenLineage.Change
     end
 
     update :decide do
@@ -413,6 +421,7 @@ defmodule AshAgent.Run do
 
       change filter(expr(status == :waiting and blocked_on == :review))
       change AshAgent.Run.Changes.Decide
+      change AshAgent.OpenLineage.Change
     end
 
     update :extend_envelope do
