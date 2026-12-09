@@ -77,7 +77,9 @@ defmodule AshAgent.Run do
        reads and was stopped by its iteration limit is queued for the next step; a
        final answer is cast to the version's `output_type` and completes the run. An
        answer that does not cast gets a repair turn, up to the version's `max_repairs`,
-       after which the run fails as `:rejected`.
+       after which the run fails as `:rejected`. A turn with no text and no tool call is not
+       an answer: the call is made again on the same budget, and past it the run fails as
+       `:rejected` with `"empty_turn"`.
 
   A tool call that is not an in-loop read never runs in the loop: its effect runs once,
   as an invocation, and a step repeated after a worker died reads the invocation's

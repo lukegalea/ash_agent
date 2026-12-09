@@ -15,6 +15,10 @@ defmodule AshAgent.Invocation.Actions.Invoke do
   key's identity. Each loser reads the key again, now committed, and applies the same
   comparison, so it returns the winner's row or a conflict.
 
+  `reason` is not part of a request's identity. A repeat request with different wording
+  (or none) is the same request: it returns the existing row, which keeps the reason it
+  was first given.
+
   The read by key is not authorized: it is the action's own bookkeeping, and the row it
   finds is returned only to a caller with the same principal, which for an automation
   principal includes the person it acts for and its agent.
@@ -36,7 +40,8 @@ defmodule AshAgent.Invocation.Actions.Invoke do
       target: input.arguments.target,
       args: Map.get(input.arguments, :args) || %{},
       key: Map.get(input.arguments, :key) || "direct:" <> Ash.UUID.generate(),
-      parent: Map.get(input.arguments, :parent)
+      parent: Map.get(input.arguments, :parent),
+      reason: Map.get(input.arguments, :reason)
     }
 
     with {:ok, lineage} <- lineage(request.parent),
@@ -57,7 +62,8 @@ defmodule AshAgent.Invocation.Actions.Invoke do
         target: request.target,
         args: request.args,
         invocation_key: request.key,
-        parent: request.parent
+        parent: request.parent,
+        reason: request.reason
       },
       opts
     )

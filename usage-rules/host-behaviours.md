@@ -178,3 +178,18 @@ When an action an agent run calls records something (a finding, a judgment, a ve
 `AshAgent.Lineage.from_context(input.context)` (or `changeset.context`). It names the run, step, tool call and
 invocation, or only the run for a direct governed read, and is `nil` outside an agent run. Do not parse
 `invocation_key` yourself: its form belongs to the package.
+
+## `AshAgent.VerifyWith.Judge` and `AshAgent.VerifyWith.Recorder`
+
+```elixir
+@callback verify(criterion, evidence, opts) :: {:ok, %{"verdict" => v, "reasons" => [..], "cited" => [..]}} | {:error, term}
+@callback record(entry, Ash.ActionInput.t()) :: any
+```
+
+1. Declare a verifier on the action with `prepare {AshAgent.Preparations.VerifyWith, question: ..., against: [...]}`,
+   not in the action's `run`: it must see the result after the action succeeded.
+2. A judge answers only with the four verdicts. Never return `met` for an answer you could not check: unknown is
+   `insufficient`.
+3. Keep the verifier advisory unless a person or a deterministic check owns the consequence: route low verdicts to a
+   review action rather than failing the action.
+4. Record entries in your own store through a recorder; the package keeps none.

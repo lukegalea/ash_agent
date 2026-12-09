@@ -100,6 +100,17 @@ Requires Elixir 1.20 or later.
   four eyes with `posture_floor?: true`; the validation verifies the invocation itself, and attaching `Governed`
   would refuse the sole administrator's and an operator's direct changes.
 
+- A model turn with no text and no tool call is no longer read as an answer that does not cast. A request to
+  "answer again with only the answer" tells a model that was still calling tools to stop, and a provider that
+  drops the call it was making returns exactly such a turn (with a finish reason of `tool_calls`; ash_ai's
+  `AshAi.ToolLoop.Result` does not carry the finish reason, so a run cannot tell this from an empty `stop`). The
+  call is now made again on the same repair budget (`max_repairs`), unchanged until the last retry, which adds a
+  note saying the turn had no tool call and no text. Past the budget the run fails as `:rejected` with
+  `error_code: "empty_turn"` instead of `"output_uncastable"`. Each empty turn emits
+  `[:ash_agent, :run, :empty_turn]` with the run's id, what became of it (`:retry`, `:nudge`, `:failed`) and its
+  repair count, and its tokens are counted like any call's. An empty turn can never complete a run, so no run
+  that completed before is affected; a text answer that does not cast is repaired as before.
+
 ### Features:
 
 - OpenLineage run events (`AshAgent.OpenLineage`): a host that configures an emitter
@@ -111,6 +122,13 @@ Requires Elixir 1.20 or later.
   event: no input or answer, instructions, tool arguments or results, principal, tenant or subject.
   With no emitter configured nothing is emitted and nothing fails; an emitter that raises is logged
   and does not change the run's write.
+- A request may say why it is made: `invoke` takes an optional `reason` and `request` accepts one, recorded on the
+  invocation's new `reason` attribute for whoever approves it (hosts generate a migration for the column). It is
+  free text, trimmed, blank read as none, and bounded at `AshAgent.Invocation.reason_max_length/0` (1,000)
+  characters: a longer one is refused on `reason` (`Ash.Error.Action.InvalidArgument` through `invoke`,
+  `InvalidAttribute` through `request`) and nothing is recorded. It is not part of a request's identity: no digest
+  covers it, an approval does not bind it, and a repeat request with the same key and other wording returns the
+  existing row with the reason it was first given. Additive and optional: a request without one is unchanged.
 
 - The verdict event: `[:ash_agent, :mission, :verdict]` (`AshAgent.Mission.Verdict.event/0`) is emitted after a
   run under a mission is moved on its verdict, by its done-condition or by a person's `decide`, with the run's id, its
@@ -137,6 +155,15 @@ Requires Elixir 1.20 or later.
   its criteria lock is not the run's, the run waits on a person instead. The done-condition sees the run with the
   model call that gave the answer counted.
 - A spent meter of a mission's envelope makes the run wait on `:limit` until `extend_envelope`.
+- Extract, then verify (`AshAgent.Preparations.VerifyWith`): a declared verifier question on a generic action,
+  typically a prompt-backed one, judged over the result after the action succeeds and recorded with it. The verdict
+  vocabulary is `met | not_met | review | insufficient`; only `met` passes, and a judge that fails or answers outside
+  the vocabulary is `insufficient`. `on_low` is `:record` (advisory, default), `:flag` (the entry under
+  `:verification` on a map result) or `{:route, action}` (a declared review action); the action is never failed.
+  The judge is a behaviour (`AshAgent.VerifyWith.Judge`); the default judges through `ash_acceptance`'s judged
+  criteria when that package is loaded (it is not a dependency). The host records the entry
+  (`AshAgent.VerifyWith.Recorder`); it carries the calling run's lineage. Telemetry:
+  `[:ash_agent, :verify_with, :verdict]`.
 - `AshAgent.Lineage.from_context/1`: the run, step, tool call and invocation an action was called from, read from
   `context.ash_agent` (an invocation's stored run, step and tool call, or a direct governed read's run id; never a
   run read out of the invocation's key, which a requester chooses). `AshAgent.Invocation.Executor.context/1` now
