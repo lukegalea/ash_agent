@@ -119,7 +119,7 @@ defmodule AshAgent.OpenLineageTest do
       assert {:ok, updated} =
                Domain.get_run!(run.id)
                |> Ash.Changeset.for_update(:stamp_origin, %{origin: :assistant})
-               |> Ash.update(actor: machinery())
+               |> Ash.update(machinery())
 
       assert updated.origin == :assistant
       assert events() == []
