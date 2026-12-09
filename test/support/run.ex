@@ -34,6 +34,17 @@ defmodule AshAgent.Test.Run do
     done_condition(AshAgent.Test.DoneCondition)
   end
 
+  actions do
+    update :stamp_origin do
+      description """
+      A host's own update action on the package's run resource, at the package's defaults:
+      it keeps the atomicity it declares, whatever optional adapters the package attaches.
+      """
+
+      accept [:origin]
+    end
+  end
+
   changes do
     change AshAgent.Test.Run.SeesSubject, on: [:create]
     change optimistic_lock(:revision), on: [:update]

@@ -113,6 +113,15 @@ Requires Elixir 1.20 or later.
 
 ### Features:
 
+- OpenLineage run events (`AshAgent.OpenLineage`): a host that configures an emitter
+  (`config :ash_agent, :open_lineage, ...`, as a module with `emit/1`, an MFA or a one-argument
+  function) is handed an OpenLineage `START` when a run is created, `COMPLETE` when it completes and
+  `FAIL` when it fails or is cancelled. A delegated child's `START` carries the parent run facet, from
+  the invocation the run was started by, and a final event names the run's recorded invocations as
+  input/output datasets by their structural target names. Nothing of the run's content is ever in an
+  event: no input or answer, instructions, tool arguments or results, principal, tenant or subject.
+  With no emitter configured nothing is emitted and nothing fails; an emitter that raises is logged
+  and does not change the run's write.
 - A request may say why it is made: `invoke` takes an optional `reason` and `request` accepts one, recorded on the
   invocation's new `reason` attribute for whoever approves it (hosts generate a migration for the column). It is
   free text, trimmed, blank read as none, and bounded at `AshAgent.Invocation.reason_max_length/0` (1,000)
