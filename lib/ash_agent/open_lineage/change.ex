@@ -53,16 +53,27 @@ defmodule AshAgent.OpenLineage.Change do
   defp emitted(changeset, {:ok, run}) when not is_nil(run) do
     case transition(changeset, Map.get(run, :status)) do
       :start ->
-        OpenLineage.emit(OpenLineage.start(run, parent: parent_of(changeset)))
+        OpenLineage.emit(
+          OpenLineage.start(run,
+            parent: parent_of(changeset),
+            facets: OpenLineage.run_facets(run)
+          )
+        )
 
       :complete ->
-        OpenLineage.emit(OpenLineage.complete(run, datasets(run, changeset)))
+        OpenLineage.emit(
+          OpenLineage.complete(
+            run,
+            datasets(run, changeset) ++ [facets: OpenLineage.run_facets(run)]
+          )
+        )
 
       :fail ->
         OpenLineage.emit(
           OpenLineage.fail(
             run,
-            datasets(run, changeset) ++ [error_message: error_message(run)]
+            datasets(run, changeset) ++
+              [error_message: error_message(run), facets: OpenLineage.run_facets(run)]
           )
         )
 

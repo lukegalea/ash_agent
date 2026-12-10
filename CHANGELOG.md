@@ -61,6 +61,14 @@ Requires Elixir 1.20 or later.
   `[:ash_agent, :run, :fail_fast]`.
 
 
+### Additions:
+
+- Host run facets: `config :ash_agent, :open_lineage_run_facets` names a provider (a module with
+  `run_facets/1`, an `{module, function}` pair, or a one-argument function) whose map is merged under
+  `run.facets` on every event — `START`, `COMPLETE` and `FAIL`. The package's `parent` facet wins a
+  key clash. A provider that raises, fails or answers with a non-map is logged, and the event goes
+  out without host facets. Facets carry structural names only.
+
 ### Fixes:
 
 - A tool call whose arguments cannot be read no longer fails the run. A governed call whose `input` was a string

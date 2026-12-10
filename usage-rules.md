@@ -36,6 +36,9 @@ declarations; the application turns them into resources.
 4. Do not add a reference to Phoenix, or to any application, to this package. CI fails on one
    (`scripts/check-boundary.sh`).
 5. This package defines no mix tasks.
+6. OpenLineage run facets (`config :ash_agent, :open_lineage_run_facets`) carry structural names
+   only — what a run is about, never its input, its answer or a data value. The package's own
+   `parent` facet wins a key clash with a host's.
 
 ## Sub-rules
 
