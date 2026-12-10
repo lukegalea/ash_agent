@@ -56,7 +56,21 @@ defmodule AshAgent.OpenLineage do
   Nothing else is ever put in an event: not the input or the answer, not the
   instructions, not a tool call's arguments or result, not the executing
   principal, tenant or subject, and no data value of any kind. A value this
-  module does not have is left out, never filled with a placeholder.
+  module does not have is left out, never filled with a placeholder. The one
+  extension is the host's run facets, below, which carry structural names too.
+
+  ## Host run facets
+
+  A host may add facets under `run.facets`, naming a provider with
+  `config :ash_agent, :open_lineage_run_facets`: a module with `run_facets/1`,
+  an `{module, function}` pair, or a one-argument function. It is called with
+  the run for every event, and the map it answers is merged under
+  `run.facets`; the package's `parent` facet wins a key clash. Facets carry
+  structural names only — what the run is about, never its input, its answer
+  or any data value. When no provider is set, when it raises or fails, or when
+  it answers with anything but a map, the event goes out without host facets
+  and the reason is logged: facets decorate an event, they never change a
+  run's write.
 
   ## A delegated child run
 
@@ -88,6 +102,12 @@ defmodule AshAgent.OpenLineage do
   @typedoc "A host-configured sink: a module with `emit/1`, or a function or MFA that takes the event last."
   @type emitter :: module() | {module(), atom(), [term()]} | (event() -> any())
 
+  @typedoc """
+  A host-configured facets provider: a module with `run_facets/1`, an
+  `{module, function}` pair, or a function that takes the run and answers a map.
+  """
+  @type facets_provider :: module() | {module(), atom()} | (Ash.Resource.record() -> map())
+
   @doc "The OpenLineage producer URL every event carries."
   @spec producer() :: String.t()
   def producer, do: @producer
@@ -108,6 +128,10 @@ defmodule AshAgent.OpenLineage do
   @spec emitter() :: emitter() | nil
   def emitter, do: Application.get_env(:ash_agent, :open_lineage)
 
+  @doc "The host's configured facets provider, or nil when it named none."
+  @spec facets_provider() :: facets_provider() | nil
+  def facets_provider, do: Application.get_env(:ash_agent, :open_lineage_run_facets)
+
   @doc """
   Hands `event` to the configured emitter. `:none` when no emitter is configured;
   `:ok` once it was called; `:error` when it raised (which is logged).
@@ -120,6 +144,24 @@ defmodule AshAgent.OpenLineage do
       fun when is_function(fun, 1) -> call(fn -> fun.(event) end)
       module when is_atom(module) -> call(fn -> module.emit(event) end)
       _misconfigured -> misconfigured()
+    end
+  end
+
+  @doc """
+  The host's facets for `run`, from `config :ash_agent, :open_lineage_run_facets`:
+  a module with `run_facets/1`, an `{module, function}` pair, or a one-argument
+  function. `%{}` when none is configured, when the provider raises or fails, or
+  when it answers with anything but a map — each logged as a warning, never
+  raised: facets decorate an event and never change a run's write.
+  """
+  @spec run_facets(Ash.Resource.record()) :: map()
+  def run_facets(run) do
+    case facets_provider() do
+      nil -> %{}
+      {module, function} -> host_facets(fn -> apply(module, function, [run]) end)
+      fun when is_function(fun, 1) -> host_facets(fn -> fun.(run) end)
+      module when is_atom(module) -> host_facets(fn -> module.run_facets(run) end)
+      _misconfigured -> bad_provider()
     end
   end
 
@@ -136,8 +178,10 @@ defmodule AshAgent.OpenLineage do
   def fail(run, opts \\ []), do: event("FAIL", run, opts)
 
   @doc """
-  One event of `type`. `opts`: `:parent` (a `t:parent/0`), `:inputs` and
-  `:outputs` (dataset lists), `:error_message` (on a `FAIL`), and `:event_time`.
+  One event of `type`. `opts`: `:parent` (a `t:parent/0`), `:facets` (a map
+  merged under `run.facets`, where the package's `parent` facet wins a key
+  clash), `:inputs` and `:outputs` (dataset lists), `:error_message` (on a
+  `FAIL`), and `:event_time`.
   """
   @spec event(String.t(), Ash.Resource.record(), keyword()) :: event()
   def event(type, run, opts \\ []) do
@@ -146,7 +190,7 @@ defmodule AshAgent.OpenLineage do
       "eventTime" => time(opts[:event_time]),
       "producer" => @producer,
       "schemaURL" => @schema_url,
-      "run" => %{"runId" => to_string(run.id), "facets" => facets(opts[:parent])},
+      "run" => %{"runId" => to_string(run.id), "facets" => facets(opts[:facets], opts[:parent])},
       "job" => %{"namespace" => @namespace, "name" => run.agent_key, "facets" => %{}},
       "inputs" => opts[:inputs] || [],
       "outputs" => opts[:outputs] || []
@@ -195,11 +239,53 @@ defmodule AshAgent.OpenLineage do
 
   defp dataset(name), do: %{"namespace" => @namespace, "name" => name, "facets" => %{}}
 
-  defp facets(%{run_id: run_id, job_name: job_name})
+  # The event's facets: the host's map, with the package's parent facet over it,
+  # so one parent run is named by one facet whatever the host provides.
+  defp facets(host, parent), do: Map.merge(host || %{}, parent_facets(parent))
+
+  defp parent_facets(%{run_id: run_id, job_name: job_name})
        when is_binary(run_id) and is_binary(job_name),
        do: %{"parent" => parent_facet(run_id, job_name)}
 
-  defp facets(_none), do: %{}
+  defp parent_facets(_none), do: %{}
+
+  defp host_facets(call) do
+    case call.() do
+      facets when is_map(facets) ->
+        facets
+
+      other ->
+        Logger.warning(
+          "open lineage run facets provider returned a non-map: #{inspect(other)}; facets dropped"
+        )
+
+        %{}
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "open lineage run facets provider raised: #{inspect(error.__struct__)}; facets dropped"
+      )
+
+      %{}
+  catch
+    kind, value ->
+      Logger.warning(
+        "open lineage run facets provider failed: #{inspect(kind)} #{inspect(value)}; facets dropped"
+      )
+
+      %{}
+  end
+
+  # A configured value that is not a facets provider is a host mistake. It must
+  # not change a run's write, so the facets are dropped and the reason logged.
+  defp bad_provider do
+    Logger.warning(
+      "open lineage run facets provider is not a module, function or pair; facets dropped"
+    )
+
+    %{}
+  end
 
   defp time(nil), do: DateTime.utc_now() |> DateTime.to_iso8601()
   defp time(%DateTime{} = at), do: DateTime.to_iso8601(at)

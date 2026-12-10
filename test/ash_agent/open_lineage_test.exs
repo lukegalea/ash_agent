@@ -22,11 +22,13 @@ defmodule AshAgent.OpenLineageTest do
   setup do
     on_exit(fn ->
       Application.delete_env(:ash_agent, :open_lineage)
+      Application.delete_env(:ash_agent, :open_lineage_run_facets)
       Application.delete_env(:ash_agent, :check_reader_output)
       ExecutionIdentity.restore()
     end)
 
     Application.delete_env(:ash_agent, :open_lineage)
+    Application.delete_env(:ash_agent, :open_lineage_run_facets)
     ScriptedModel.script!([])
     nurse = %{id: "nurse-#{System.unique_integer([:positive])}"}
     ExecutionIdentity.grant_start(nurse.id, @agent)
@@ -358,6 +360,127 @@ defmodule AshAgent.OpenLineageTest do
       assert output["name"] == @record
     end
   end
+
+  describe "host run facets" do
+    test "a provider's facets are on START, COMPLETE and FAIL", %{nurse: nurse} do
+      emitter!()
+
+      Application.put_env(:ash_agent, :open_lineage_run_facets, fn _run ->
+        %{"team" => %{"name" => "synthetic"}}
+      end)
+
+      ScriptedModel.script!([{:text, @output}])
+      run = start!(nurse)
+      start_event = only_event()
+      assert start_event["eventType"] == "START"
+      assert start_event["run"]["facets"]["team"] == %{"name" => "synthetic"}
+
+      assert {:ok, :completed} = step(run)
+      complete_event = only_event()
+      assert complete_event["eventType"] == "COMPLETE"
+      assert complete_event["run"]["facets"]["team"] == %{"name" => "synthetic"}
+
+      # A run that fails carries them too.
+      Application.put_env(:ash_agent, :check_reader_output, :integer)
+      ScriptedModel.script!([{:text, "many"}, {:text, "still many"}])
+      failed_run = start!(nurse)
+      assert [%{"eventType" => "START"}] = events()
+      assert {:ok, :queued} = step(failed_run)
+      assert {:ok, :failed} = step(reload(failed_run))
+
+      fail_event = only_event()
+      assert fail_event["eventType"] == "FAIL"
+      assert fail_event["run"]["facets"]["team"] == %{"name" => "synthetic"}
+      refute_content(fail_event, ["many", "still many", nurse.id])
+    end
+
+    test "with no provider, events carry no host facets", %{nurse: nurse} do
+      emitter!()
+      ScriptedModel.script!([{:text, @output}])
+      run = start!(nurse)
+      assert only_event()["run"]["facets"] == %{}
+      assert OpenLineage.run_facets(run) == %{}
+
+      assert {:ok, :completed} = step(run)
+      assert only_event()["run"]["facets"] == %{}
+    end
+
+    test "the package's parent facet wins a key clash with a provider's" do
+      event =
+        OpenLineage.event("START", %{id: "child-1", agent_key: @agent},
+          parent: %{run_id: "parent-1", job_name: @agent},
+          facets: %{"parent" => %{"run" => %{"runId" => "wrong"}}, "team" => %{"x" => "1"}}
+        )
+
+      assert event["run"]["facets"]["parent"]["run"] == %{"runId" => "parent-1"}
+      assert event["run"]["facets"]["team"] == %{"x" => "1"}
+    end
+
+    test "a provider that raises still lets the event out", %{nurse: nurse} do
+      emitter!()
+
+      Application.put_env(:ash_agent, :open_lineage_run_facets, fn _run ->
+        raise "facets down"
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          ScriptedModel.script!([{:text, @output}])
+          run = start!(nurse)
+          event = only_event()
+          assert event["eventType"] == "START"
+          assert event["run"]["facets"] == %{}
+          assert run.status == :queued
+        end)
+
+      assert log =~ "open lineage run facets"
+    end
+  end
+
+  describe "run_facets/1" do
+    test "reads a module's run_facets/1, a pair and a function" do
+      run = %{id: "run-1", agent_key: @agent}
+
+      Application.put_env(:ash_agent, :open_lineage_run_facets, AshAgent.OpenLineageTest.Facets)
+      assert OpenLineage.run_facets(run) == %{"team" => %{"name" => "synthetic"}}
+
+      Application.put_env(
+        :ash_agent,
+        :open_lineage_run_facets,
+        {AshAgent.OpenLineageTest.Facets, :pair}
+      )
+
+      assert OpenLineage.run_facets(run) == %{"pair" => true}
+
+      Application.put_env(:ash_agent, :open_lineage_run_facets, fn _run -> %{"fun" => true} end)
+      assert OpenLineage.run_facets(run) == %{"fun" => true}
+    end
+
+    test "a provider that fails, returns a non-map, or is misconfigured is logged and drops the facets" do
+      run = %{id: "run-1", agent_key: @agent}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Application.put_env(:ash_agent, :open_lineage_run_facets, fn _ -> throw(:down) end)
+          assert OpenLineage.run_facets(run) == %{}
+
+          Application.put_env(:ash_agent, :open_lineage_run_facets, fn _ -> :not_a_map end)
+          assert OpenLineage.run_facets(run) == %{}
+
+          Application.put_env(:ash_agent, :open_lineage_run_facets, "not a provider")
+          assert OpenLineage.run_facets(run) == %{}
+        end)
+
+      assert log =~ "open lineage run facets"
+    end
+  end
+end
+
+defmodule AshAgent.OpenLineageTest.Facets do
+  @moduledoc false
+
+  def run_facets(_run), do: %{"team" => %{"name" => "synthetic"}}
+  def pair(_run), do: %{"pair" => true}
 end
 
 defmodule AshAgent.OpenLineageTest.Sink do
