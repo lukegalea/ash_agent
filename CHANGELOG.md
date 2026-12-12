@@ -21,6 +21,9 @@ Requires Elixir 1.20 or later.
 - An invocation resource that names its run resource (`run` in its `invocation` section) must attach
   `AshAgent.Run.Changes.Wake` to its updates, or it does not compile. Without it every run's tool call waited for
   the `:step` sweep before the run moved on.
+- The run fragment gains `paused_at`: hosts generate a migration for the column, and say in their policies who may
+  `pause` and `resume` a run. A person holds an unfinished run and lets it go on; a paused run claims no step, whatever
+  wakes it. Both refuse an automation principal and a call from inside an agent's work.
 - The run fragment gains `mission_id`, `criteria_lock`, `envelope`, `prompt_tokens_used`, `output_tokens_used`,
   `self_checked?` and `verdict`, and `blocked_on` takes `:review`: hosts generate a migration for the columns.
 
@@ -71,6 +74,9 @@ Requires Elixir 1.20 or later.
 
 ### Fixes:
 
+- A step whose record met another write of the run (its budget extended while the model was called, on a host that
+  locks every write to a row) was dropped as superseded although its lease still held, and its model call was made
+  again after the lease ran out. The record is now written on the run as it stands; only a lost lease drops it.
 - A tool call whose arguments cannot be read no longer fails the run. A governed call whose `input` was a string
   (or a list, a number, a boolean) became an invocation whose `args` was not a map, so the step's write was refused
   and the whole run failed as `rejected` (`invalid`), with no cause recorded. Such a call is now answered, like a

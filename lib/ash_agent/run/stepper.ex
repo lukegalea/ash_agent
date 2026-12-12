@@ -864,6 +864,13 @@ defmodule AshAgent.Run.Stepper do
     Logger.error("agent run #{run.id}: step write refused: " <> Exception.message(error))
   end
 
+  # A record under the lease is refused as stale for two reasons: another claim holds the
+  # run now, or another write moved the row while the lease stayed ours (a person paused the
+  # run or raised its budget, on a host that locks every write to a row). Only the first
+  # takes the step from this worker. After the second the same record is written on the run
+  # as it now stands, so the model call it holds is neither lost nor made again.
+  @write_attempts 5
+
   # The answer and the verdict that quotes it are stored as text: a NUL the model wrote is
   # shown as `\\u0000` (`AshAgent.Storable`) rather than failing the write.
   defp write(run, input, opts) do
@@ -872,9 +879,34 @@ defmodule AshAgent.Run.Stepper do
         if Map.has_key?(acc, key), do: Map.update!(acc, key, &AshAgent.Storable.mark/1), else: acc
       end)
 
+    write(run, input, opts, @write_attempts)
+  end
+
+  defp write(run, input, opts, attempts) do
     run
     |> Ash.Changeset.for_update(:record_step, Map.put(input, :epoch, run.lease_epoch), opts)
     |> Ash.update()
+    |> case do
+      {:error, error} when attempts > 1 ->
+        with true <- stale?(error), {:ok, current} <- still_held(run, opts) do
+          write(current, input, opts, attempts - 1)
+        else
+          _lost_or_refused -> {:error, error}
+        end
+
+      result ->
+        result
+    end
+  end
+
+  defp still_held(%resource{} = run, opts) do
+    case Ash.get(resource, run.id, opts) do
+      {:ok, %{status: :running, lease_epoch: epoch} = current} when epoch == run.lease_epoch ->
+        {:ok, %{current | __metadata__: Map.merge(current.__metadata__, run.__metadata__)}}
+
+      _taken_or_unreadable ->
+        :lost
+    end
   end
 
   defp fail_with(run, error, opts) do
@@ -978,6 +1010,10 @@ defmodule AshAgent.Run.Stepper do
 
   # A write that matched no row: the epoch or the journal moved on, the run was
   # cancelled, or another claim took it.
+  defp stale?(%Ash.Error.Changes.StaleRecord{}), do: true
+  defp stale?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &stale?/1)
+  defp stale?(_error), do: false
+
   defp lost?(%Ash.Error.Changes.StaleRecord{}), do: true
 
   defp lost?(%Ash.Error.Changes.InvalidAttribute{field: field})

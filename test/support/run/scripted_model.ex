@@ -12,7 +12,8 @@ defmodule AshAgent.Test.ScriptedModel do
       finish reason (a provider that dropped the call it was making, say);
     * `{:error, reason}`: the call fails to open;
     * `{:die, reason}`: the calling process exits with `reason`, as a worker killed
-      during its model call.
+      during its model call;
+    * `{:during, fun, reply}`: `fun` runs while the call is open, then the model replies.
 
   The script and the requests live in a named Agent, so a step in another process reads
   the same one. Synthetic text only; nothing reaches a network.
@@ -67,6 +68,11 @@ defmodule AshAgent.Test.ScriptedModel do
 
   defp respond({:error, reason}, _model, _messages), do: {:error, reason}
   defp respond({:die, reason}, _model, _messages), do: exit(reason)
+
+  defp respond({:during, fun, reply}, model, messages) do
+    fun.()
+    respond(reply, model, messages)
+  end
 
   defp respond({:tools, calls}, model, messages) do
     calls
