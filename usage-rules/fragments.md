@@ -395,6 +395,54 @@ end
 | Sealing | `input`, `output` and `parts`, under the run's subject's key when it names one |
 | `AshAgent.Runtime` | The model, and the guarded transport that records each call |
 
+## `AshAgent.Delegation`
+
+Opt-in, beside `AshAgent.Run` on the same resource. A run whose agent holds the target `MyClinic.Execution.Run.delegate`
+may start a child run of another agent, with some of its own tools and a share of its budget, and reads its report as
+the call's result.
+
+```elixir
+defmodule MyClinic.Execution.Run do
+  use MyClinic.Resource,
+    domain: MyClinic.Execution,
+    extensions: [AshOban, AshAgent.Effects],
+    fragments: [AshAgent.Run, AshAgent.Delegation]
+
+  effects do
+    action :delegate, kind: :execute, destructive?: false, open_world?: false, intent: :execute
+  end
+end
+```
+
+### Rules
+
+1. A child can do less than its parent, never more: its tools must be in both agents' toolsets, it runs as the same
+   principal (or an automation for the same person), about the same subject, inside the mission's
+   `write_scope["actions"]`. Asking for more is refused, with the reason as the call's error code.
+2. One level. A child delegates again only when its published version holds nothing but `delegate` and in-loop reads,
+   and then only to a child that reads.
+3. A grant is at most 40% of what is free of each meter, and the parent keeps at least 40% of what is unspent. A run
+   with no limit on a meter cannot delegate. `extend` refuses a child.
+4. `budget_spent` of a run includes its children; `prompt_tokens_used`, `output_tokens_used` and `tool_call_count` are
+   its own. Do not sum `budget_spent` over a tree.
+5. The answer of a child is a report (`AshAgent.Delegation.Report`), whatever its version's `output_type`. Only the
+   envelope status `succeeded` is a success.
+6. An approval of the `delegate` call approves starting the child and nothing it does.
+7. A run that ends cancels its children. A paused run holds them. A child's own pause is its own.
+8. Name the arguments of a `delegate` call as content when you seal an invocation's `args`: `task` is the parent's
+   text.
+
+### What you add on the resource
+
+| You add | Why |
+|---|---|
+| The effects of `delegate` | Required at compile time, `open_world?: false`. An `approval` there asks a person before a child starts |
+| A migration | `parent_run_id`, `root_run_id`, `delegated_by_id` (unique), `delegation`, `delegated` |
+| Policies | `delegate` for whoever an agent may run as, as any governed target; `hold_grant` and `settle_grant` for no one: the package writes them itself |
+| Start grants | The parent's person needs one for each agent their agent may start |
+| An ash_ai tool for `delegate` | Optional: a name and description of your own. Without one the default name is used |
+| `AshAgent.Run.Changes.Wake` on the invocation resource | Already required: it also ends a child whose invocation was closed |
+
 ## `AshAgent.Mission`
 
 A mission is the goal-bound unit of agent work: a goal held as acceptance criteria (with their lock), an envelope of
