@@ -70,6 +70,8 @@ defmodule AshAgent.Test.Domain do
       define :settle_budget, action: :settle
       define :extend_run, action: :extend, args: [:tokens]
       define :request_run_cancel, action: :request_cancel
+      define :pause_run, action: :pause
+      define :resume_run, action: :resume
       define :decide_run, action: :decide, args: [:decision]
       define :extend_run_envelope, action: :extend_envelope
       define :step_run, action: :step, args: [:primary_key]

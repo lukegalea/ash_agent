@@ -106,9 +106,34 @@ defmodule AshAgent.Run do
     * `decide` (update): a person accepts, repairs or rejects a run waiting on `:review`.
     * `extend_envelope` (update): raises a mission run's envelope meters; a run waiting on one is
       queued again.
+    * `pause`, `resume` (update): a person holds an unfinished run, and lets it go on. A
+      paused run claims no step ("A paused run", below).
     * `request_cancel` (update): cancels a run that has not finished. Its tool calls'
       invocations that have not started are cancelled with it; one that is executing
       keeps running and records the request. Nothing done is undone.
+
+  ## A paused run
+
+  `pause` sets `paused_at` on a run that has not finished, and `resume` clears it. While it
+  is set the run claims no step: `needs_step` is false, so no trigger, sweep or wake-up
+  finds it, and `claim_step`'s own update is filtered on it, so a claim racing a pause
+  takes the step before the pause or not at all. The status is untouched, so everything
+  else goes on as it would:
+
+    * a step that was already claimed is finished and recorded. Its model call is made and
+      paid for; what it leaves to do waits;
+    * the run's tool calls are not held. One that was asked for before the pause, or by the
+      step in flight, is approved, run or refused as ever, and its result waits for the run;
+    * a worker that died is recovered: the run is queued again, and still paused;
+    * the deadline keeps running, as the version or the mission set it. A run resumed past
+      it fails as `:timeout` at its next claim;
+    * extending its budget or its envelope, deciding its review and cancelling it are all
+      possible, and none of them resumes it.
+
+  Both are for a person acting as themselves (`AshAgent.Mission.Person`): an automation
+  principal, or a call from inside an agent's work, is refused. Who may is the host's
+  policy. Pausing a paused run, resuming a run that is not paused, and either on a finished
+  run are refused and change nothing, so `paused_at` is when it was first paused.
 
   ## A run under a mission
 
@@ -139,8 +164,8 @@ defmodule AshAgent.Run do
   included, by `agent_version_id`: this is how a prompt is tried on the cases it will
   be judged by, before it is published. A live run never does.
 
-  `needs_step` is a calculation, not a counter: a run is `queued`, or `waiting` on
-  `:tools` with none of its invocations still open. Every invocation that finishes can
+  `needs_step` is a calculation, not a counter: a run that is not paused is `queued`, or
+  `waiting` on `:tools` with none of its invocations still open. Every invocation that finishes can
   wake the run (`AshAgent.Run.Changes.Wake`, which the host attaches to its invocation
   resource), and the `:step` sweep picks up any run whose wake-up was lost.
 
@@ -235,7 +260,7 @@ defmodule AshAgent.Run do
         constraints min: 0
       end
 
-      change filter(expr(status in [:queued, :waiting]))
+      change filter(expr(status in [:queued, :waiting] and is_nil(paused_at)))
       change optimistic_lock(:lease_epoch)
       change AshAgent.Run.Changes.ClaimStep
       change AshAgent.OpenLineage.Change
@@ -382,6 +407,29 @@ defmodule AshAgent.Run do
 
       change optimistic_lock(:budget_lock)
       change AshAgent.Run.Changes.Extend
+    end
+
+    update :pause do
+      description """
+      Pause a run that has not finished: it takes no further step until a person resumes it.
+      A step it is taking now is finished, and tool calls it has asked for are not held.
+      """
+
+      accept []
+      require_atomic? false
+
+      change filter(expr(status in [:queued, :running, :waiting] and is_nil(paused_at)))
+      change {AshAgent.Run.Changes.Hold, act: :pause}
+    end
+
+    update :resume do
+      description "Let a paused run go on from where it stands."
+      accept []
+      require_atomic? false
+
+      change filter(expr(status in [:queued, :running, :waiting] and not is_nil(paused_at)))
+      change {AshAgent.Run.Changes.Hold, act: :resume}
+      change AshAgent.Run.Changes.EnqueueStep
     end
 
     update :request_cancel do
@@ -647,6 +695,15 @@ defmodule AshAgent.Run do
 
     attribute :lease_expires_at, :utc_datetime_usec, public?: true
     attribute :cancel_requested_at, :utc_datetime_usec, public?: true
+
+    attribute :paused_at, :utc_datetime_usec do
+      public? true
+      writable? false
+
+      description """
+      When a person paused the run. While it is set, a run that has not finished claims no step.
+      """
+    end
 
     attribute :output, :map do
       public? true

@@ -3,8 +3,8 @@
 
 defmodule AshAgent.Mission.Person do
   @moduledoc """
-  The person-only acts of mission work: approving a mission, deciding a run that waits on
-  review, and extending a mission run's envelope.
+  The person-only acts on agent work: approving a mission, deciding a run that waits on
+  review, extending a mission run's envelope, and pausing or resuming any run.
 
   Only a person acting as themselves may do them. The host's
   `c:AshAgent.ExecutionIdentity.principal_for/2` must name the actor a `:person` principal;

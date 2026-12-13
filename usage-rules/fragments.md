@@ -377,13 +377,18 @@ end
     nothing) has succeeded and answered it: the answer is content the host did not write. In-loop reads and writes
     that stay inside never taint it. It is set once and never cleared, and nothing here enforces it: a host reports it
     (an evaluation's injection lane) or admits on it. Hosts generate a migration for the column.
+14. `pause` holds a run that has not finished (`paused_at`) and `resume` lets it go on. Both are for a person acting as
+    themselves. A paused run claims no step, whatever finds it (a job, the sweep, a wake-up, `recover`, `extend`). A
+    step already claimed is finished and recorded, the run's tool calls are not held, and its deadline keeps running.
+    Pausing twice, resuming a run that is not paused, and either on a finished run are refused and change nothing.
+    Who may is your policy. Hosts generate a migration for the column.
 
 ### What you add on the resources
 
 | You add | Why |
 |---|---|
 | Tenancy and ownership | A run is the requester's; copy its owner onto each step so the same grants read both |
-| Policies | Who may start (a person, for themselves), read, cancel and `extend`; the machinery actions (`reserve` and `settle` among them) for the job runner only |
+| Policies | Who may start (a person, for themselves), read, cancel, `pause`, `resume` and `extend`; the machinery actions (`reserve` and `settle` among them) for the job runner only |
 | The `:step` and `:recover` triggers | triggers.md |
 | `Wake` on the invocation resource | A finished tool call enqueues its run's step |
 | A check that a tool call's parent run is the requester's | `invoke` records whatever `parent` it is given |
