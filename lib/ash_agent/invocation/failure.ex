@@ -75,6 +75,16 @@ defmodule AshAgent.Invocation.Failure do
   end
 
   @doc """
+  The reason in words that goes with the classification of `error`: the `reason` of the first
+  `AshAgent.BusinessError` in the tree, or nil. It is content, not a code: it is stored with the
+  row's arguments (`rejection_details`) and nowhere else.
+  """
+  @spec reason(term()) :: String.t() | nil
+  def reason(%BusinessError{reason: reason}) when is_binary(reason), do: reason
+  def reason(%BusinessError{}), do: nil
+  def reason(error), do: error |> children() |> Enum.find_value(&reason/1)
+
+  @doc """
   What happens next to a row whose attempt `attempt` (counted from 1) failed with
   `classified`: `:fail`, `{:retry, delay_ms}` or `:unknown`. `effects` is the row's
   effects snapshot.

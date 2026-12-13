@@ -85,7 +85,7 @@ defmodule AshAgent.Run.ToolArgumentsTest do
       assert %{"error" => "not run: rejected", "code" => code, "errors" => [error]} =
                refusal(second, "call_bad")
 
-      assert code =~ "invalid_arguments"
+      assert code == "invalid_arguments"
       assert error["path"] == "input"
       assert error["message"] =~ "not valid JSON"
       assert error["message"] =~ "Resend `input` as a JSON object"
@@ -508,15 +508,12 @@ defmodule AshAgent.Run.ToolArgumentsTest do
     test "refusal/1 reads like a request the invocation itself refused" do
       assert %{
                "error" => "not run: rejected",
-               "code" => "invalid_arguments: one two",
+               "code" => "invalid_arguments",
                "errors" => [
                  %{"path" => "input", "message" => "one"},
                  %{"path" => "input", "message" => "two"}
                ]
              } = Jason.decode!(Toolset.refusal(["one", "two"]))
-
-      assert byte_size(Jason.decode!(Toolset.refusal([String.duplicate("x", 500)]))["code"]) ==
-               256
     end
 
     test "args/2 keeps returning a map: the inputs, or none when the arguments cannot be read" do

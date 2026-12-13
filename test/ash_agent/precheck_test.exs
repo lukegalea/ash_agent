@@ -5,6 +5,8 @@ defmodule AshAgent.PrecheckTest do
   @moduledoc false
   use AshAgent.DataCase, async: false
 
+  import AshAgent.Test.Refusal
+
   alias AshAgent.Test.{CredentialCheck, Domain, ExecutionIdentity, Referral}
 
   @reviewed "AshAgent.Test.CredentialCheck.record_reviewed"
@@ -73,7 +75,7 @@ defmodule AshAgent.PrecheckTest do
 
       assert {row.status, row.error_code} == {:rejected, "invalid_request"}
 
-      assert [%{"message" => "refused by a business rule: licence_lapsed"}] =
+      assert [%{"message" => "refused by a business rule: licence_lapsed (SYNTHETIC" <> _}] =
                row.rejection_details["errors"]
 
       refute Ash.get!(CredentialCheck, lapsed.id, authorize?: false).verified?
@@ -120,7 +122,7 @@ defmodule AshAgent.PrecheckTest do
         })
 
       assert row.status == :rejected
-      assert row.error_code =~ "licence_numbr is not an input of record_reviewed"
+      assert why(row) =~ "licence_numbr is not an input of record_reviewed"
 
       assert [unknown, missing] = row.rejection_details["errors"]
       assert unknown["path"] == "licence_numbr"

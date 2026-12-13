@@ -5,6 +5,8 @@ defmodule AshAgent.RunTest do
   @moduledoc false
   use AshAgent.DataCase, async: false
 
+  import AshAgent.Test.Refusal
+
   import Ecto.Query, only: [from: 2]
 
   require Ash.Query
@@ -375,7 +377,7 @@ defmodule AshAgent.RunTest do
 
       [row] = invocations(run)
       assert {row.status, row.failure_class} == {:rejected, :rejected}
-      assert row.error_code =~ "shoe_size is not an input"
+      assert why(row) =~ "shoe_size is not an input"
 
       # Its next model turn reads the field and the message.
       assert {:ok, :completed} = step(run)
@@ -412,7 +414,7 @@ defmodule AshAgent.RunTest do
 
       [row] = invocations(run)
       assert {row.status, row.failure_class} == {:rejected, :rejected}
-      assert row.error_code =~ "licence_number contains a NUL character"
+      assert why(row) =~ "licence_number contains a NUL character"
       # Stored with the NUL marked as text, so the refusal itself could be recorded.
       assert row.args["licence_number"] == "RN-\\u00001"
 
@@ -448,8 +450,8 @@ defmodule AshAgent.RunTest do
 
       [row] = invocations(run)
       assert {row.status, row.failure_class} == {:rejected, :rejected}
-      assert row.error_code =~ "NUL character"
-      assert row.error_code =~ "extra.deep.1" or row.error_code =~ "extra.k"
+      assert why(row) =~ "NUL character"
+      assert why(row) =~ "extra.deep.1" or why(row) =~ "extra.k"
       refute inspect(row.args) =~ <<0>>
       refute inspect(row.rejection_details) =~ <<0>>
 

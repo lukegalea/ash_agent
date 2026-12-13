@@ -354,16 +354,17 @@ defmodule AshAgent.Run.Stepper do
   end
 
   # What a finished invocation tells the model: the record it touched or the value it
-  # returned, or that it did not run and why. A row that refused itself at request time
-  # says what would fix it — its code and each field's error — read as the host seals it
-  # (`Journal.value/3`), like a result. Every other refusal keeps its one-line reason.
+  # returned, or that it did not run and why. A row that was refused with a reason in words
+  # (its own pre-check, or a business rule of its target) says what would fix it — its code
+  # and each error — read as the host seals it (`Journal.value/3`), like a result. Every other
+  # refusal keeps its one-line reason.
   defp content(%{status: :succeeded} = row, opts),
     do: Jason.encode!(Journal.value(row, :result, opts) || %{})
 
-  defp content(%{status: :rejected} = row, opts) do
+  defp content(%{status: status} = row, opts) when status in [:rejected, :failed] do
     case Journal.value(row, :rejection_details, opts) do
       %{"errors" => errors} when is_list(errors) ->
-        Jason.encode!(%{error: "not run: rejected", code: row.error_code, errors: errors})
+        Jason.encode!(%{error: "not run: #{status}", code: row.error_code, errors: errors})
 
       _refused_elsewhere ->
         not_run(row)

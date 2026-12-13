@@ -9,6 +9,8 @@ defmodule AshAgent.Delegation.AuthorityTest do
 
   use AshAgent.DataCase, async: false
 
+  import AshAgent.Test.Refusal
+
   import AshAgent.Test.Delegating.Helpers
 
   alias AshAgent.Invocation.Executor
@@ -22,19 +24,26 @@ defmodule AshAgent.Delegation.AuthorityTest do
     %{nurse: nurse, run: lead!(nurse)}
   end
 
-  # The delegation was refused, with a code the model reads, and left nothing behind.
+  # The delegation was refused, with a fixed code and a reason the model reads, and left
+  # nothing behind.
   defp assert_refused(run, input, message) do
     call = asked!(run, input)
     assert {call.status, call.failure_class} == {:failed, :business}
-    assert call.error_code =~ "delegation_refused: "
-    assert call.error_code =~ message
+    assert call.error_code == "delegation_refused"
+    assert %{"errors" => [%{"message" => reason}]} = call.rejection_details
+    assert reason =~ message
     assert children(run) == []
     assert %{delegated: %{}, budget_reserved: 0} = reload(run)
     assert reload(run).delegated == %{}
 
     ScriptedModel.script!([{:text, "SYNTHETIC: I do it myself"}])
     assert {:ok, :completed} = step(run)
-    assert told(run, "d1") == %{"error" => "not run: failed: #{call.error_code}"}
+
+    assert told(run, "d1") == %{
+             "error" => "not run: failed",
+             "code" => "delegation_refused",
+             "errors" => [%{"message" => reason}]
+           }
   end
 
   defp coordinator!(run, tools \\ ["checks_in_run", "delegate"]) do
@@ -126,7 +135,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       set_row!("agent_versions", version, toolset: toolset)
       [call] = calls(run)
       assert {:ok, :failed} = execute(call)
-      assert reload(call).error_code =~ "changed since it was published"
+      assert why(reload(call)) =~ "changed since it was published"
       assert children(run) == []
     end
   end
@@ -175,7 +184,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
         run = lead!(nurse)
         assert %{type: :automation, id: "lead-bot"} = run.executing_principal
         ExecutionIdentity.run_as("clinic.helper", other)
-        assert asked!(run, %{}).error_code =~ "would run as someone else"
+        assert why(asked!(run, %{})) =~ "would run as someone else"
       end
 
       same = %{type: :automation, id: "lead-bot", on_behalf_of: nurse.id, agent: "clinic.helper"}
@@ -313,7 +322,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
 
       for scope <- [%{}, %{"actions" => nil}, %{"actions" => [reviewed]}] do
         call = nurse |> under_mission!(scope) |> asked!(write)
-        assert call.error_code =~ "credential_check_record is outside the write scope"
+        assert why(call) =~ "credential_check_record is outside the write scope"
       end
 
       run = under_mission!(nurse, %{"actions" => ["AshAgent.Test.CredentialCheck.record"]})
@@ -330,11 +339,11 @@ defmodule AshAgent.Delegation.AuthorityTest do
 
       run = under_mission!(nurse, %{"actions" => []})
       set_row!("agent_missions", %{id: run.mission_id}, write_scope: scope)
-      assert asked!(run, write).error_code =~ "approval of this run's mission no longer holds"
+      assert why(asked!(run, write)) =~ "approval of this run's mission no longer holds"
 
       run = under_mission!(nurse, scope)
       AshAgent.Test.Mission |> Ash.get!(run.mission_id) |> Domain.retire_mission!()
-      assert asked!(run, write).error_code =~ "approval of this run's mission no longer holds"
+      assert why(asked!(run, write)) =~ "approval of this run's mission no longer holds"
     end
 
     test "reading needs no scope", %{nurse: nurse} do
@@ -398,7 +407,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
           ] do
         row = forged.(actor, parent, key)
         execute(row)
-        assert %{status: :failed, error_code: "delegation_refused: " <> _} = reload(row)
+        assert %{status: :failed, error_code: "delegation_refused"} = reload(row)
       end
 
       assert children(run) == []
@@ -449,7 +458,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       {_id, _name, %{"input" => args}} = delegate("d1")
       row = request!(nurse, run, "d1", args, "run:#{run.id}:1:d1")
       assert {:ok, :failed} = execute(row)
-      assert reload(row).error_code =~ "the run did not make this call"
+      assert why(reload(row)) =~ "the run did not make this call"
       assert children(run) == []
     end
 
@@ -463,7 +472,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       {:ok, :waiting} = step(run)
       row = request!(nurse, run, "r1", args, "run:#{run.id}:1:r1")
       assert {:ok, :failed} = execute(row)
-      assert reload(row).error_code =~ "the run did not make this call"
+      assert why(reload(row)) =~ "the run did not make this call"
     end
 
     test "nor one past the calls a coordinator had left", %{nurse: nurse, run: run} do
@@ -476,7 +485,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       {_id, _name, %{"input" => args}} = delegate("d9", to_reader(["checks_in_run"]))
       row = request!(nurse, coordinator, "d9", args, "run:#{coordinator.id}:1:d9")
       assert {:ok, :failed} = execute(row)
-      assert reload(row).error_code =~ "the run did not make this call"
+      assert why(reload(row)) =~ "the run did not make this call"
     end
 
     test "a call the run made starts nothing under another key, or with other arguments", %{
@@ -489,7 +498,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
 
       again = request!(nurse, run, "d1", d1.args, "another key")
       assert {:ok, :failed} = execute(again)
-      assert reload(again).error_code =~ "the run did not make this call"
+      assert why(reload(again)) =~ "the run did not make this call"
 
       # Someone was faster than the step, under the key it would have used.
       delete_call!(d2)
@@ -498,7 +507,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       for {person, args} <- [{nurse, other}, {%{id: "someone"}, d2.args}] do
         taken = request!(person, run, "d2", args, d2.invocation_key)
         assert {:ok, :failed} = execute(taken)
-        assert reload(taken).error_code =~ "the run did not make this call"
+        assert why(reload(taken)) =~ "the run did not make this call"
         delete_call!(taken)
       end
 
@@ -530,7 +539,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       with {:ok, %{status: :ready} = row} <- row do
         AshAgent.Invocation.Executor.execute(Invocation, row.id, other)
 
-        assert Ash.get!(Invocation, row.id, tenant: "clinic-b").error_code =~
+        assert why(Ash.get!(Invocation, row.id, tenant: "clinic-b")) =~
                  "the run that asked does not exist"
       end
 
@@ -576,14 +585,14 @@ defmodule AshAgent.Delegation.AuthorityTest do
       {:ok, :waiting} = step(coordinator)
       [call] = calls(coordinator)
       execute(call)
-      assert reload(call).error_code =~ ~s("checks_in_run" is not one of your tools)
+      assert why(reload(call)) =~ ~s("checks_in_run" is not one of your tools)
       assert children(coordinator) == []
     end
 
     test "a coordinator cannot hand delegate on: there is no third level", %{run: run} do
       coordinator = coordinator!(run)
 
-      assert asked!(coordinator, to_reader(["delegate"])).error_code =~
+      assert why(asked!(coordinator, to_reader(["delegate"]))) =~
                "may give its own child only tools that read"
 
       assert children(coordinator) == []
@@ -598,7 +607,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       tools = reader.delegation["tools"] ++ [delegate]
       reader = set!(reader, delegation: %{reader.delegation | "tools" => tools})
 
-      assert asked!(reader, to_reader(["checks_in_run"])).error_code =~
+      assert why(asked!(reader, to_reader(["checks_in_run"]))) =~
                "a run this deep cannot delegate further"
     end
 
@@ -613,7 +622,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
 
       [call] = calls(coordinator)
       execute(call)
-      assert reload(call).error_code =~ "only while its version is the published one"
+      assert why(reload(call)) =~ "only while its version is the published one"
       assert children(coordinator) == []
     end
   end
@@ -638,7 +647,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       assert {:ok, :dispatched} = execute(a)
       assert {:ok, :failed} = execute(b)
       assert {:ok, :dispatched} = execute(c)
-      assert reload(b).error_code =~ "another child that writes is still at work"
+      assert why(reload(b)) =~ "another child that writes is still at work"
     end
 
     test "one that ended while its call was being made is still writing", %{run: run} do
@@ -660,7 +669,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       {:ok, _} = act(first, :request_cancel)
 
       assert {:ok, :failed} = execute(d2)
-      assert reload(d2).error_code =~ "a call of another child that writes has not finished"
+      assert why(reload(d2)) =~ "a call of another child that writes has not finished"
 
       {:ok, :succeeded} = Executor.run_claimed(claimed, opts())
       assert {:ok, :dispatched} = execute(d3)

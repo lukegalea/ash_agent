@@ -247,7 +247,12 @@ defmodule AshAgent.Test.CredentialCheck do
 
       validate fn changeset, _context ->
         if String.starts_with?(changeset.data.licence_number, "LAPSED"),
-          do: {:error, AshAgent.BusinessError.exception(code: "licence_lapsed")},
+          do:
+            {:error,
+             AshAgent.BusinessError.exception(
+               code: "licence_lapsed",
+               reason: "SYNTHETIC: it ended in May"
+             )},
           else: :ok
       end
 
@@ -258,7 +263,10 @@ defmodule AshAgent.Test.CredentialCheck do
                  "SUSPENDED" <> _ ->
                    Ash.Changeset.add_error(
                      changeset,
-                     AshAgent.BusinessError.exception(code: "licence_suspended")
+                     AshAgent.BusinessError.exception(
+                       code: "licence_suspended",
+                       reason: "SYNTHETIC\0 " <> String.duplicate("x", 2_000)
+                     )
                    )
 
                  # A write of its own, to another record, that lost a race.

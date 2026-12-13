@@ -123,13 +123,6 @@ defmodule AshAgent.Invocation.Target do
   def prepare(_target, _args, _opts), do: {:error, [%{message: "args must be a map"}]}
 
   @doc """
-  The errors of a checked request as one string, each error's message joined by a
-  semicolon: what the row's `error_code` carries after the code that names the check.
-  """
-  @spec messages([error()]) :: String.t()
-  def messages(errors), do: Enum.map_join(errors, "; ", & &1.message)
-
-  @doc """
   Checks a prepared request (`prepare/3`) against the target's action, without running
   it.
 
@@ -220,7 +213,13 @@ defmodule AshAgent.Invocation.Target do
   end
 
   defp field_errors(errors),
-    do: Enum.map(errors, &maybe_put(%{message: Exception.message(&1)}, :path, path(&1)))
+    do: Enum.map(errors, &maybe_put(%{message: words(&1)}, :path, path(&1)))
+
+  # A business rule's reason is not in its exception's message, which may be logged.
+  defp words(%AshAgent.BusinessError{reason: reason} = error) when is_binary(reason),
+    do: "#{Exception.message(error)} (#{AshAgent.Storable.mark(reason)})"
+
+  defp words(error), do: Exception.message(error)
 
   # The input an error is about, as one name: the path Ash gave it, and the field at
   # the end of it. Not every error is about an input.

@@ -16,11 +16,17 @@ defmodule AshAgent.BusinessError do
   event with the same code (`AshAgent.Invocation.Failure.bpmn/1`), so a diagram can
   route on it instead of stopping in an incident.
 
-  `code` is a short, stable identifier, not a sentence: it is stored and routed on.
-  `details` are for the person reading the error and are not stored.
+  `code` is a short, stable identifier, not a sentence: it is stored and routed on, so it is
+  never built from what a model or a tool wrote.
+
+  `reason` is the sentence, when there is one: what was asked for and why it cannot be had. It
+  is stored as the invocation's `rejection_details`, beside the arguments it is about and
+  sealed like them by a host that encrypts content at rest, and an agent run whose call was
+  refused reads it as that call's result. `details` are for the person reading the error and
+  are not stored.
   """
 
-  use Splode.Error, fields: [:code, :details], class: :invalid
+  use Splode.Error, fields: [:code, :reason, :details], class: :invalid
 
   @impl true
   def message(%{code: code}), do: "refused by a business rule: #{code}"

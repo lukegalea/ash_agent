@@ -139,7 +139,8 @@ Which path a claimed row takes depends on the target's effects declaration:
     `effect_system`. It gets the target's arguments it declares as inputs, and `invocation_key` if it declares one.
     It must not change anything.
 15. Return `AshAgent.BusinessError` (with a stable `code`) for a refusal the domain makes, so a process can route on
-    it. Implement `AshAgent.FailureClass` for your own error types (see `host-behaviours.md`); an unclassified error
+    it. Never build the code from what a model or a tool wrote: the sentence goes in `reason`, which is stored in
+    `rejection_details` and is what an agent run's model reads. Implement `AshAgent.FailureClass` for your own error types (see `host-behaviours.md`); an unclassified error
     is `:permanent`, except from an outside target that had started (it built valid and reached its subject): there
     an unclassified error, or a raise, is `:indeterminate`, because the call may already have gone out, and only a
     forbidden error stays `:denied`. Classify the errors your outside targets return before they call out, so they

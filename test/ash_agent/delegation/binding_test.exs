@@ -9,6 +9,8 @@ defmodule AshAgent.Delegation.BindingTest do
 
   use AshAgent.DataCase, async: false
 
+  import AshAgent.Test.Refusal
+
   import AshAgent.Test.Delegating.Helpers
 
   alias AshAgent.Delegation.Binding
@@ -55,13 +57,13 @@ defmodule AshAgent.Delegation.BindingTest do
     assert {:ok, :failed} = execute(call)
     call = reload(call)
     assert call.failure_class == :business
-    assert call.error_code =~ message
+    assert why(call) =~ message
     assert children(run) == []
     assert reload(run).delegated == %{}
 
     ScriptedModel.script!([{:text, "SYNTHETIC: I do it myself"}])
     assert {:ok, :completed} = Stepper.step(run.__struct__, run.id, opts())
-    assert told(run, "d1") == %{"error" => "not run: failed: #{call.error_code}"}
+    assert %{"error" => "not run: failed", "code" => "delegation_refused"} = told(run, "d1")
   end
 
   test "the call names the version, and the child starts on it", %{run: run, bound: bound} do

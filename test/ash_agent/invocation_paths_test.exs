@@ -261,7 +261,7 @@ defmodule AshAgent.InvocationPathsTest do
                {:rejected, :rejected, "invalid_request"}
 
       assert [%{"message" => message}] = row.rejection_details["errors"]
-      assert message =~ "licence_lapsed"
+      assert message == "refused by a business rule: licence_lapsed (SYNTHETIC: it ended in May)"
 
       # Nothing ran, so there is nothing to execute.
       assert :skipped = execute(row)
@@ -277,6 +277,12 @@ defmodule AshAgent.InvocationPathsTest do
       failed = get(row)
       assert {failed.failure_class, failed.error_code} == {:business, "licence_suspended"}
       assert Failure.bpmn(failed) == {:error, {:bpmn_error, "licence_suspended", %{}}}
+
+      # Its reason is content: kept with the arguments, as text the row can hold, and cut short.
+      assert %{"errors" => [%{"message" => "SYNTHETIC\\u0000 xxx" <> _ = reason}]} =
+               failed.rejection_details
+
+      assert String.length(reason) == 1_000
     end
 
     test "a write of the target's own that loses a race fails the call, and runs once", %{
