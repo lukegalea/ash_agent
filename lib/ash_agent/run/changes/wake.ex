@@ -16,6 +16,9 @@ defmodule AshAgent.Run.Changes.Wake do
   (`needs_step`): two invocations finishing at once enqueue two jobs and the run steps
   once; a callback replayed on a finished invocation changes no state and wakes nothing.
   The `:step` sweep picks up a run whose wake-up was lost.
+
+  On a run resource that delegates (`AshAgent.Delegation`), a `delegate` invocation that is
+  closed, or asked to cancel, while its child is at work wakes the child too, which then ends.
   """
 
   use Ash.Resource.Change
@@ -37,8 +40,23 @@ defmodule AshAgent.Run.Changes.Wake do
         AshAgent.Run.Enqueue.wake(opts[:run], invocation.run_id, changeset.tenant)
       end
 
+      if closed?(changeset, invocation) and delegation?(opts[:run], invocation),
+        do: AshAgent.Run.Enqueue.wake(opts[:run], invocation.effect_ref, changeset.tenant)
+
       {:ok, invocation}
     end)
+  end
+
+  # Closed by anything but the child's own report.
+  defp closed?(%{data: before}, invocation) do
+    (invocation.status in @final and before.status not in @final and
+       invocation.reconciled_via != "child_run") or
+      (is_nil(before.cancel_requested_at) and not is_nil(invocation.cancel_requested_at))
+  end
+
+  defp delegation?(run, %{target: target, effect_ref: child}) do
+    is_binary(child) and AshAgent.Delegation.Child.adopted?(run) and
+      target == AshAgent.Delegation.Child.target(run)
   end
 
   @impl true

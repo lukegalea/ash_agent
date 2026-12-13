@@ -102,10 +102,12 @@ defmodule AshAgent.MixProject do
         "documentation/topics/what-the-host-supplies.md",
         "documentation/topics/approval-postures.md",
         "documentation/topics/the-boundary.md",
+        "documentation/adr/0001-bounded-delegation.md",
         "CHANGELOG.md"
       ],
       groups_for_extras: [
-        Topics: ~r'documentation/topics'
+        Topics: ~r'documentation/topics',
+        Decisions: ~r'documentation/adr'
       ]
     ]
   end

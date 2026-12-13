@@ -74,7 +74,10 @@ defmodule AshAgent.Test.ExecutionIdentity do
   @impl true
   def run_principal(%{id: id}, version, _context) when is_binary(id) do
     if {id, version.key} in :persistent_term.get(@starts, []) do
-      case version.authority do
+      case :persistent_term.get({@starts, version.key}, nil) || version.authority do
+        %{id: _} = principal ->
+          {:ok, principal}
+
         %{type: :automation, name: name} ->
           {:ok, %{type: :automation, id: name, on_behalf_of: id, agent: version.key}}
 
@@ -85,6 +88,10 @@ defmodule AshAgent.Test.ExecutionIdentity do
       {:error, :no_start_grant}
     end
   end
+
+  # What an automation asks for while it acts for a person, that person asks for.
+  def run_principal(%{automation: _name, for: %{id: _} = person}, version, context),
+    do: run_principal(person, version, context)
 
   def run_principal(_actor, _version, _context), do: {:error, :not_a_person}
 
@@ -106,6 +113,12 @@ defmodule AshAgent.Test.ExecutionIdentity do
   @doc "Lets the person `person_id` start the agent `key`, until `restore/0`."
   def grant_start(person_id, key),
     do: :persistent_term.put(@starts, [{person_id, key} | :persistent_term.get(@starts, [])])
+
+  @doc "Has every run of the agent `key` execute as `principal`, until `restore/0`: a host's mistake."
+  def run_as(key, principal) do
+    :persistent_term.put({@starts, key}, principal)
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({@starts, key}) end)
+  end
 
   @doc "Marks `name` as having lost its authority, until `restore/0`."
   def revoke(name), do: :persistent_term.put(@key, [name | :persistent_term.get(@key, [])])

@@ -260,9 +260,10 @@ defmodule AshAgent.Run do
         constraints min: 0
       end
 
-      change filter(expr(status in [:queued, :waiting] and is_nil(paused_at)))
+      change filter(expr(status in [:queued, :waiting]))
       change optimistic_lock(:lease_epoch)
       change AshAgent.Run.Changes.ClaimStep
+      change AshAgent.Delegation.Changes.End
       change AshAgent.OpenLineage.Change
     end
 
@@ -339,6 +340,7 @@ defmodule AshAgent.Run do
 
       change filter(expr(status == :running and lease_epoch == ^arg(:epoch)))
       change AshAgent.Run.Changes.RecordStep
+      change AshAgent.Delegation.Changes.End
       change AshAgent.OpenLineage.Change
     end
 
@@ -430,6 +432,7 @@ defmodule AshAgent.Run do
       change filter(expr(status in [:queued, :running, :waiting] and not is_nil(paused_at)))
       change {AshAgent.Run.Changes.Hold, act: :resume}
       change AshAgent.Run.Changes.EnqueueStep
+      change AshAgent.Delegation.Changes.WakeChildren
     end
 
     update :request_cancel do
@@ -443,6 +446,7 @@ defmodule AshAgent.Run do
       change set_attribute(:lease_expires_at, nil)
       change set_attribute(:blocked_on, nil)
       change AshAgent.Run.Changes.CancelInvocations
+      change AshAgent.Delegation.Changes.End
       change AshAgent.OpenLineage.Change
     end
 
@@ -469,6 +473,7 @@ defmodule AshAgent.Run do
 
       change filter(expr(status == :waiting and blocked_on == :review))
       change AshAgent.Run.Changes.Decide
+      change AshAgent.Delegation.Changes.End
       change AshAgent.OpenLineage.Change
     end
 

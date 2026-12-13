@@ -62,6 +62,23 @@ defmodule AshAgent.Run.Toolset do
     }
   end
 
+  @doc "Whether the resolved `target` is read inside the loop, rather than governed."
+  @spec in_loop?(Target.t()) :: boolean()
+  def in_loop?(%{action: action, effect: effect}),
+    do: action.type == :read and not effect.open_world?
+
+  @doc "`toolset` with only the tools `keep?` is true of."
+  @spec filter(t(), (tool() -> boolean())) :: t()
+  def filter(%__MODULE__{} = toolset, keep?) do
+    by_name = Map.filter(toolset.by_name, fn {_name, tool} -> keep?.(tool) end)
+
+    %__MODULE__{
+      tools: Enum.filter(toolset.tools, &is_map_key(by_name, &1.name)),
+      extra_tools: Enum.filter(toolset.extra_tools, fn {t, _} -> is_map_key(by_name, t.name) end),
+      by_name: by_name
+    }
+  end
+
   @doc "The tool's name for the target `resource.action`: the declared tool's, or the default."
   @spec tool_name(Ash.Resource.t(), atom()) :: String.t()
   def tool_name(resource, action) do
@@ -231,7 +248,7 @@ defmodule AshAgent.Run.Toolset do
 
   defp tool(name, target) do
     action = target.action
-    in_loop? = action.type == :read and not target.effect.open_world?
+    in_loop? = in_loop?(target)
 
     {req_llm, callback} =
       target.resource

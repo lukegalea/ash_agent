@@ -10,6 +10,10 @@ defmodule AshAgent.Run.Changes.CancelInvocations do
   one that finished is left as it is. Nothing done is undone: reversing an effect is a
   separate request, never a side effect of cancelling.
 
+  On a resource that delegates (`AshAgent.Delegation`) the invocations are locked as they are
+  read, so one that a worker is claiming at that moment is waited for and then asked as the
+  claim left it.
+
   The invocations are found and cancelled without authorization: the decision to stop
   the run was authorized on the run, and this is that decision's bookkeeping.
   """
@@ -18,6 +22,7 @@ defmodule AshAgent.Run.Changes.CancelInvocations do
 
   require Ash.Query
 
+  alias AshAgent.Delegation.Child
   alias AshAgent.Run.Info
 
   @open AshAgent.Invocation.open_statuses()
@@ -40,12 +45,18 @@ defmodule AshAgent.Run.Changes.CancelInvocations do
 
     invocation
     |> Ash.Query.filter(run_id == ^run.id and status in ^@open and is_nil(cancel_requested_at))
+    |> locked(Child.adopted?(changeset.resource))
     |> Ash.read(opts)
     |> case do
       {:ok, rows} -> Enum.reduce_while(rows, :ok, &cancel(&1, &2, invocation, opts))
       {:error, error} -> {:error, error}
     end
   end
+
+  # An update that matches no row inside this transaction takes all of it back, so the row is
+  # not to be read before a claim and written after it.
+  defp locked(query, true), do: query |> Ash.Query.sort(id: :asc) |> Ash.Query.lock(:for_update)
+  defp locked(query, false), do: query
 
   # A row a worker claimed in the meantime is read again and asked once more: the claim
   # either landed first (it is executing, and records the request) or not at all.

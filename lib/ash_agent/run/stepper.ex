@@ -53,6 +53,17 @@ defmodule AshAgent.Run.Stepper do
        (`AshAgent.Mission.DoneCondition`), after one self-check turn when the host gives
        one.
 
+  ## A child run
+
+  On a resource that delegates (`AshAgent.Delegation`), the step of a run another run started
+  differs in four ways. It offers only the tools the child was started with. A tool call past
+  the last it was given is refused where it is made, and the model reads that. When nothing is
+  left of its token budget the run fails as `:budget` instead of waiting. And its answer is a
+  report (`AshAgent.Delegation.Report`), whatever its version's `output_type`: its first answer
+  is followed by one turn that asks it to check its work and report, and only a report that
+  reads completes it. In the run that delegated, a `delegate` call that did not succeed is
+  answered with how the child ended, and a child that took in something from outside taints it.
+
   A model call that fails, or a profile the host cannot use now, records nothing more:
   the run stays `running` until its lease expires and `recover` queues it again. A
   record refused because the lease moved on ends the step as `:superseded`, having
@@ -70,6 +81,7 @@ defmodule AshAgent.Run.Stepper do
   require Logger
 
   alias AshAgent.AgentVersion.Definition
+  alias AshAgent.Delegation.{Child, Report}
   alias AshAgent.Invocation.Failure
   alias AshAgent.Mission.{Approval, Verdict}
   alias AshAgent.Run.{Budget, Info, Journal, Output, Toolset}
@@ -107,7 +119,9 @@ defmodule AshAgent.Run.Stepper do
 
   @doc "Takes one step of the run with id `id`, if it has one to take. The `step` action's job."
   @spec step(Ash.Resource.t(), Ash.UUID.t(), keyword()) :: {:ok, outcome()} | {:error, term()}
-  def step(resource, id, opts) do
+  def step(resource, id, opts), do: step(resource, id, opts, Child.attempts())
+
+  defp step(resource, id, opts, attempts) do
     case due(resource, id, opts) do
       {:ok, nil} ->
         {:ok, :skipped}
@@ -120,8 +134,12 @@ defmodule AshAgent.Run.Stepper do
           {:ok, %{status: status}} ->
             {:ok, status}
 
+          # A claim that ends a child also writes the run above it, so it can lose to a write
+          # that left the child's own step to take.
           {:error, :not_claimable} ->
-            {:ok, :skipped}
+            if attempts > 1 and Child.child?(run),
+              do: step(resource, id, opts, attempts - 1),
+              else: {:ok, :skipped}
 
           {:error, error} ->
             {:error, error}
@@ -169,7 +187,7 @@ defmodule AshAgent.Run.Stepper do
 
     case Info.execution_identity(run.__struct__).actor_for(run) do
       {:ok, actor} ->
-        toolset = Toolset.build(version, actor, opts[:tenant])
+        toolset = version |> Toolset.build(actor, opts[:tenant]) |> Child.narrow(run)
 
         with {:ok, steps} <- Journal.steps(run, opts) do
           case Journal.messages(Journal.value(run, :input, opts), steps) do
@@ -197,7 +215,8 @@ defmodule AshAgent.Run.Stepper do
           invoke: [],
           open?: false,
           tainted?: false,
-          sent: Toolset.sent(messages)
+          sent: Toolset.sent(messages),
+          spent: Child.calls_past_limit(run, messages)
         },
         fn call, acc -> settle(call, acc, run, toolset, actor, seqs, opts) end
       )
@@ -239,15 +258,22 @@ defmodule AshAgent.Run.Stepper do
 
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
-        call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
-        add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
+        if call.id in acc.spent do
+          add_result(acc, id, Child.no_calls_left())
+        else
+          call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
+          add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
+        end
 
       %{in_loop?: false} = tool ->
         seq = Map.get(seqs, id)
 
         case invocation(run, invocation_key(run, seq, id), opts) do
           nil ->
-            case Toolset.request_args(tool, Map.get(acc.sent, call.id, call.arguments)) do
+            case if(call.id in acc.spent, do: :spent, else: request_args(tool, call, acc)) do
+              :spent ->
+                add_result(acc, id, Child.no_calls_left())
+
               {:ok, args} ->
                 %{acc | invoke: acc.invoke ++ [request(tool, call, seq, args)]}
 
@@ -260,9 +286,14 @@ defmodule AshAgent.Run.Stepper do
             end
 
           %{status: status} = row when status in @final_invocation ->
-            acc
-            |> add_result(id, content(row, opts))
-            |> taint(row)
+            case Child.outcome(run, row, opts) do
+              nil ->
+                acc |> add_result(id, content(row, opts)) |> taint(row)
+
+              {envelope, tainted?} ->
+                acc = add_result(acc, id, Jason.encode!(envelope))
+                if tainted?, do: %{acc | tainted?: true}, else: acc
+            end
 
           _open ->
             %{acc | open?: true}
@@ -272,6 +303,9 @@ defmodule AshAgent.Run.Stepper do
         add_result(acc, id, Jason.encode!(%{error: "this tool is not offered"}))
     end
   end
+
+  defp request_args(tool, call, acc),
+    do: Toolset.request_args(tool, Map.get(acc.sent, call.id, call.arguments))
 
   defp add_result(acc, call_id, content),
     do: %{acc | results: acc.results ++ [Journal.tool_result(call_id, content)]}
@@ -364,7 +398,7 @@ defmodule AshAgent.Run.Stepper do
             tools: false,
             extra_tools: toolset.extra_tools,
             system_prompt: fn _opts -> instructions end,
-            approve_tool_call: Toolset.approver(toolset),
+            approve_tool_call: toolset |> Toolset.approver() |> Child.limited(run, messages),
             max_iterations: 1,
             actor: actor,
             tenant: opts[:tenant],
@@ -448,7 +482,14 @@ defmodule AshAgent.Run.Stepper do
         call.(run)
 
       {:error, :exhausted} ->
-        record(run, %{outcome: :waiting, blocked_on: :budget, error_code: "token_budget"}, opts)
+        if Child.child?(run),
+          do: fail(run, :budget, "token_budget", opts),
+          else:
+            record(
+              run,
+              %{outcome: :waiting, blocked_on: :budget, error_code: "token_budget"},
+              opts
+            )
 
       {:error, :superseded} ->
         {:ok, :superseded}
@@ -571,12 +612,37 @@ defmodule AshAgent.Run.Stepper do
   end
 
   defp answer(run, version, text, counts, opts) do
-    case Output.cast(text, version.output_type) do
-      {:ok, output} ->
-        done(run, version, output, counts, opts)
+    if Child.child?(run) do
+      report(run, version, text, counts, opts)
+    else
+      case Output.cast(text, version.output_type) do
+        {:ok, output} ->
+          done(run, version, output, counts, opts)
 
-      {:error, reason} ->
-        uncastable(run, version, text, reason, counts, opts)
+        {:error, reason} ->
+          uncastable(run, version, text, reason, counts, opts)
+      end
+    end
+  end
+
+  # A child's first answer, whatever it is, gets the turn that asks for its report. After that
+  # turn its answer is the report, or is repaired like any answer that does not cast.
+  defp report(run, version, text, counts, opts) do
+    with {:ok, citable} <- Child.citable(run, opts) do
+      if run.self_checked? do
+        case Report.read(text, Enum.map(citable, &elem(&1, 0)), run.id) do
+          {:ok, output} ->
+            record(run, Map.merge(counts, %{outcome: :completed, output: output}), opts)
+
+          {:error, reason} ->
+            version = %{version | output_type: "report"}
+            uncastable(run, version, text, reason, counts, opts)
+        end
+      else
+        steps = [Journal.user_step(Report.prompt(citable))]
+        check = %{steps: steps, outcome: :queued, self_checked: true}
+        record(run, Map.merge(counts, check), opts)
+      end
     end
   end
 
@@ -868,7 +934,8 @@ defmodule AshAgent.Run.Stepper do
   # run now, or another write moved the row while the lease stayed ours (a person paused the
   # run or raised its budget, on a host that locks every write to a row). Only the first
   # takes the step from this worker. After the second the same record is written on the run
-  # as it now stands, so the model call it holds is neither lost nor made again.
+  # as it now stands, so the model call it holds is neither lost nor made again. A record that
+  # ends a child also writes the run above it, which its siblings write too.
   @write_attempts 5
 
   # The answer and the verdict that quotes it are stored as text: a NUL the model wrote is
@@ -879,7 +946,8 @@ defmodule AshAgent.Run.Stepper do
         if Map.has_key?(acc, key), do: Map.update!(acc, key, &AshAgent.Storable.mark/1), else: acc
       end)
 
-    write(run, input, opts, @write_attempts)
+    attempts = if Child.child?(run), do: Child.attempts(), else: @write_attempts
+    write(run, input, opts, attempts)
   end
 
   defp write(run, input, opts, attempts) do

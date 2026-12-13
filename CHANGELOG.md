@@ -66,6 +66,12 @@ Requires Elixir 1.20 or later.
 
 ### Additions:
 
+- Bounded delegation (`AshAgent.Delegation`), opt-in: a second fragment beside `AshAgent.Run` with a governed
+  `delegate` action that starts a narrowed child run of another agent. The child's tools, principal, subject, write
+  scope and budget (four meters, at most 40% of what is free of each) can only be less than its parent's; asking for
+  more is refused. It reports back in a typed envelope, its approvals are its own, and it is cancelled and held with
+  its parent. A host that adopts it generates a migration for five columns and declares the effects of `delegate`; a
+  host that does not is unchanged. See `documentation/adr/0001-bounded-delegation.md`.
 - Host run facets: `config :ash_agent, :open_lineage_run_facets` names a provider (a module with
   `run_facets/1`, an `{module, function}` pair, or a one-argument function) whose map is merged under
   `run.facets` on every event — `START`, `COMPLETE` and `FAIL`. The package's `parent` facet wins a

@@ -24,6 +24,7 @@ runs are built.
 | Triggers and workers | The trigger names the actions expect (`:execute`, `:reconcile`, `:step`, `:recover`), and a template in `usage-rules.md` | The `oban` blocks: worker and scheduler modules, queues, schedules, the default actor |
 | Failure | Typed failure classes, `AshAgent.BusinessError`, and the `AshAgent.FailureClass` protocol | An implementation of the protocol for its own error types |
 | Unknown outcomes | Reconciliation by the target's `reconcile_with` lookup, by callback, and the states that wait for a person | The task a person settles an unknown outcome with, and the change that reads it |
+| Delegation | Opt-in: the `delegate` action, the parent reference, the narrowing and the shared budget (`AshAgent.Delegation`) | The fragment on its run resource, the effects and policies of `delegate`, and a start grant for each agent a person's agents may start |
 | Audit | Nothing | Whatever audit trail it keeps |
 | Effects | The `effects` declaration (`AshAgent.Effects`), its verifiers, and a domain check that exposed tools are declared | A declaration on each action it exposes or governs |
 
