@@ -419,7 +419,8 @@ end
 
 1. A child can do less than its parent, never more: its tools must be in both agents' toolsets, it runs as the same
    principal (or an automation for the same person), about the same subject, inside the mission's
-   `write_scope["actions"]`. Asking for more is refused, with the reason as the call's error code.
+   `write_scope["actions"]`. Asking for more is refused as `delegation_refused`, with the reason in the call's
+   `rejection_details`.
 2. One level. A child delegates again only when its published version holds nothing but `delegate` and in-loop reads,
    and then only to a child that reads.
 3. A grant is at most 40% of what is free of each meter, and the parent keeps at least 40% of what is unspent. A run
