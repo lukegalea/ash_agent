@@ -48,5 +48,6 @@ defmodule AshAgent.Test.Run do
   changes do
     change AshAgent.Test.Run.SeesSubject, on: [:create]
     change optimistic_lock(:revision), on: [:update]
+    change AshAgent.Test.Audited, on: [:create, :update]
   end
 end

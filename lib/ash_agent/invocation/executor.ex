@@ -21,9 +21,10 @@ defmodule AshAgent.Invocation.Executor do
          epoch, so a worker whose lease was taken over in the meantime matches no row,
          and its transaction rolls back with the target's effect in it: exactly one
          committed effect, whichever worker wins. An expired lease means the effect did
-         not happen, so the row is made ready again. A `delegate` call
-         (`AshAgent.Delegation`) that lost to another write of the run that asked is run
-         again at once, under the same claim;
+         not happen, so the row is made ready again. When another write to the row came
+         between reading and completing it (it was asked to cancel), and when a `delegate`
+         call (`AshAgent.Delegation`) lost to another write of the run that asked, the
+         transaction is rolled back and the target run again at once, under the same claim;
        * a target that reaches outside runs with no transaction open, and its outcome is
          recorded under the fence afterwards. An idempotent one is given the invocation
          key (`context.ash_agent.invocation_key`) to send as the outside service's
@@ -66,8 +67,12 @@ defmodule AshAgent.Invocation.Executor do
   require Ash.Query
   require Logger
 
-  alias AshAgent.Delegation.Child
+  alias AshAgent.Delegation.{Child, Refusal}
   alias AshAgent.Invocation.{Changes.Claim, Dispatch, Failure, Info, LeaseLost, Target}
+
+  # How often a completion is made again while other writes to its row come first. Every time
+  # one of them was made, so it ends.
+  @attempts 50
 
   @outcomes [
     :succeeded,
@@ -228,7 +233,7 @@ defmodule AshAgent.Invocation.Executor do
     end
   end
 
-  defp run_as(claimed, target, actor, opts, attempts \\ Child.attempts()) do
+  defp run_as(claimed, target, actor, opts, attempts \\ @attempts) do
     args = stored_args(claimed, opts)
 
     target_opts = [
@@ -258,8 +263,13 @@ defmodule AshAgent.Invocation.Executor do
             lease_lost?(error) ->
               {:ok, :superseded}
 
-            attempts > 1 and Child.contended?(target, error) ->
+            attempts > 1 and (moved?(claimed, error) or Child.contended?(target, error)) ->
               run_as(claimed, target, actor, opts, attempts - 1)
+
+            # Nothing was recorded and nothing happened: the lease runs out and the row is
+            # made ready again.
+            moved?(claimed, error) ->
+              {:error, error}
 
             true ->
               record_failure(claimed, Failure.classify(error), opts)
@@ -396,25 +406,40 @@ defmodule AshAgent.Invocation.Executor do
     end
   end
 
-  # Completes in a transaction of its own.
-  defp complete(claimed, {action, input, outcome}, opts) do
+  # Completes in a transaction of its own; again when another write to the row came first.
+  defp complete(claimed, {action, input, outcome} = completion, opts, attempts \\ @attempts) do
     claimed.__struct__
     |> Ash.transact(fn -> complete_held(claimed, action, input, opts) end)
     |> case do
-      {:ok, _done} -> {:ok, outcome}
-      {:error, error} -> if lease_lost?(error), do: {:ok, :superseded}, else: {:error, error}
+      {:ok, _done} ->
+        {:ok, outcome}
+
+      {:error, error} ->
+        cond do
+          lease_lost?(error) ->
+            {:ok, :superseded}
+
+          attempts > 1 and moved?(claimed, error) ->
+            complete(claimed, completion, opts, attempts - 1)
+
+          true ->
+            {:error, error}
+        end
     end
   end
 
-  # Inside a transaction: reads the row again under a row lock, so the write below
-  # starts from what is committed now, then writes filtered on the claimed epoch.
+  # Inside a transaction: reads the row again, so the write starts from what is committed now,
+  # then writes filtered on the claimed epoch. The read takes no lock. On a host that takes a
+  # lock of its own with every write (an audit log written in order), a row locked here would be
+  # held while the write waits for that lock, and whoever holds it and wants the row would wait
+  # for this: a run being cancelled, say. What the lock would have kept out is refused by the
+  # write instead: a lease that was taken over, by its filter, and on a host that locks each
+  # version of a row, any other write, after which this is done again (`moved?/2`).
   defp complete_held(claimed, action, input, opts) do
     resource = claimed.__struct__
-    lost = LeaseLost.exception(id: claimed.id, epoch: claimed.lease_epoch)
 
     resource
     |> Ash.Query.filter(id == ^claimed.id)
-    |> Ash.Query.lock(:for_update)
     |> Ash.read_one(opts)
     |> case do
       {:ok, %{status: :executing, lease_epoch: epoch} = current}
@@ -422,13 +447,9 @@ defmodule AshAgent.Invocation.Executor do
         current
         |> Ash.Changeset.for_update(action, Map.put(input, :epoch, epoch), opts)
         |> Ash.update()
-        |> case do
-          {:ok, done} -> {:ok, done}
-          {:error, error} -> if lost_claim?(error), do: {:error, lost}, else: {:error, error}
-        end
 
       {:ok, _moved_on} ->
-        {:error, lost}
+        {:error, LeaseLost.exception(id: claimed.id, epoch: claimed.lease_epoch)}
 
       {:error, error} ->
         {:error, error}
@@ -457,10 +478,20 @@ defmodule AshAgent.Invocation.Executor do
   defp lease_lost?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &lease_lost?/1)
   defp lease_lost?(_error), do: false
 
+  # Another write to the claimed row came between reading it and writing it: a cancellation
+  # recorded on it, or a takeover, which the next reading tells apart. The transaction rolled
+  # back, so doing it again repeats nothing. A stale record of any other resource is the
+  # target's own failure.
+  defp moved?(%resource{}, %Ash.Error.Changes.StaleRecord{resource: resource}), do: true
+
+  defp moved?(claimed, %{errors: errors}) when is_list(errors),
+    do: Enum.any?(errors, &moved?(claimed, &1))
+
+  defp moved?(_claimed, _error), do: false
+
   # A write that matched no row (the epoch or the version moved on), or a claim of a row
   # that is no longer claimable.
-  defp lost_claim?(%Ash.Error.Changes.StaleRecord{}), do: true
   defp lost_claim?(%Ash.Error.Changes.InvalidAttribute{field: :status}), do: true
   defp lost_claim?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &lost_claim?/1)
-  defp lost_claim?(_error), do: false
+  defp lost_claim?(error), do: Refusal.stale?(error)
 end

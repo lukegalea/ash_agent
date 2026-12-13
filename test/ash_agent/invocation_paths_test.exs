@@ -279,6 +279,18 @@ defmodule AshAgent.InvocationPathsTest do
       assert Failure.bpmn(failed) == {:error, {:bpmn_error, "licence_suspended", %{}}}
     end
 
+    test "a write of the target's own that loses a race fails the call, and runs once", %{
+      nurse: nurse
+    } do
+      check = Ash.create!(CredentialCheck, %{licence_number: "RACED-1"}, action: :record)
+      row = invoke!(nurse, @standing, %{"id" => check.id})
+
+      assert :failed = execute(row)
+      assert %{status: :failed, lease_expires_at: nil} = get(row)
+      assert_received :confirm_standing_ran
+      refute_received :confirm_standing_ran
+    end
+
     test "a refused budget is its own class", %{nurse: nurse} do
       Board.mode(:over_budget)
       row = invoke!(nurse, @post, notice())

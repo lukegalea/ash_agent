@@ -19,6 +19,7 @@ defmodule AshAgent.Test.Domain do
     end
 
     tool(:delegate, AshAgent.Test.Delegating.Run, :delegate)
+    tool(:delegate_reviewed, AshAgent.Test.Delegating.ReviewedRun, :delegate)
   end
 
   resources do
@@ -93,6 +94,10 @@ defmodule AshAgent.Test.Domain do
 
     resource AshAgent.Test.Delegating.Run do
       define :start_delegating_run, action: :start, args: [:agent, :input]
+    end
+
+    resource AshAgent.Test.Delegating.ReviewedRun do
+      define :start_reviewed_run, action: :start, args: [:agent, :input]
     end
 
     resource AshAgent.Test.Delegating.Step

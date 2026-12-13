@@ -428,8 +428,11 @@ end
 5. The answer of a child is a report (`AshAgent.Delegation.Report`), whatever its version's `output_type`. Only the
    envelope status `succeeded` is a success.
 6. An approval of the `delegate` call approves starting the child and nothing it does.
-7. A run that ends cancels its children. A paused run holds them. A child's own pause is its own.
-8. Name the arguments of a `delegate` call as content when you seal an invocation's `args`: `task` is the parent's
+7. A `delegate` call is for the version of the agent that was published when it was asked for, kept in the invocation's
+   `preconditions` (`AshAgent.Delegation.Binding`): show an approver its `agent` and `version`. When that version is no
+   longer the published one as the child would start, the call fails with a reason, and no child starts.
+8. A run that ends cancels its children. A paused run holds them. A child's own pause is its own.
+9. Name the arguments of a `delegate` call as content when you seal an invocation's `args`: `task` is the parent's
    text.
 
 ### What you add on the resource

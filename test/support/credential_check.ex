@@ -254,13 +254,25 @@ defmodule AshAgent.Test.CredentialCheck do
       # The register is read inside the transaction, so only execution can find a
       # suspension: no request-time pre-check runs this hook.
       change before_action(fn changeset, _context ->
-               if String.starts_with?(changeset.data.licence_number, "SUSPENDED"),
-                 do:
+               case changeset.data.licence_number do
+                 "SUSPENDED" <> _ ->
                    Ash.Changeset.add_error(
                      changeset,
                      AshAgent.BusinessError.exception(code: "licence_suspended")
-                   ),
-                 else: changeset
+                   )
+
+                 # A write of its own, to another record, that lost a race.
+                 "RACED" <> _ ->
+                   send(self(), :confirm_standing_ran)
+
+                   Ash.Changeset.add_error(
+                     changeset,
+                     Ash.Error.Changes.StaleRecord.exception(resource: Board, filter: %{})
+                   )
+
+                 _standing ->
+                   changeset
+               end
              end)
 
       change set_attribute(:verified?, true)

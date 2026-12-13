@@ -20,6 +20,9 @@ defmodule AshAgent.Invocation.Approval do
         "manifest_digest" => nil
       }
 
+  A `delegate` call also carries the version of the agent it is for among its `preconditions`
+  (`AshAgent.Delegation.Binding`): approving it approves that version.
+
   `approval_digest` is the SHA-256 of its RFC 8785 canonical JSON (`AshAgent.Digest`).
   Both are written by `request`, with `approval_expires_at` from the declaration's
   `approval_expires_in`, and no action changes them. `provide_info` starts a new

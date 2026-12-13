@@ -265,14 +265,20 @@ defmodule AshAgent.Invocation.Target do
 
   @doc """
   `preconditions` as their records stand now: each entry with its record's current
-  `version_number`, or `nil` when the record is gone. Read without authorization, in
+  `version_number`, or `nil` when the record is gone. An entry that names no `version_number`
+  (the agent version a `delegate` call is bound to, which is checked when its run starts) is
+  returned as it is. Read without authorization, in
   `opts[:tenant]`: the machinery checking what a request depends on, not a person
   reading.
   """
   @spec current_preconditions([map()], keyword()) :: [map()]
   def current_preconditions(preconditions, opts) do
-    Enum.map(preconditions, fn %{"resource" => name, "id" => id} = precondition ->
-      Map.put(precondition, "version_number", current_version(name, id, opts))
+    Enum.map(preconditions, fn
+      %{"resource" => name, "id" => id, "version_number" => _captured} = precondition ->
+        Map.put(precondition, "version_number", current_version(name, id, opts))
+
+      bound ->
+        bound
     end)
   end
 
@@ -480,7 +486,7 @@ defmodule AshAgent.Invocation.Target do
           do: :ok,
           else: {:not_run, :subject_changed}
 
-      nil ->
+      _none ->
         :ok
     end
   end

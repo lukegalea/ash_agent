@@ -9,6 +9,7 @@ defmodule AshAgent.Test.Delegating.Agents do
     * `Helper` reads and writes checks;
     * `Coordinator` only reads and delegates, so it may stand between the two levels;
     * `WritingCoordinator` delegates and writes, so it may not;
+    * `ReviewedLead` delegates where a person confirms each delegation first;
     * `Reader` only reads (its version also holds `delegate`, which it is never given), and its instructions declare a variable.
   """
 
@@ -24,6 +25,26 @@ defmodule AshAgent.Test.Delegating.Agents do
         {AshAgent.Test.CredentialCheck, :record_reviewed},
         {AshAgent.Test.CredentialCheck, :notify_board},
         {AshAgent.Test.Delegating.Run, :delegate}
+      ],
+      limits: [
+        max_steps: 10,
+        max_tool_calls: 20,
+        deadline: [hours: 1],
+        token_budget: 10_000,
+        max_repairs: 1
+      ],
+      output_type: :string
+  end
+
+  defmodule ReviewedLead do
+    @moduledoc false
+    use AshAgent.Agent,
+      key: "clinic.reviewed_lead",
+      instructions: "Delegate what stands alone.",
+      model_profile: "in_zone",
+      tools: [
+        {AshAgent.Test.CredentialCheck, :in_run},
+        {AshAgent.Test.Delegating.ReviewedRun, :delegate}
       ],
       limits: [
         max_steps: 10,

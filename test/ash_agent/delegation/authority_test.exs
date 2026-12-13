@@ -264,10 +264,6 @@ defmodule AshAgent.Delegation.AuthorityTest do
       )
     end
 
-    test "an agent nobody published is refused", %{run: run} do
-      assert_refused(run, %{"agent" => "clinic.nobody"}, "no published version of clinic.nobody")
-    end
-
     test "a request that is not one starts nothing", %{nurse: nurse} do
       for input <- [
             %{"tools" => []},

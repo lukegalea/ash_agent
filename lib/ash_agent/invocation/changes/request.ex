@@ -28,7 +28,8 @@ defmodule AshAgent.Invocation.Changes.Request do
        `invalid_request` or `not_permitted` as `error_code`, the per-field errors as
        `rejection_details`), `awaiting_approval` if the declaration asks for an
        approval, `ready` otherwise. The subject's `version_number` is kept
-       as a precondition. The resolved target and the subject (the record an update or
+       as a precondition, and so is the version of the agent a `delegate` call is for
+       (`AshAgent.Delegation.Binding`). The resolved target and the subject (the record an update or
        destroy acts on, else nil) are put in the changeset context under `:ash_agent`,
        for the host's own changes on `request`, which run after this one;
     6. just before the insert, once every change of the action (the host's included)
@@ -48,6 +49,7 @@ defmodule AshAgent.Invocation.Changes.Request do
 
   require Ash.Query
 
+  alias AshAgent.Delegation.Binding
   alias AshAgent.Effects.Effect
   alias AshAgent.Invocation.{Approval, Enqueue, Info, Lineage, Target}
 
@@ -156,9 +158,12 @@ defmodule AshAgent.Invocation.Changes.Request do
 
     case Target.prepare(target, args, opts) do
       {:ok, prepared} ->
-        case precheck(changeset, target, mode, prepared) do
-          {:ok, changeset} -> place(changeset, target, mode, prepared)
+        with {:ok, changeset} <- precheck(changeset, target, mode, prepared),
+             {:ok, bound} <- bound(changeset, target, mode, prepared) do
+          place(changeset, target, mode, prepared, bound)
+        else
           {:error, code, errors} -> reject(changeset, code, errors)
+          {:error, error} -> Ash.Changeset.add_error(changeset, error)
         end
 
       {:error, errors} ->
@@ -166,11 +171,21 @@ defmodule AshAgent.Invocation.Changes.Request do
     end
   end
 
-  defp place(changeset, target, mode, prepared) do
+  # A `delegate` call is bound to the version of the agent it names, as it stands now.
+  defp bound(_changeset, _target, mode, _prepared) when mode != :live, do: {:ok, []}
+
+  defp bound(changeset, target, :live, prepared) do
+    case Binding.preconditions(target, prepared.inputs, changeset.tenant) do
+      {:refused, errors} -> {:error, :invalid_request, errors}
+      other -> other
+    end
+  end
+
+  defp place(changeset, target, mode, prepared, bound) do
     changeset
     |> Ash.Changeset.force_change_attribute(
       :preconditions,
-      Target.preconditions(target, prepared.subject)
+      Target.preconditions(target, prepared.subject) ++ bound
     )
     |> Ash.Changeset.set_context(%{ash_agent: %{target: target, subject: prepared.subject}})
     |> AshStateMachine.transition_state(first_state(target.effect, mode))

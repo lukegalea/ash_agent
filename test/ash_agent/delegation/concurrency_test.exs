@@ -7,54 +7,24 @@ defmodule AshAgent.Delegation.ConcurrencyTest do
   of a call, and a cancellation that meets a child starting or ending.
   """
 
-  use ExUnit.Case, async: false
+  use AshAgent.CommittedCase, async: false
 
   import AshAgent.Test.Delegating.Helpers
 
   alias AshAgent.Invocation.{Executor, Reconciler}
+  alias AshAgent.Test.{Audited, ExecutionIdentity, ScriptedModel}
   alias AshAgent.Test.Delegating.{Gate, Invocation}
-  alias AshAgent.Test.{ExecutionIdentity, Repo, ScriptedModel}
-  alias Ecto.Adapters.SQL.Sandbox
 
   @small %{"prompt_tokens" => 300, "output_tokens" => 300, "tool_calls" => 1}
 
   setup do
-    Sandbox.mode(Repo, :auto)
-
     on_exit(fn ->
       Gate.open()
       Application.delete_env(:ash_agent, :only_own_locks)
       ExecutionIdentity.restore()
-      empty!()
-      Sandbox.mode(Repo, :manual)
     end)
 
     %{nurse: clinic!()}
-  end
-
-  # Every row a test committed.
-  defp empty! do
-    %{rows: rows} =
-      Repo.query!("""
-      SELECT quote_ident(tablename) FROM pg_tables
-      WHERE schemaname = 'public' AND tablename <> 'schema_migrations'
-      """)
-
-    Repo.query!("TRUNCATE #{Enum.map_join(rows, ", ", &hd/1)} CASCADE")
-  end
-
-  # `funs` run at once, each in a process and on a connection of its own.
-  defp at_once(funs) do
-    funs
-    |> Enum.map(fn fun ->
-      Task.async(fn ->
-        receive do
-          :go -> fun.()
-        end
-      end)
-    end)
-    |> tap(fn tasks -> Enum.each(tasks, &send(&1.pid, :go)) end)
-    |> Task.await_many(30_000)
   end
 
   # As a person, or a host's job, would: again when another write came first.
@@ -95,9 +65,13 @@ defmodule AshAgent.Delegation.ConcurrencyTest do
     run
   end
 
-  # A host may lock every write to a run, or leave it to the package's own locks. What follows
-  # holds for both.
-  for locks <- ["every write is locked", "only the package's locks are there"] do
+  # A host may lock every write to a run, leave it to the package's own locks, or take one lock
+  # with every write, as one whose audit log is written in order does. What follows holds for all.
+  for locks <- [
+        "every write is locked",
+        "only the package's locks are there",
+        "an audit log orders every write"
+      ] do
     describe "the budget, where #{locks}" do
       setup :locks
       @describetag locks: locks
@@ -369,5 +343,7 @@ defmodule AshAgent.Delegation.ConcurrencyTest do
   defp locks(%{locks: locks}) do
     own? = locks == "only the package's locks are there"
     Application.put_env(:ash_agent, :only_own_locks, own?)
+    if locks == "an audit log orders every write", do: Audited.on()
+    :ok
   end
 end
