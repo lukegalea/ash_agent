@@ -638,6 +638,30 @@ defmodule AshAgent.RunTest do
                Domain.record_step(second, %{stale | epoch: second.lease_epoch}, machinery())
     end
 
+    test "claims that came to nothing are counted until a turn is recorded", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = start!(nurse)
+      assert run.claims_since_turn == 0
+
+      # Two workers took it and died. Queuing it again and pausing it are no progress, and
+      # neither is a message that is not the model's.
+      for count <- 1..2 do
+        {:ok, claimed} = Stepper.claim(reload(run), machinery())
+        assert claimed.claims_since_turn == count
+
+        note = %{epoch: claimed.lease_epoch, outcome: :running, steps: [user_text("note")]}
+        assert Domain.record_step!(claimed, note, machinery()).claims_since_turn == count
+
+        expire_lease!(run)
+        assert Domain.recover_run!(reload(run), machinery()).claims_since_turn == count
+        Domain.pause_run!(reload(run), actor: nurse)
+        assert Domain.resume_run!(reload(run), actor: nurse).claims_since_turn == count
+      end
+
+      assert {:ok, :completed} = step(run)
+      assert reload(run).claims_since_turn == 0
+    end
+
     test "a duplicate job makes one model call", %{nurse: nurse} do
       ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 9})}])
       run = start!(nurse)

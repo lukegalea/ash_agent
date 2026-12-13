@@ -135,6 +135,13 @@ defmodule AshAgent.Run do
   policy. Pausing a paused run, resuming a run that is not paused, and either on a finished
   run are refused and change nothing, so `paused_at` is when it was first paused.
 
+  ## How a run is doing
+
+  `AshAgent.Run.Reading` reads a run and its children from what is recorded: the last sign of
+  progress, how long it has been silent, and whether it is moving, thinking, waiting on a
+  person, stalled or paused, with its reasons. `claims_since_turn` is recorded for it: a run
+  that is claimed again and again and never records a turn looks well at every one of them.
+
   ## A run under a mission
 
   A run started with `mission_id` works under an approved `AshAgent.Mission` (the host names
@@ -637,6 +644,17 @@ defmodule AshAgent.Run do
       public? true
       default 0
       description "Model calls the run has made."
+    end
+
+    attribute :claims_since_turn, :integer do
+      allow_nil? false
+      public? true
+      default 0
+
+      description """
+      Claims taken since the run last recorded a turn of the model: the attempts that came to
+      nothing, and the one under way (`AshAgent.Run.Reading`).
+      """
     end
 
     attribute :tool_call_count, :integer do

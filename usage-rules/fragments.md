@@ -396,6 +396,27 @@ end
 | Sealing | `input`, `output` and `parts`, under the run's subject's key when it names one |
 | `AshAgent.Runtime` | The model, and the guarded transport that records each call |
 
+## `AshAgent.Run.Reading`
+
+How a run is doing, for a person who looks after it: `:moving`, `:thinking`, `:waiting_on_person`, `:stalled`,
+`:paused`, `:not_known`, or how it ended, with the reasons, its last progress and how long it has been silent.
+
+```elixir
+AshAgent.Run.Reading.read(facts, DateTime.utc_now(), recent: 120, pickup: 180, recovery: 180, attempts: 3)
+```
+
+It is a pure function: you read the rows as the person asking, and hand it their facts (the moduledoc lists them).
+
+1. Say what you could not read. A fact that is missing, not loaded or forbidden makes the reading `:not_known`; never
+   put `nil`, `[]` or a default in its place. `nil` means there is none.
+2. Progress is a turn of the model or a call that succeeded by itself. Leave out of `last_call` a call a person settled
+   or answered: what a person did is not the run's progress, and neither is a claim, a recovery or a resume.
+3. Choose the limits from your own sweeps: `pickup` and `recovery` are longer than the interval of the `:step`,
+   `:execute` and `:recover` sweeps with the time a queue takes, or every run reads stalled between two of them.
+4. Do not call a run stalled because it has been silent. Show `silent_for` beside the reading.
+5. Show an approved call by its `state` in `open_calls`. `:approved_not_run` is not a finished step; only `:done` is.
+6. Read the whole tree in a fixed number of queries (`root_run_id`), never one per run.
+
 ## `AshAgent.Delegation`
 
 Opt-in, beside `AshAgent.Run` on the same resource. A run whose agent holds the target `MyClinic.Execution.Run.delegate`
