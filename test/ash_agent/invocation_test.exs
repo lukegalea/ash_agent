@@ -5,6 +5,8 @@ defmodule AshAgent.InvocationTest do
   @moduledoc false
   use AshAgent.DataCase, async: false
 
+  import AshAgent.Test.Refusal
+
   import Ecto.Query, only: [from: 2]
 
   alias AshAgent.Invocation.{Approval, Executor, IdempotencyConflict, NoPrincipal}
@@ -167,8 +169,8 @@ defmodule AshAgent.InvocationTest do
 
       assert row.status == :rejected
       assert row.failure_class == :rejected
-      assert row.error_code =~ "shoe_size is not an input"
-      assert row.error_code =~ "licence_number is required"
+      assert why(row) =~ "shoe_size is not an input"
+      assert why(row) =~ "licence_number is required"
     end
 
     test "an update target captures its subject, and needs it to exist", %{nurse: nurse} do

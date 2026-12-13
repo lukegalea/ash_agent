@@ -326,7 +326,7 @@ defmodule AshAgent.Invocation do
 
     update :fail do
       description "Record that the claimed work failed. Refused unless `epoch` still holds the lease."
-      accept [:failure_class, :error_code]
+      accept [:failure_class, :error_code, :rejection_details]
       require_atomic? false
 
       argument :epoch, :integer, allow_nil?: false
@@ -795,8 +795,11 @@ defmodule AshAgent.Invocation do
       sensitive? true
 
       description """
-      Why the request refused itself, when it did: one entry per input the pre-check
-      found at fault (`path`, `message`, and `did_you_mean` for an unknown input).
+      Why the request was refused, in words. When it refused itself: one entry per input
+      the pre-check found at fault (`path`, `message`, and `did_you_mean` for an unknown
+      input). When a business rule of its target refused it with a reason
+      (`AshAgent.BusinessError`): one entry with its `message`. `error_code` says which
+      refusal it was and quotes none of this.
       Sealed like `args` by a host that encrypts content at rest.
       """
     end

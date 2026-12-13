@@ -39,7 +39,9 @@ host's policies and start grants rule on it as on any start. Then, in the child'
 
 What narrowed the child is recorded in its `delegation`, and every step offers only those tools. More than is allowed
 is **refused and said**, not cut down: a model that asked for a tool and silently got a child without it would believe
-work was done that was not.
+work was done that was not. The refused call's `error_code` is always `"delegation_refused"`. What was asked for and why
+it cannot be had is in the call's `rejection_details`, sealed like its arguments by a host that encrypts content, and
+the model reads it as the call's result.
 
 A parent whose own version has drifted (a tool changed since it was published) gives nothing away: it would end for it
 at its next claim.

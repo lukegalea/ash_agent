@@ -27,6 +27,14 @@ Requires Elixir 1.20 or later.
 - The run fragment gains `mission_id`, `criteria_lock`, `envelope`, `prompt_tokens_used`, `output_tokens_used`,
   `self_checked?` and `verdict`, and `blocked_on` takes `:review`: hosts generate a migration for the columns.
 
+- A refusal's `error_code` is always one fixed code, and its sentence is content. A refused delegation is
+  `"delegation_refused"` and a request whose arguments do not fit is `"invalid_arguments"`; both codes used to go on
+  with the reason, up to 256 characters. The reason is in `rejection_details`, which is marked `sensitive?` like `args`
+  and sealed by a host that encrypts content at rest. The `fail` action accepts it for that, and
+  `AshAgent.BusinessError` gains `reason`, which any target may give: an agent run whose call was refused reads the code
+  and each message as the call's result. A host that matched on the text after the code reads `rejection_details`
+  instead. `AshAgent.Invocation.Target.messages/1` is gone. No migration.
+
 - Approval postures (`AshAgent.Approval.Posture`): which person decides an approval is now the package's rule,
   so small organizations, and organizations being set up, do not need a second person for every act. Hosts name
   an `AshAgent.Approval.Authority` implementation as `authority` in the `invocation` section (required, checked

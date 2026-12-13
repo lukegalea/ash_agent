@@ -139,7 +139,8 @@ Which path a claimed row takes depends on the target's effects declaration:
     `effect_system`. It gets the target's arguments it declares as inputs, and `invocation_key` if it declares one.
     It must not change anything.
 15. Return `AshAgent.BusinessError` (with a stable `code`) for a refusal the domain makes, so a process can route on
-    it. Implement `AshAgent.FailureClass` for your own error types (see `host-behaviours.md`); an unclassified error
+    it. Never build the code from what a model or a tool wrote: the sentence goes in `reason`, which is stored in
+    `rejection_details` and is what an agent run's model reads. Implement `AshAgent.FailureClass` for your own error types (see `host-behaviours.md`); an unclassified error
     is `:permanent`, except from an outside target that had started (it built valid and reached its subject): there
     an unclassified error, or a raise, is `:indeterminate`, because the call may already have gone out, and only a
     forbidden error stays `:denied`. Classify the errors your outside targets return before they call out, so they
@@ -418,7 +419,8 @@ end
 
 1. A child can do less than its parent, never more: its tools must be in both agents' toolsets, it runs as the same
    principal (or an automation for the same person), about the same subject, inside the mission's
-   `write_scope["actions"]`. Asking for more is refused, with the reason as the call's error code.
+   `write_scope["actions"]`. Asking for more is refused as `delegation_refused`, with the reason in the call's
+   `rejection_details`.
 2. One level. A child delegates again only when its published version holds nothing but `delegate` and in-loop reads,
    and then only to a child that reads.
 3. A grant is at most 40% of what is free of each meter, and the parent keeps at least 40% of what is unspent. A run

@@ -10,6 +10,8 @@ defmodule AshAgent.Delegation.LifecycleTest do
 
   use AshAgent.DataCase, async: false
 
+  import AshAgent.Test.Refusal
+
   import AshAgent.Test.Delegating.Helpers
 
   alias AshAgent.Invocation.{Executor, Reconciler}
@@ -203,8 +205,13 @@ defmodule AshAgent.Delegation.LifecycleTest do
     test "asking for more than may be given starts nothing", %{run: run} do
       call = asked!(run, %{"prompt_tokens" => 3981, "output_tokens" => 1})
 
-      assert call.error_code ==
-               "delegation_refused: at most 3980 prompt_tokens can be given, not 3981"
+      assert call.error_code == "delegation_refused"
+
+      assert call.rejection_details == %{
+               "errors" => [
+                 %{"message" => "at most 3980 prompt_tokens can be given, not 3981"}
+               ]
+             }
 
       assert children(run) == []
       assert reload(run).budget_reserved == 0
@@ -292,7 +299,7 @@ defmodule AshAgent.Delegation.LifecycleTest do
       assert reload(run).tool_call_count == 0
       [call] = calls(run)
       assert {:ok, :failed} = execute(call)
-      assert reload(call).error_code =~ "too few tool_calls are left to share"
+      assert why(reload(call)) =~ "too few tool_calls are left to share"
     end
 
     test "a child that runs out of tokens, steps or time ends, and reads as exhausted", %{
@@ -554,7 +561,7 @@ defmodule AshAgent.Delegation.LifecycleTest do
 
       # The worker wakes after all.
       assert {:ok, :failed} = Executor.run_claimed(claimed, opts())
-      assert reload(call).error_code =~ "no longer waiting for this call"
+      assert why(reload(call)) =~ "no longer waiting for this call"
       assert children(run) == []
     end
 
@@ -767,7 +774,7 @@ defmodule AshAgent.Delegation.LifecycleTest do
       # Put back as if its dispatch had never been recorded.
       call = set_call!(call, status: "ready", lease_epoch: call.lease_epoch)
       assert {:ok, :failed} = execute(call)
-      assert reload(call).error_code =~ "this call already started a run"
+      assert why(reload(call)) =~ "this call already started a run"
       assert [%{id: id}] = children(run)
       assert id == child.id
       assert map_size(reload(run).budget_holds) == 1

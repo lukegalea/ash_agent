@@ -9,6 +9,8 @@ defmodule AshAgent.Delegation.ConcurrencyTest do
 
   use AshAgent.CommittedCase, async: false
 
+  import AshAgent.Test.Refusal
+
   import AshAgent.Test.Delegating.Helpers
 
   alias AshAgent.Invocation.{Executor, Reconciler}
@@ -93,7 +95,7 @@ defmodule AshAgent.Delegation.ConcurrencyTest do
           assert assert_sound(run).budget_reserved == 4500
 
           for call <- calls, row = reload(call), row.status == :failed do
-            assert row.error_code =~ "can be given"
+            assert why(row) =~ "can be given"
           end
         end
       end

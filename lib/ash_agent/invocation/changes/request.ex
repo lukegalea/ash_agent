@@ -239,12 +239,15 @@ defmodule AshAgent.Invocation.Changes.Request do
        else: row
   end
 
-  defp reject(changeset, code, errors) do
+  # The code names the check that refused, and nothing else: the per-field errors, which may
+  # quote what the caller wrote, are stored as `rejection_details` and say what would fix it.
+  # A refusal of permission says nothing else, to anyone.
+  defp reject(changeset, code, errors) when is_atom(code) do
     changeset
     |> AshStateMachine.transition_state(:rejected)
     |> Ash.Changeset.force_change_attributes(%{
       failure_class: :rejected,
-      error_code: error_code(code, errors)
+      error_code: Atom.to_string(code)
     })
     |> put_details(%{"errors" => Enum.map(errors, &details/1)})
   end
@@ -279,15 +282,6 @@ defmodule AshAgent.Invocation.Changes.Request do
       do: Ash.Changeset.force_change_attribute(changeset, :rejection_details, details),
       else: Ash.Changeset.force_set_argument(changeset, :rejection_details, details)
   end
-
-  # The code names the check that refused; the per-field errors, stored as
-  # `rejection_details`, say what would fix it. Only the arguments' own messages follow
-  # their code, as they always have; a validation's or a state machine's prose stays in
-  # the details, and a refusal of permission says nothing else, to anyone.
-  defp error_code(:invalid_arguments, errors),
-    do: String.slice("invalid_arguments: #{Target.messages(errors)}", 0, 256)
-
-  defp error_code(code, _errors) when is_atom(code), do: Atom.to_string(code)
 
   defp details(error), do: Map.new(error, fn {key, value} -> {to_string(key), value} end)
 

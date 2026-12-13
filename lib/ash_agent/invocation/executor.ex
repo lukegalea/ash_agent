@@ -74,6 +74,9 @@ defmodule AshAgent.Invocation.Executor do
   # one of them was made, so it ends.
   @attempts 50
 
+  # How much of a refusal's reason is kept and read back to the model.
+  @max_reason 1_000
+
   @outcomes [
     :succeeded,
     :failed,
@@ -247,8 +250,8 @@ defmodule AshAgent.Invocation.Executor do
       case run_outside(target, args, target_opts) do
         {:ok, value} -> complete(claimed, completion(value), opts)
         {:not_run, reason} -> not_run(claimed, reason, opts)
-        {:error, :raised} -> record_failure(claimed, {:indeterminate, "raised"}, opts)
-        {:error, error} -> record_failure(claimed, Failure.classify_started(error), opts)
+        {:error, :raised} -> record_failure(claimed, {:indeterminate, "raised"}, nil, opts)
+        {:error, error} -> record_failure(claimed, Failure.classify_started(error), error, opts)
       end
     else
       case run_with_completion(claimed, target, args, target_opts, opts) do
@@ -272,7 +275,7 @@ defmodule AshAgent.Invocation.Executor do
               {:error, error}
 
             true ->
-              record_failure(claimed, Failure.classify(error), opts)
+              record_failure(claimed, Failure.classify(error), error, opts)
           end
       end
     end
@@ -357,7 +360,7 @@ defmodule AshAgent.Invocation.Executor do
         complete(claimed, {:mark_stale, %{error_code: code}, :stale}, opts)
 
       true ->
-        record_failure(claimed, classified, opts)
+        record_failure(claimed, classified, reason, opts)
     end
   end
 
@@ -381,7 +384,8 @@ defmodule AshAgent.Invocation.Executor do
   defp completion(summary),
     do: {:succeed, %{result: AshAgent.Storable.mark(summary)}, :succeeded}
 
-  defp record_failure(claimed, {_class, code} = classified, opts) do
+  # `error` is what was classified: its reason in words, when it has one, is kept as content.
+  defp record_failure(claimed, {_class, code} = classified, error, opts) do
     max_attempts = Info.max_attempts(claimed.__struct__)
 
     case Failure.next(classified, claimed.effects, claimed.attempt_count, max_attempts) do
@@ -397,12 +401,20 @@ defmodule AshAgent.Invocation.Executor do
         )
 
       :fail ->
-        complete(
-          claimed,
-          {:fail, %{failure_class: Failure.recorded_class(classified), error_code: code},
-           :failed},
-          opts
-        )
+        input = %{failure_class: Failure.recorded_class(classified), error_code: code}
+        complete(claimed, {:fail, Map.merge(input, details(error)), :failed}, opts)
+    end
+  end
+
+  # Passed only when there is one, so a failure without a reason writes what it always has.
+  defp details(error) do
+    case Failure.reason(error) do
+      nil ->
+        %{}
+
+      reason ->
+        message = reason |> AshAgent.Storable.mark() |> String.slice(0, @max_reason)
+        %{rejection_details: %{"errors" => [%{"message" => message}]}}
     end
   end
 

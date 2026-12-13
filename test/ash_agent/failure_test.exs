@@ -70,6 +70,18 @@ defmodule AshAgent.FailureTest do
     assert Failure.classify(error) == {:business, "slot_taken"}
   end
 
+  test "a business error's reason is found wherever the error is wrapped, and is no part of its code" do
+    refused = BusinessError.exception(code: "slot_taken", reason: "SYNTHETIC: 9:00 is taken")
+
+    for error <- [refused, invalid([refused]), unknown(invalid([refused]))] do
+      assert Failure.reason(error) == "SYNTHETIC: 9:00 is taken"
+      assert Failure.classify(error) == {:business, "slot_taken"}
+    end
+
+    for error <- [error(:business), error(:other), error(:timeout), nil],
+        do: assert(Failure.reason(error) == nil)
+  end
+
   test "backoff quadruples from thirty seconds and stops at an hour" do
     assert Enum.map(1..5, &Failure.backoff/1) ==
              [30_000, 120_000, 480_000, 1_920_000, 3_600_000]

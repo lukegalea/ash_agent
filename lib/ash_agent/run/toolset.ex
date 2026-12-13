@@ -222,7 +222,7 @@ defmodule AshAgent.Run.Toolset do
   def refusal(messages) do
     Jason.encode!(%{
       error: "not run: rejected",
-      code: String.slice("invalid_arguments: " <> Enum.join(messages, " "), 0, 256),
+      code: "invalid_arguments",
       errors: Enum.map(messages, &%{path: "input", message: &1})
     })
   end
