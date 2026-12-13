@@ -82,6 +82,9 @@ Requires Elixir 1.20 or later.
 
 ### Fixes:
 
+- A run cancelled, or taken over by another worker, after its model's answer was recorded and before what it used was
+  settled ends that worker's step as superseded. The step ended in an error on a cancelled run, and went on to record
+  the outcome of a run whose lease had passed on. What the call used is charged as before.
 - Cancelling a run, or a run failing, while a worker claims or completes one of its tool calls waits for that write
   and then goes through. It could be refused as a stale record, with nothing cancelled, and had to be asked again.
 - Recording how a tool call ended takes locks in the same order as every other write, on a host that takes one of its

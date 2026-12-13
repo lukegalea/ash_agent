@@ -951,6 +951,56 @@ defmodule AshAgent.RunTest do
     end
   end
 
+  describe "a run that moved once its model call was recorded" do
+    # The answer is recorded, then what it used is settled, then the run moves on. `fun` runs
+    # between the first and the second, as another process could.
+    defp before_settling(run, fun) do
+      name = "before-settling-#{run.id}"
+
+      :telemetry.attach(
+        name,
+        [:ash, :domain, :update, :start],
+        fn _event, _measurements, metadata, _config ->
+          if metadata[:action] == :settle do
+            :telemetry.detach(name)
+            fun.()
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(name) end)
+    end
+
+    test "cancelled: the step ends superseded, and what the call used is still charged", %{
+      nurse: nurse
+    } do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = start!(nurse)
+      before_settling(run, fn -> Domain.request_run_cancel!(reload(run), actor: nurse) end)
+
+      assert {:ok, :superseded} = step(run)
+      assert %{status: :cancelled, output: nil, budget_reserved: 0} = run = reload(run)
+      assert run.budget_spent > 0
+    end
+
+    test "taken over: the step writes nothing under the other worker's lease", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = start!(nurse)
+
+      before_settling(run, fn ->
+        run
+        |> reload()
+        |> Ash.Seed.update!(%{lease_expires_at: DateTime.add(DateTime.utc_now(), -60, :second)})
+        |> Domain.recover_run!(machinery())
+        |> Stepper.claim(machinery())
+      end)
+
+      assert {:ok, :superseded} = step(run)
+      assert %{status: :running, output: nil, lease_epoch: 2} = reload(run)
+    end
+  end
+
   describe "taint" do
     @notify "AshAgent.Test.CredentialCheck.notify_board"
     @written "AshAgent.Test.CredentialCheck.record"
