@@ -17,6 +17,8 @@ defmodule AshAgent.Test.Domain do
       description "SYNTHETIC: the clinic's credential checks, as an agent run sees them."
       action_parameters([])
     end
+
+    tool(:delegate, AshAgent.Test.Delegating.Run, :delegate)
   end
 
   resources do
@@ -88,6 +90,13 @@ defmodule AshAgent.Test.Domain do
     resource AshAgent.Test.Step do
       define :list_steps, action: :read
     end
+
+    resource AshAgent.Test.Delegating.Run do
+      define :start_delegating_run, action: :start, args: [:agent, :input]
+    end
+
+    resource AshAgent.Test.Delegating.Step
+    resource AshAgent.Test.Delegating.Invocation
 
     resource AshAgent.Test.Tenant do
       define :create_tenant, action: :create

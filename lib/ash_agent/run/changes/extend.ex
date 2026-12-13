@@ -30,6 +30,12 @@ defmodule AshAgent.Run.Changes.Extend do
           vars: [status: data.status]
         )
 
+      AshAgent.Delegation.Child.child?(data) ->
+        Ash.Changeset.add_error(changeset,
+          field: :budget_limit,
+          message: "a child run's budget is the share its parent gave it, and cannot be extended"
+        )
+
       is_nil(data.budget_limit) ->
         Ash.Changeset.add_error(changeset,
           field: :budget_limit,

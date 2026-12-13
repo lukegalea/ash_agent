@@ -21,7 +21,9 @@ defmodule AshAgent.Invocation.Executor do
          epoch, so a worker whose lease was taken over in the meantime matches no row,
          and its transaction rolls back with the target's effect in it: exactly one
          committed effect, whichever worker wins. An expired lease means the effect did
-         not happen, so the row is made ready again;
+         not happen, so the row is made ready again. A `delegate` call
+         (`AshAgent.Delegation`) that lost to another write of the run that asked is run
+         again at once, under the same claim;
        * a target that reaches outside runs with no transaction open, and its outcome is
          recorded under the fence afterwards. An idempotent one is given the invocation
          key (`context.ash_agent.invocation_key`) to send as the outside service's
@@ -64,6 +66,7 @@ defmodule AshAgent.Invocation.Executor do
   require Ash.Query
   require Logger
 
+  alias AshAgent.Delegation.Child
   alias AshAgent.Invocation.{Changes.Claim, Dispatch, Failure, Info, LeaseLost, Target}
 
   @outcomes [
@@ -225,7 +228,7 @@ defmodule AshAgent.Invocation.Executor do
     end
   end
 
-  defp run_as(claimed, target, actor, opts) do
+  defp run_as(claimed, target, actor, opts, attempts \\ Child.attempts()) do
     args = stored_args(claimed, opts)
 
     target_opts = [
@@ -251,9 +254,16 @@ defmodule AshAgent.Invocation.Executor do
           {:ok, outcome}
 
         {:error, error} ->
-          if lease_lost?(error),
-            do: {:ok, :superseded},
-            else: record_failure(claimed, Failure.classify(error), opts)
+          cond do
+            lease_lost?(error) ->
+              {:ok, :superseded}
+
+            attempts > 1 and Child.contended?(target, error) ->
+              run_as(claimed, target, actor, opts, attempts - 1)
+
+            true ->
+              record_failure(claimed, Failure.classify(error), opts)
+          end
       end
     end
   end

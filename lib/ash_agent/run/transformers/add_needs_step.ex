@@ -27,10 +27,18 @@ defmodule AshAgent.Run.Transformers.AddNeedsStep do
           dsl,
           :needs_step,
           :boolean,
-          {AshAgent.Run.Calculations.NeedsStep, invocation: invocation},
+          {AshAgent.Run.Calculations.NeedsStep, options(dsl, invocation)},
           public?: true,
           description: "Whether the run has a step to take now."
         )
     end
+  end
+
+  # A run resource that delegates is named too: whether a child has a step depends on the
+  # runs above it.
+  defp options(dsl, invocation) do
+    if AshAgent.Delegation.Child.adopted?(dsl),
+      do: [invocation: invocation, run: Transformer.get_persisted(dsl, :module)],
+      else: [invocation: invocation]
   end
 end

@@ -5,7 +5,8 @@ defmodule AshAgent.Run.Changes.ClaimStep do
   @moduledoc """
   The `claim_step` action's work, after its filter and `optimistic_lock(:lease_epoch)`.
 
-  A run waiting on its budget or a limit is not claimable: only its host lifts those.
+  A paused run is not claimable: the claim is filtered on `paused_at`. Nor is a run waiting on
+  its budget or a limit: only its host lifts those.
   Otherwise the claim reads the pinned version and decides, in this order:
 
     * the deadline has passed: `failed` with `:timeout`, `"deadline_passed"`;
@@ -19,6 +20,17 @@ defmodule AshAgent.Run.Changes.ClaimStep do
     * the run has spent its token budget: `waiting` on `:budget`;
     * otherwise `running`, with a lease of `lease_for` milliseconds.
 
+  On a resource that delegates (`AshAgent.Delegation`), what a run's children used or hold of a
+  meter counts as used, and a child is claimed differently:
+
+    * when the invocation that started it no longer waits for it: `cancelled`, with
+      `"delegation_over"`;
+    * while it or a run above it is paused, not at all, unless its time is up or its invocation
+      no longer waits: a pause does not keep a budget held for good;
+    * where another run waits on a limit or its budget, it ends: `failed` with `:budget` and
+      the same code. Reaching its tool calls does not end it: every further call is refused,
+      and it may still answer.
+
   The epoch is taken by the action's `optimistic_lock`, so two claims from one reading
   cannot both win. The version read is put in the claimed run's metadata
   (`:agent_version`) for the step.
@@ -26,8 +38,11 @@ defmodule AshAgent.Run.Changes.ClaimStep do
 
   use Ash.Resource.Change
 
+  require Ash.Expr
+
   alias AshAgent.AgentVersion.Definition
-  alias AshAgent.Run.Info
+  alias AshAgent.Delegation.Child
+  alias AshAgent.Run.{Calculations.NeedsStep, Info}
 
   @impl true
   def change(changeset, _opts, _context) do
@@ -39,9 +54,18 @@ defmodule AshAgent.Run.Changes.ClaimStep do
         vars: [blocked_on: changeset.data.blocked_on]
       )
     else
-      Ash.Changeset.before_action(changeset, &decide/1)
+      changeset
+      |> unless_paused(not Child.child?(changeset.data))
+      |> Ash.Changeset.before_action(&decide/1)
     end
   end
+
+  # In the update's own filter, so a claim that races a pause takes the step before it or not
+  # at all.
+  defp unless_paused(changeset, true),
+    do: Ash.Changeset.filter(changeset, Ash.Expr.expr(is_nil(paused_at)))
+
+  defp unless_paused(changeset, false), do: changeset
 
   defp decide(changeset) do
     run = changeset.data
@@ -65,29 +89,42 @@ defmodule AshAgent.Run.Changes.ClaimStep do
   defp decide(changeset, run, version) do
     limits = Map.new(version.limits || %{}, fn {key, value} -> {to_string(key), value} end)
     now = DateTime.utc_now()
-    spent = spent_meter(run)
+    child? = Child.child?(run)
 
     cond do
+      child? and over?(changeset, run) ->
+        finish(changeset, :cancelled, blocked_on: nil, error_code: "delegation_over")
+
       run.deadline_at && DateTime.compare(run.deadline_at, now) != :gt ->
         finish(changeset, :failed, failure_class: :timeout, error_code: "deadline_passed")
 
+      true ->
+        changeset |> unless_paused(child?) |> decide(run, version, limits, now, child?)
+    end
+  end
+
+  defp decide(changeset, run, version, limits, now, child?) do
+    spent = spent_meter(run, child?)
+
+    cond do
       match?({:error, _}, Definition.check_pinned(version, draft?: run.mode != :live)) ->
         finish(changeset, :failed, failure_class: :permanent, error_code: "definition_drift")
 
       reached?(run.step_count, limits["max_steps"]) ->
-        finish(changeset, :waiting, blocked_on: :limit, error_code: "max_steps")
+        park(changeset, child?, :limit, "max_steps")
 
-      reached?(run.tool_call_count, limits["max_tool_calls"]) ->
-        finish(changeset, :waiting, blocked_on: :limit, error_code: "max_tool_calls")
+      not child? and reached?(used(run, "tool_calls"), limits["max_tool_calls"]) ->
+        park(changeset, child?, :limit, "max_tool_calls")
 
       spent ->
-        finish(changeset, :waiting, blocked_on: :limit, error_code: "envelope_#{spent}")
+        park(changeset, child?, :limit, "envelope_#{spent}")
 
       reached?(run.budget_spent, run.budget_limit) ->
-        finish(changeset, :waiting, blocked_on: :budget, error_code: "token_budget")
+        park(changeset, child?, :budget, "token_budget")
 
       true ->
         changeset
+        |> unless_held(child?)
         |> AshStateMachine.transition_state(:running)
         |> Ash.Changeset.force_change_attributes(%{
           blocked_on: nil,
@@ -95,6 +132,34 @@ defmodule AshAgent.Run.Changes.ClaimStep do
           lease_expires_at:
             DateTime.add(now, Ash.Changeset.get_argument(changeset, :lease_for), :millisecond)
         })
+    end
+  end
+
+  # A run waits for its host to lift a limit. A child has only what it was given: it ends.
+  defp park(changeset, false, blocked_on, code),
+    do: finish(changeset, :waiting, blocked_on: blocked_on, error_code: code)
+
+  defp park(changeset, true, _blocked_on, code),
+    do: finish(changeset, :failed, blocked_on: nil, failure_class: :budget, error_code: code)
+
+  # In the update's own filter, so a claim that races a pause of the run above takes the step
+  # before the pause or not at all.
+  defp unless_held(changeset, false), do: changeset
+
+  defp unless_held(changeset, true) do
+    held = NeedsStep.held(changeset.resource)
+    Ash.Changeset.filter(changeset, Ash.Expr.expr(not (^held)))
+  end
+
+  defp over?(changeset, run) do
+    case Ash.get(Info.invocation(changeset.resource), run.delegated_by_id,
+           tenant: changeset.tenant,
+           authorize?: false,
+           not_found_error?: false
+         ) do
+      {:ok, %{status: :dispatched, cancel_requested_at: nil}} -> false
+      {:ok, _closed_or_gone} -> true
+      {:error, _unreadable} -> false
     end
   end
 
@@ -108,17 +173,16 @@ defmodule AshAgent.Run.Changes.ClaimStep do
     )
   end
 
-  # The first meter of a mission run's envelope it has spent, or nil.
-  defp spent_meter(run) do
+  # The first meter of a run's envelope it has spent, or nil.
+  defp spent_meter(run, child?) do
     envelope = run.envelope || %{}
 
-    [
-      {"prompt_tokens", run.prompt_tokens_used},
-      {"output_tokens", run.output_tokens_used},
-      {"tool_calls", run.tool_call_count}
-    ]
-    |> Enum.find_value(fn {meter, used} -> if reached?(used, envelope[meter]), do: meter end)
+    if(child?, do: [], else: ["tool_calls"])
+    |> then(&(["prompt_tokens", "output_tokens"] ++ &1))
+    |> Enum.find(&reached?(used(run, &1), envelope[&1]))
   end
+
+  defp used(run, meter), do: Child.used(run, meter)
 
   defp reached?(count, limit) when is_integer(limit), do: count >= limit
   defp reached?(_count, _no_limit), do: false
