@@ -56,6 +56,7 @@ defmodule AshAgent.Run.Changes.Start do
   use Ash.Resource.Change
 
   alias AshAgent.AgentVersion.Definition
+  alias AshAgent.Delegation.{Binding, Order}
   alias AshAgent.Invocation.NoPrincipal
   alias AshAgent.Run.{Enqueue, Info, Subject}
 
@@ -123,7 +124,7 @@ defmodule AshAgent.Run.Changes.Start do
 
   defp version(changeset, key) do
     case {mission(changeset), Ash.Changeset.get_argument(changeset, :agent_version_id)} do
-      {nil, nil} -> released_or_latest(changeset, key)
+      {nil, nil} -> current(changeset, key, changeset.context[:ash_agent_delegation])
       {nil, id} -> named(changeset, key, id)
       {mission, _ignored} -> mission_version(changeset, key, mission)
     end
@@ -233,32 +234,46 @@ defmodule AshAgent.Run.Changes.Start do
   defp earliest(one, nil), do: one
   defp earliest(one, other), do: min(one, other)
 
-  # A live run starts on what the active release pins, so a version published after it is
-  # not live until a release promotes it. A run that is not live measures the latest
-  # published one (or names its own), as it always did.
-  defp released_or_latest(changeset, key) do
-    case released(changeset, key) do
-      {:ok, nil} -> latest_published(changeset, key)
-      {:ok, id} -> pinned(changeset, key, id)
+  # A run another one delegates to starts on the version that call was requested for, or not at
+  # all (`AshAgent.Delegation.Binding`).
+  defp current(changeset, key, %Order{agent_version_id: id}),
+    do: Binding.pin(changeset.resource, key, id, changeset.tenant)
+
+  defp current(changeset, key, _not_delegated) do
+    if live?(changeset),
+      do: live_version(changeset.resource, key, changeset.tenant),
+      else: latest_published(changeset.resource, key, changeset.tenant)
+  end
+
+  @doc false
+  # The version a live run of `key` starts on: what the active release pins, so a version
+  # published after it is not live until a release promotes it, and otherwise the latest
+  # published one. A run that is not live measures the latest published one (or names its own),
+  # as it always did. An agent with no such version is an `InvalidArgument` on `:agent`.
+  @spec live_version(Ash.Resource.t(), String.t(), term()) ::
+          {:ok, Ash.Resource.record()} | {:error, term()}
+  def live_version(resource, key, tenant) do
+    case released(resource, key, tenant) do
+      {:ok, nil} -> latest_published(resource, key, tenant)
+      {:ok, id} -> pinned(resource, key, id, tenant)
       {:error, error} -> {:error, error}
     end
   end
 
-  defp released(changeset, key) do
-    with true <- live?(changeset),
-         invocation when not is_nil(invocation) <- Info.invocation(changeset.resource),
+  defp released(resource, key, tenant) do
+    with invocation when not is_nil(invocation) <- Info.invocation(resource),
          module when not is_nil(module) <- AshAgent.Invocation.Info.release_manifest(invocation),
          true <- Code.ensure_loaded?(module) and function_exported?(module, :agent_version, 2) do
-      module.agent_version(key, changeset.tenant)
+      module.agent_version(key, tenant)
     else
       _no_release -> {:ok, nil}
     end
   end
 
-  defp pinned(changeset, key, id) do
-    case changeset.resource
+  defp pinned(resource, key, id, tenant) do
+    case resource
          |> Info.agent_version()
-         |> Ash.get(id, tenant: changeset.tenant, authorize?: false, not_found_error?: false) do
+         |> Ash.get(id, tenant: tenant, authorize?: false, not_found_error?: false) do
       {:ok, %{key: ^key} = version} ->
         {:ok, version}
 
@@ -314,13 +329,10 @@ defmodule AshAgent.Run.Changes.Start do
     end
   end
 
-  defp latest_published(changeset, key) do
-    changeset.resource
+  defp latest_published(resource, key, tenant) do
+    resource
     |> Info.agent_version()
-    |> Ash.Query.for_read(:latest_published, %{key: key},
-      tenant: changeset.tenant,
-      authorize?: false
-    )
+    |> Ash.Query.for_read(:latest_published, %{key: key}, tenant: tenant, authorize?: false)
     |> Ash.read_one()
     |> case do
       {:ok, nil} ->

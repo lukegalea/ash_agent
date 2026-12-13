@@ -22,16 +22,20 @@ defmodule AshAgent.Test.Delegating.Invocation do
 
   attributes do
     attribute :clinic_id, :string, allow_nil?: false, public?: true
+    attribute :revision, :integer, allow_nil?: false, default: 0, public?: true
   end
 
   invocation do
     execution_identity(AshAgent.Test.ExecutionIdentity)
     digest_key(AshAgent.Test.DigestKey)
+    release_manifest(AshAgent.Test.ReleaseManifest)
     run(AshAgent.Test.Delegating.Run)
     authority(AshAgent.Test.Authority)
   end
 
   changes do
     change {AshAgent.Run.Changes.Wake, run: AshAgent.Test.Delegating.Run}, on: [:update]
+    change AshAgent.Test.Delegating.Locked, on: [:update]
+    change AshAgent.Test.Audited, on: [:create, :update]
   end
 end

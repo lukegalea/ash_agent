@@ -23,7 +23,7 @@ defmodule AshAgent.Delegation.Actions.Delegate do
   use Ash.Resource.Actions.Implementation
 
   alias AshAgent.AgentVersion.Definition
-  alias AshAgent.Delegation.{Child, Order, Refusal}
+  alias AshAgent.Delegation.{Binding, Child, Order, Refusal}
   alias AshAgent.ExecutionIdentity
   alias AshAgent.Invocation.{Dispatch, Executor, NoPrincipal}
   alias AshAgent.Mission.Approval
@@ -49,6 +49,7 @@ defmodule AshAgent.Delegation.Actions.Delegate do
          :ok <- own_call(parent, invocation),
          :ok <- waiting(parent),
          :ok <- first(resource, invocation, opts),
+         {:ok, agent_version_id} <- bound(resource, invocation, input.arguments.agent),
          {:ok, version} <- version(resource, parent, opts),
          :ok <- undrifted(version),
          {:ok, toolset} <- toolset(resource, parent, version, opts),
@@ -60,6 +61,7 @@ defmodule AshAgent.Delegation.Actions.Delegate do
            parent: parent,
            version: version,
            invocation: invocation,
+           agent_version_id: agent_version_id,
            tools: tools,
            asked: asked(input.arguments),
            write_scope: scope
@@ -133,6 +135,13 @@ defmodule AshAgent.Delegation.Actions.Delegate do
     if Child.find(resource, invocation.id, opts),
       do: refuse("this call already started a run"),
       else: :ok
+  end
+
+  defp bound(resource, invocation, agent) do
+    case Binding.version_id(invocation, resource, agent) do
+      nil -> refuse("this call is not bound to a version of #{inspect(agent)}")
+      id -> {:ok, id}
+    end
   end
 
   defp version(resource, parent, opts),

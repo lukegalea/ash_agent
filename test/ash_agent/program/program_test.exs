@@ -402,8 +402,9 @@ defmodule AshAgent.ProgramTest do
 
     try do
       assert {:ok, result} = run(@long_notes, %{"clinic" => "north"}, agent)
-      assert_receive {:step, %{ash_agent_program: digest}}
-      assert digest == result.digest
+      # Other tests run programs at the same time, and the handler hears their steps too.
+      %{digest: digest} = result
+      assert_receive {:step, %{ash_agent_program: ^digest}}
     after
       :telemetry.detach(handler)
     end

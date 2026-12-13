@@ -6,6 +6,8 @@ defmodule AshAgent.Test.Invocation do
   The test host's invocation resource: the `AshAgent.Invocation` fragment on a plain
   `Ash.Resource` over Postgres, with no tenancy, policies, audit or triggers. It shows the
   fragment needs nothing a particular host supplies beyond the `invocation` section.
+
+  Every update is under `optimistic_lock(:revision)`, as on `AshAgent.Test.Run`.
   """
 
   use Ash.Resource,
@@ -22,6 +24,7 @@ defmodule AshAgent.Test.Invocation do
   # (`AshAgent.Test.InvocationSource`).
   attributes do
     create_timestamp :inserted_at, public?: true
+    attribute :revision, :integer, allow_nil?: false, default: 0, public?: true
   end
 
   invocation do
@@ -34,5 +37,7 @@ defmodule AshAgent.Test.Invocation do
 
   changes do
     change {AshAgent.Run.Changes.Wake, run: AshAgent.Test.Run}, on: [:update]
+    change optimistic_lock(:revision), on: [:update]
+    change AshAgent.Test.Audited, on: [:create, :update]
   end
 end

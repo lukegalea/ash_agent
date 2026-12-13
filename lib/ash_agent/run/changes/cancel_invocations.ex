@@ -10,9 +10,12 @@ defmodule AshAgent.Run.Changes.CancelInvocations do
   one that finished is left as it is. Nothing done is undone: reversing an effect is a
   separate request, never a side effect of cancelling.
 
-  On a resource that delegates (`AshAgent.Delegation`) the invocations are locked as they are
-  read, so one that a worker is claiming at that moment is waited for and then asked as the
-  claim left it.
+  The invocations are locked as they are read, in the order of their ids: one that a worker is
+  claiming or completing at that moment is waited for, and then asked as that write left it. An
+  update that matches no row would take the whole cancellation back. The lock comes after the
+  run's own row is written, so a host that takes a lock of its own with every write (an audit
+  log written in order) holds that one already: every write takes the host's lock first and the
+  rows after it.
 
   The invocations are found and cancelled without authorization: the decision to stop
   the run was authorized on the run, and this is that decision's bookkeeping.
@@ -22,7 +25,6 @@ defmodule AshAgent.Run.Changes.CancelInvocations do
 
   require Ash.Query
 
-  alias AshAgent.Delegation.Child
   alias AshAgent.Run.Info
 
   @open AshAgent.Invocation.open_statuses()
@@ -41,49 +43,23 @@ defmodule AshAgent.Run.Changes.CancelInvocations do
   @spec cascade(Ash.Changeset.t(), Ash.Resource.record()) :: :ok | {:error, term()}
   def cascade(changeset, run) do
     opts = [tenant: changeset.tenant, authorize?: false]
-    invocation = Info.invocation(changeset.resource)
 
-    invocation
+    changeset.resource
+    |> Info.invocation()
     |> Ash.Query.filter(run_id == ^run.id and status in ^@open and is_nil(cancel_requested_at))
-    |> locked(Child.adopted?(changeset.resource))
+    |> Ash.Query.sort(id: :asc)
+    |> Ash.Query.lock(:for_update)
     |> Ash.read(opts)
     |> case do
-      {:ok, rows} -> Enum.reduce_while(rows, :ok, &cancel(&1, &2, invocation, opts))
+      {:ok, rows} -> Enum.reduce_while(rows, :ok, &cancel(&1, &2, opts))
       {:error, error} -> {:error, error}
     end
   end
 
-  # An update that matches no row inside this transaction takes all of it back, so the row is
-  # not to be read before a claim and written after it.
-  defp locked(query, true), do: query |> Ash.Query.sort(id: :asc) |> Ash.Query.lock(:for_update)
-  defp locked(query, false), do: query
-
-  # A row a worker claimed in the meantime is read again and asked once more: the claim
-  # either landed first (it is executing, and records the request) or not at all.
-  defp cancel(row, :ok, invocation, opts, retried? \\ false) do
+  defp cancel(row, :ok, opts) do
     case row |> Ash.Changeset.for_update(:request_cancel, %{}, opts) |> Ash.update() do
-      {:ok, _row} ->
-        {:cont, :ok}
-
-      {:error, error} ->
-        if retried? or not stale?(error) do
-          {:halt, {:error, error}}
-        else
-          case Ash.get(invocation, row.id, opts) do
-            {:ok, %{status: status} = fresh} when status in @open ->
-              cancel(fresh, :ok, invocation, opts, true)
-
-            {:ok, _finished} ->
-              {:cont, :ok}
-
-            {:error, error} ->
-              {:halt, {:error, error}}
-          end
-        end
+      {:ok, _row} -> {:cont, :ok}
+      {:error, error} -> {:halt, {:error, error}}
     end
   end
-
-  defp stale?(%Ash.Error.Changes.StaleRecord{}), do: true
-  defp stale?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &stale?/1)
-  defp stale?(_error), do: false
 end

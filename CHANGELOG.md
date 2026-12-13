@@ -71,7 +71,9 @@ Requires Elixir 1.20 or later.
   scope and budget (four meters, at most 40% of what is free of each) can only be less than its parent's; asking for
   more is refused. It reports back in a typed envelope, its approvals are its own, and it is cancelled and held with
   its parent. A host that adopts it generates a migration for five columns and declares the effects of `delegate`; a
-  host that does not is unchanged. See `documentation/adr/0001-bounded-delegation.md`.
+  host that does not is unchanged. The call is for the version of that agent that is published when it is asked for:
+  the version is in what an approver is shown and in what their approval binds, and the call is refused when another
+  one is published, or it was withdrawn, before the child starts. See `documentation/adr/0001-bounded-delegation.md`.
 - Host run facets: `config :ash_agent, :open_lineage_run_facets` names a provider (a module with
   `run_facets/1`, an `{module, function}` pair, or a one-argument function) whose map is merged under
   `run.facets` on every event — `START`, `COMPLETE` and `FAIL`. The package's `parent` facet wins a
@@ -80,6 +82,12 @@ Requires Elixir 1.20 or later.
 
 ### Fixes:
 
+- Cancelling a run, or a run failing, while a worker claims or completes one of its tool calls waits for that write
+  and then goes through. It could be refused as a stale record, with nothing cancelled, and had to be asked again.
+- Recording how a tool call ended takes locks in the same order as every other write, on a host that takes one of its
+  own with every write (an audit log written in order). The invocation was locked first, so a run being cancelled at
+  that moment and the worker could each hold what the other wanted, and the database ended one of them. A completion
+  that meets another write of its row is made again under the same lease; a lost lease is still lost.
 - A step whose record met another write of the run (its budget extended while the model was called, on a host that
   locks every write to a row) was dropped as superseded although its lease still held, and its model call was made
   again after the lease ran out. The record is now written on the run as it stands; only a lost lease drops it.

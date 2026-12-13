@@ -5,7 +5,8 @@ SPDX-License-Identifier: MIT
 
 # ADR 0001: A run may start a narrowed child run
 
-**Status:** accepted, 2026-12-13. Built as `AshAgent.Delegation`.
+**Status:** accepted, 2026-12-13. Built as `AshAgent.Delegation`. Amended the same day, before any host adopted it: the
+call is bound to the version that is published when it is asked for (section 1).
 
 ## Context
 
@@ -47,9 +48,18 @@ at its next claim.
 principal, and the call and its arguments in the parent's journal, because anyone who may request an invocation can
 write a run's id in it, and a call the step answered itself leaves its key free.
 
-The call names an agent, not a version. The child pins the version that is published when it starts, as any run does,
-which may be a later one than when the call was approved. Its tools are the ones named, under the digests the parent
-has, whichever version it is; its instructions may differ.
+**The version that was approved is the version that runs.** The call names an agent. The version a live run of that agent
+would start on is looked up when the call is requested, and kept on the invocation as a precondition
+(`AshAgent.Delegation.Binding`): its id, the agent's key and the version's number. It is therefore in the
+`authorization_details` an approver is shown, under the `approval_digest` their approval binds, and on a call that needs
+no approval too. No input of any action sets it.
+
+The child starts on that version or not at all. When it starts, the current version is looked up again. The call fails
+with a reason the model reads when the published version is another one, and when the one it names was withdrawn, even
+where a release still names it. The model may ask again, which is a new call, for the version that is published then, and
+with a decision of its own. A call for an agent with no published version is refused as it is requested, before anyone
+is asked to approve it. Starting the newer version instead would run instructions nobody approved, and starting the
+older one would run what someone has since replaced or withdrawn.
 
 ### 2. One level, or two when the first only coordinates
 
@@ -140,12 +150,14 @@ child's call, nor the reverse, and a report approves nothing.
 A run that ends, however it ends, cancels its unfinished children and theirs in the same transaction. The rule that
 makes this safe is one order of writing: **whatever writes two runs of a tree writes the upper one first, then the
 lower one, then the invocation between them.** Starting, ending and cancelling all do. A run that ends locks its open
-calls as it reads them, so one being claimed at that moment is waited for. So a child being started when
+calls as it reads them, so one being claimed at that moment is waited for; that holds for every run, also on a host that
+does not delegate. So a child being started when
 its parent is cancelled either finds the parent ended and is not started, or is there to be cancelled; and a worker
 that dies half way has cancelled nothing.
 
 The first write is an update, not a lock taken ahead of it. A host whose audit trail takes a lock of its own with
-every write then takes that lock at the same place each time.
+every write then takes that lock at the same place each time. The worker that completes a call keeps to it as well: it
+reads its row without a lock and writes it under its lease, and when another write came in between it does both again.
 
 **Pausing a run holds its children.** A pause is a person saying "wait while I look", and a tree that went on working
 would make that untrue. While any run above it is paused, a child claims no step. As for the run itself, a step in
@@ -178,6 +190,10 @@ belongs to that trace, otherwise the `delegate` invocation's, or the parent's.
 
 ## Not chosen
 
+* **Comparing versions only where an approval is asked for.** The call that needs no approval was still asked for with
+  one version in mind, and one rule is easier to rely on than two.
+* **Starting the version the call was made for after another was published.** Runs already started on it do go on, but
+  a new one would start on what its owner has replaced.
 * **Cutting a request down to what is allowed.** Quieter, and it hides from the model what it did not get.
 * **Holding every grant on the root's row.** One place to look, but every end of a grandchild would then write three
   runs, and the bound is the same.

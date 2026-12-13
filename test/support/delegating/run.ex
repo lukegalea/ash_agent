@@ -56,5 +56,6 @@ defmodule AshAgent.Test.Delegating.Run do
     change AshAgent.Test.Delegating.Traced, on: [:create]
     change AshAgent.Test.Delegating.Gated, on: [:create, :update]
     change AshAgent.Test.Delegating.Locked, on: [:update]
+    change AshAgent.Test.Audited, on: [:create, :update]
   end
 end

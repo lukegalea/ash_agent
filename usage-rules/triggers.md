@@ -138,6 +138,9 @@ end
    the executing job, so a step whose tools were in-loop reads, which records the run queued from inside its own job,
    would have its next job dropped and wait for the sweep. Leave `:executing` out of the unique states; the claim
    decides between two jobs, and the loser ends as `:skipped` before any model call.
-3. **`:recover` keeps ash_oban's default lock**: it is a plain database transition.
+3. **`:recover` keeps ash_oban's default lock**: it is a plain database transition. On a host that takes a lock of its
+   own with every write (an audit log written in order), set `lock_for_update? false` on every trigger of these
+   resources: ash_oban would lock the row before your lock, and the package takes yours first, always. Give the
+   resource an `optimistic_lock` then, which refuses a write from a row that moved on.
 4. The same rules as for invocations: `actor_persister :none`, `use_tenant_from_record? true`, a `scheduler_cron`
    kept on purpose, job arguments carrying the row's id only.
