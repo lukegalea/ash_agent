@@ -511,8 +511,14 @@ defmodule AshAgent.Run.Stepper do
 
     case consume(acc, messages, loop_opts, fingerprint, opts) do
       {:done, result, acc} ->
-        run = Budget.settle(acc.run, tokens(result.usage), opts)
-        finish(%{acc | run: run}, result, version, toolset, fingerprint, opts)
+        settled = Budget.settle(acc.run, tokens(result.usage), opts)
+
+        # Settling reads the run again when another write got in first, and that write may
+        # have cancelled it or given its lease to another worker. What the call used is
+        # charged either way; the rest is no longer this worker's to record.
+        if held?(settled, acc.run),
+          do: finish(%{acc | run: settled}, result, version, toolset, fingerprint, opts),
+          else: {:ok, :superseded}
 
       {:stopped, result, acc} ->
         Budget.settle(acc.run, 0, opts)
@@ -969,13 +975,19 @@ defmodule AshAgent.Run.Stepper do
 
   defp still_held(%resource{} = run, opts) do
     case Ash.get(resource, run.id, opts) do
-      {:ok, %{status: :running, lease_epoch: epoch} = current} when epoch == run.lease_epoch ->
-        {:ok, %{current | __metadata__: Map.merge(current.__metadata__, run.__metadata__)}}
+      {:ok, current} ->
+        if held?(current, run),
+          do: {:ok, %{current | __metadata__: Map.merge(current.__metadata__, run.__metadata__)}},
+          else: :lost
 
-      _taken_or_unreadable ->
+      _unreadable ->
         :lost
     end
   end
+
+  # Whether `current`, the row as it now stands, is still the run this worker claimed.
+  defp held?(current, run),
+    do: current.status == :running and current.lease_epoch == run.lease_epoch
 
   defp fail_with(run, error, opts) do
     {class, code} = Failure.classify(error)
