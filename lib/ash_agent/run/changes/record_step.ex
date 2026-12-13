@@ -26,7 +26,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
 
   A step that took in a result from outside (`tainted`) marks the run `tainted?`. A step of
   a run under a mission may also record the prompt and output tokens its call used, that it
-  gave the run its self-check turn (`self_checked`), and its done-condition's `verdict`.
+  gave the run its self-check turn (`self_checked`), and its done-condition's `verdict`. A turn
+  of the model among `steps` starts `claims_since_turn` over.
 
   `outcome` moves the run: `:running` (it carries on: only messages are appended, and
   `lease_for` renews the lease under the same epoch),
@@ -61,6 +62,7 @@ defmodule AshAgent.Run.Changes.RecordStep do
         prompt_tokens_used: data.prompt_tokens_used + arg.(:prompt_tokens),
         output_tokens_used: data.output_tokens_used + arg.(:output_tokens)
       }
+      |> Map.merge(if turn?(steps), do: %{claims_since_turn: 0}, else: %{})
       |> Map.merge(if arg.(:self_checked), do: %{self_checked?: true}, else: %{})
       |> Map.merge(if arg.(:verdict), do: %{verdict: arg.(:verdict)}, else: %{})
       |> Map.merge(state_attributes(outcome, changeset))
@@ -73,6 +75,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
       end
     end)
   end
+
+  defp turn?(steps), do: Enum.any?(steps, &(to_string(&1[:role] || &1["role"]) == "assistant"))
 
   defp state_attributes(:running, changeset) do
     case Ash.Changeset.get_argument(changeset, :lease_for) do

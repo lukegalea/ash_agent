@@ -129,6 +129,7 @@ defmodule AshAgent.Run.Changes.ClaimStep do
         |> Ash.Changeset.force_change_attributes(%{
           blocked_on: nil,
           error_code: nil,
+          claims_since_turn: run.claims_since_turn + 1,
           lease_expires_at:
             DateTime.add(now, Ash.Changeset.get_argument(changeset, :lease_for), :millisecond)
         })

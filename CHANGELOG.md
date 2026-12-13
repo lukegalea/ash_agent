@@ -27,6 +27,9 @@ Requires Elixir 1.20 or later.
 - The run fragment gains `mission_id`, `criteria_lock`, `envelope`, `prompt_tokens_used`, `output_tokens_used`,
   `self_checked?` and `verdict`, and `blocked_on` takes `:review`: hosts generate a migration for the columns.
 
+- The run fragment gains `claims_since_turn`: hosts generate a migration for the column. It counts the claims a run
+  has had since it last recorded a turn of the model, for `AshAgent.Run.Reading`.
+
 - A refusal's `error_code` is always one fixed code, and its sentence is content. A refused delegation is
   `"delegation_refused"` and a request whose arguments do not fit is `"invalid_arguments"`; both codes used to go on
   with the reason, up to 256 characters. The reason is in `rejection_details`, which is marked `sensitive?` like `args`
