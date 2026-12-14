@@ -22,6 +22,15 @@ defmodule AshAgent.Mission.Dsl do
         The module implementing `AshAgent.ExecutionIdentity` for the host. `approve` asks its
         `principal_for/2` who the actor is, and only a person acting as themselves may approve.
         """
+      ],
+      path_enforcer: [
+        type: :atom,
+        doc: """
+        The host's module that holds a run's tools to the `"paths"` of its mission's write
+        scope. The package cannot see what path a tool touches and never calls it: naming it
+        is the host's word that something does. Without one, a mission with paths is refused
+        (`AshAgent.Mission.Scope`).
+        """
       ]
     ]
   }

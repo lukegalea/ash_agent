@@ -4,7 +4,8 @@
 defmodule AshAgent.Run.Verifiers.VerifyHost do
   @moduledoc """
   Checks that a resource including `AshAgent.Run` supplies what the fragment needs: every
-  option of the `run` section, and, when it uses `AshOban`, triggers named `:step` and
+  option of the `run` section; when it names a `mission`, that its invocation resource names it
+  back; and, when it uses `AshOban`, triggers named `:step` and
   `:recover` that run the actions of the same names.
   """
 
@@ -26,6 +27,7 @@ defmodule AshAgent.Run.Verifiers.VerifyHost do
 
     (Enum.map(@options, &option(dsl, &1)) ++
        [
+         missions(dsl, module),
          trigger(dsl, :step, "start and every step enqueue it for a run with work to do"),
          trigger(dsl, :recover, "it queues again a run whose worker died holding the lease")
        ])
@@ -45,6 +47,22 @@ defmodule AshAgent.Run.Verifiers.VerifyHost do
     else
       {[:run, name],
        "a run resource must name its #{what} module: `run do #{name} MyApp.Module end`"}
+    end
+  end
+
+  # A call is held to its run's mission where it is requested and claimed, which is read off the
+  # run its invocation resource names. One that names none would hold no call to anything.
+  defp missions(dsl, module) do
+    mission = Verifier.get_option(dsl, [:run], :mission)
+    invocation = Verifier.get_option(dsl, [:run], :invocation)
+
+    if is_nil(mission) or is_nil(invocation) or AshAgent.Invocation.Info.run(invocation) == module do
+      []
+    else
+      {[:run, :mission],
+       "a run resource with missions must be named by its invocation resource, or no call is " <>
+         "held to its mission's write scope: `invocation do run #{inspect(module)} end` in " <>
+         inspect(invocation)}
     end
   end
 

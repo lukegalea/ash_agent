@@ -18,6 +18,16 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- A run is held to its mission's approval at every call, not only when it starts. A live run may call only the targets
+  its mission's `write_scope["actions"]` names, as its children already could: **a mission whose scope names no action
+  now allows no call but in-loop reads**, where before the scope was recorded and only children were held to it. Before
+  you take this version, list your approved missions whose runs call anything, and define and approve them again with
+  the actions they need. Retiring a mission, or revising what its approval bound, stops its runs and their children at
+  their next call; until now a run under way carried on. No migration.
+- A mission whose `write_scope` holds `"paths"` is refused unless the mission resource names its `path_enforcer`, and one
+  with any key but `"actions"` and `"paths"` always is.
+- A run resource that names a `mission` must be the one its invocation resource names (`run` in the `invocation`
+  section), or it does not compile: its calls would not be held to the mission.
 - The invocation fragment gains the `renew_lease` action: a host lets its job runner alone run it, like `claim`. While an
   outside call is out its worker renews the lease, so a call slower than its lease (five minutes by default) is no longer
   marked `outcome_unknown`, or called a second time, while it is still running. An outside target needs a timeout of its

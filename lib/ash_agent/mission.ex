@@ -33,7 +33,7 @@ defmodule AshAgent.Mission do
   |---|---|
   | goal | `goal_item` (the acceptance item's id) and `goal_version`, the `criteria` themselves as data, and `criteria_lock`, the digest of the criteria's lock entries as the host's acceptance tooling computes it |
   | envelope | four meters: `max_prompt_tokens`, `max_output_tokens`, `max_tool_calls`, and `deadline` (seconds from a run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
-  | write scope | `write_scope`: what the mission may change, `%{"actions" => [...], "paths" => [...]}` |
+  | write scope | `write_scope`: what a run of the mission may call or change, `%{"actions" => [...], "paths" => [...]}` (`AshAgent.Mission.Scope`). One that names no action allows none |
   | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |
   | subject | `subject_type` and `subject_id`: the record the mission is about, as a run's |
   | approval | `approved_by`, `approved_at` and `approval_digest` (`AshAgent.Mission.Approval`) |
@@ -52,8 +52,9 @@ defmodule AshAgent.Mission do
   them would leave the approval stale. `retire`
   ends it: no run starts under a retired mission.
 
-  A run starts under a mission only while its approval holds
-  (`AshAgent.Mission.Approval.current?/1`).
+  A run starts under a mission, and goes on, only while its approval holds
+  (`AshAgent.Mission.Authority`). Retiring a mission, or revising what its approval bound,
+  stops its runs at their next call; a call already executing finishes and is recorded.
 
   ## Durability
 
@@ -97,6 +98,8 @@ defmodule AshAgent.Mission do
 
       validate attribute_does_not_equal(:criteria, []),
         message: "a mission without a goal is not a mission"
+
+      validate AshAgent.Mission.Validations.WriteScope
     end
 
     update :revise do
@@ -128,11 +131,12 @@ defmodule AshAgent.Mission do
       end
 
       validate attribute_does_not_equal(:status, :retired)
+      validate AshAgent.Mission.Validations.WriteScope
       change AshAgent.Mission.Changes.Approve
     end
 
     update :retire do
-      description "End the mission: no run starts under it again."
+      description "End the mission: no run starts under it again, and its runs stop at their next call."
       accept []
       change set_attribute(:status, :retired)
     end
@@ -218,8 +222,9 @@ defmodule AshAgent.Mission do
       default %{}
 
       description """
-      What the mission may change: `%{"actions" => ["Resource.action", ...], "paths" => [glob, ...]}`.
-      Recorded for the done-condition's footprint checks; fixed once the mission is defined.
+      What a run of the mission may call or change:
+      `%{"actions" => ["Resource.action", ...], "paths" => [glob, ...]}`. Fixed once the
+      mission is defined. See `AshAgent.Mission.Scope`.
       """
     end
 

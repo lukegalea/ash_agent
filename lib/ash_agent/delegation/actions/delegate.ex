@@ -26,7 +26,7 @@ defmodule AshAgent.Delegation.Actions.Delegate do
   alias AshAgent.Delegation.{Binding, Child, Order, Refusal}
   alias AshAgent.ExecutionIdentity
   alias AshAgent.Invocation.{Dispatch, Executor, NoPrincipal}
-  alias AshAgent.Mission.Approval
+  alias AshAgent.Mission.{Authority, Scope}
   alias AshAgent.Run.{Info, Journal, Stepper, Toolset}
   alias AshAgent.Storable
   alias AshAgent.Validations.Governed
@@ -196,38 +196,22 @@ defmodule AshAgent.Delegation.Actions.Delegate do
   defp depth(_resource, _deeper, _version, _tools),
     do: refuse("a run this deep cannot delegate further")
 
-  # The scope the mission's approval binds, or the one a child was held to. The parent's other
-  # tools are not looked at: a person approved its mission and its version together.
+  # The scope the parent is held to is the child's: a tool outside it is not the parent's to give.
   defp write_scope(resource, parent, tools, opts) do
-    with {:ok, scope} <- scope(resource, parent, opts) do
-      delegate = Child.target(resource)
+    case Authority.scope(parent, opts) do
+      {:ok, scope} ->
+        case Enum.find(tools, &(not Scope.allows?(scope, resource, &1.resolved))) do
+          nil -> {:ok, scope}
+          tool -> refuse("#{tool.name} is outside the write scope of this mission")
+        end
 
-      outside =
-        Enum.find(tools, fn tool ->
-          not tool.in_loop? and tool.target != delegate and tool.target not in actions(scope)
-        end)
+      {:error, :mission_not_approved} ->
+        refuse("the approval of this run's mission no longer holds")
 
-      if scope && outside,
-        do: refuse("#{outside.name} is outside the write scope of this mission"),
-        else: {:ok, scope}
+      {:error, error} ->
+        {:error, error}
     end
   end
-
-  defp scope(_resource, %{parent_run_id: id, delegation: delegation}, _opts) when not is_nil(id),
-    do: {:ok, (delegation || %{})["write_scope"]}
-
-  defp scope(_resource, %{mission_id: nil}, _opts), do: {:ok, nil}
-
-  defp scope(resource, %{mission_id: id}, opts) do
-    with {:ok, mission} <- Ash.get(Info.mission(resource), id, opts) do
-      if Approval.current?(mission),
-        do: {:ok, mission.write_scope || %{}},
-        else: refuse("the approval of this run's mission no longer holds")
-    end
-  end
-
-  defp actions(%{"actions" => actions}) when is_list(actions), do: actions
-  defp actions(_none), do: []
 
   defp asked(arguments) do
     for key <- [:prompt_tokens, :output_tokens, :tool_calls, :seconds],

@@ -83,7 +83,7 @@ defmodule AshAgent.Run.Stepper do
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Delegation.{Child, Report}
   alias AshAgent.Invocation.Failure
-  alias AshAgent.Mission.{Approval, Verdict}
+  alias AshAgent.Mission.{Authority, Scope, Verdict}
   alias AshAgent.Run.{Budget, Info, Journal, Output, Toolset}
 
   @outcomes [
@@ -380,7 +380,24 @@ defmodule AshAgent.Run.Stepper do
 
   # --- model call ----------------------------------------------------------
 
+  # What the mission's approval says now, asked again before every model call: the results of
+  # calls that were already out are on the journal by here, and a run whose mission is over
+  # does nothing more.
   defp call_model(run, version, toolset, actor, messages, opts) do
+    case Authority.scope(run, opts) do
+      {:ok, scope} ->
+        toolset = Toolset.filter(toolset, &Scope.allows?(scope, run.__struct__, &1.resolved))
+        ask_model(run, version, toolset, actor, messages, opts)
+
+      {:error, :mission_not_approved} ->
+        fail(run, :denied, "mission_not_approved", opts)
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp ask_model(run, version, toolset, actor, messages, opts) do
     runtime = Info.runtime(run.__struct__)
     caller = "run:#{run.id}:#{run.step_seq + 1}"
 
@@ -801,16 +818,10 @@ defmodule AshAgent.Run.Stepper do
   # one the run started under, decides nothing: a person does. The done-condition sees the
   # run with this step's model call and tool calls counted, as its evidence must.
   defp bound_verdict(condition, run, mission, output, counts, opts) do
-    cond do
-      not Approval.current?(mission) ->
+    if Authority.holds?(mission, run),
+      do: verdict(condition, counted(run, counts), mission, output, opts),
+      else:
         unchecked(run, "the mission's approval no longer holds: it changed after the run started")
-
-      mission.criteria_lock != run.criteria_lock ->
-        unchecked(run, "the mission's criteria lock is not the one the run started under")
-
-      true ->
-        verdict(condition, counted(run, counts), mission, output, opts)
-    end
   end
 
   defp counted(run, counts) do

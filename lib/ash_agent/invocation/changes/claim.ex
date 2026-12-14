@@ -31,6 +31,11 @@ defmodule AshAgent.Invocation.Changes.Claim do
   makes the row `stale` with the reason as `error_code`, and nothing runs. An approval
   is checked at every claim, not once: it is what was approved, not an exemption.
 
+  A tool call of a run under a mission is checked against the mission in the same place
+  (`AshAgent.Mission.Authority`): when its approval no longer holds, or its write scope does
+  not name the target, the row is `stale` with `"mission_not_approved"` or
+  `"outside_write_scope"`, and nothing runs.
+
   A row that would go `stale` after an earlier attempt that may have reached outside
   (`AshAgent.Invocation.Failure.attempted_outside?/2`: an idempotent outside target made
   ready again after a lost lease or a failed attempt) becomes `outcome_unknown` instead,
@@ -52,6 +57,7 @@ defmodule AshAgent.Invocation.Changes.Claim do
   use Ash.Resource.Change
 
   alias AshAgent.Invocation.{Approval, Enqueue, Failure, Info, Target}
+  alias AshAgent.Mission.{Authority, Scope}
 
   @impl true
   def change(changeset, _opts, _context) do
@@ -79,16 +85,40 @@ defmodule AshAgent.Invocation.Changes.Claim do
           next_attempt_at: nil,
           lease_token_digest: Ash.Changeset.get_argument(changeset, :lease_token_digest)
         })
-        |> Ash.Changeset.before_action(&recheck_approval/1)
+        |> Ash.Changeset.before_action(&recheck/1)
     end
   end
 
-  defp recheck_approval(changeset) do
-    case Approval.stale_reason(changeset.data, tenant: changeset.tenant) do
+  # What the request was allowed on must still allow it: the approval of the call, when it
+  # needed one, and the approval of the mission its run works under.
+  defp recheck(changeset) do
+    opts = [tenant: changeset.tenant]
+
+    case Approval.stale_reason(changeset.data, opts) || mission_reason(changeset.data, opts) do
       nil -> changeset
-      reason -> stale(changeset, reason)
+      reason when is_binary(reason) -> stale(changeset, reason)
+      {:error, error} -> Ash.Changeset.add_error(changeset, error)
     end
   end
+
+  defp mission_reason(%{run_id: run_id} = row, opts) when is_binary(run_id) do
+    with resource when not is_nil(resource) <- Info.run(row.__struct__),
+         {:ok, %{} = run} <-
+           Ash.get(resource, run_id, opts ++ [authorize?: false, not_found_error?: false]),
+         {:ok, scope} <- Authority.scope(run, opts),
+         {:ok, target} <- Target.resolve(row.target) do
+      if Scope.allows?(scope, resource, target), do: nil, else: "outside_write_scope"
+    else
+      nil -> nil
+      {:ok, nil} -> nil
+      {:error, :mission_not_approved} -> "mission_not_approved"
+      # A target that no longer resolves: the executor fails the row.
+      {:error, message} when is_binary(message) -> nil
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp mission_reason(_row, _opts), do: nil
 
   @doc """
   Makes the row being claimed `stale` with `reason` as its `error_code`, so its target

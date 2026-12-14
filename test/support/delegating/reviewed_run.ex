@@ -34,8 +34,6 @@ defmodule AshAgent.Test.Delegating.ReviewedRun do
     step(AshAgent.Test.Delegating.Step)
     invocation(AshAgent.Test.Delegating.Invocation)
     runtime(AshAgent.Test.Runtime)
-    mission(AshAgent.Test.Mission)
-    done_condition(AshAgent.Test.DoneCondition)
   end
 
   effects do

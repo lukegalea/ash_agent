@@ -134,11 +134,17 @@ defmodule AshAgent.MissionTest do
 
     test "the approval binds the write scope and the agent version", %{nurse: nurse} do
       version = published!()
-      approved = approved!(mission!(version, %{write_scope: %{"paths" => ["lib/**"]}}), nurse)
+
+      approved =
+        approved!(
+          mission!(version, %{write_scope: %{"actions" => ["Clinic.Check.record"]}}),
+          nurse
+        )
+
       assert Approval.current?(approved)
 
       assert %{
-               "write_scope" => %{"paths" => ["lib/**"]},
+               "write_scope" => %{"actions" => ["Clinic.Check.record"]},
                "agent" => %{"key" => @agent, "version_id" => version_id}
              } = Approval.bound(approved)
 
@@ -147,7 +153,7 @@ defmodule AshAgent.MissionTest do
       # The fragment has no action that changes these; this stands in for a host action
       # that would, after which the approval must no longer hold.
       for changes <- [
-            %{write_scope: %{"paths" => ["**"]}},
+            %{write_scope: %{"actions" => ["Clinic.Check.record", "Clinic.Check.read"]}},
             %{agent_version_id: Ash.UUID.generate()},
             %{agent_key: "clinic.other_agent"}
           ] do
