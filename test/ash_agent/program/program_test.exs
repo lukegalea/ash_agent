@@ -1,88 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Luke Galea
 # SPDX-License-Identifier: MIT
 
-defmodule AshAgent.ProgramTest.Host do
+defmodule AshAgent.ProgramTest.PlainHost do
   @moduledoc false
   @behaviour AshAgent.Program.Host
 
-  # host_context: an Agent holding %{calls: [...], fail: MapSet of paths to fail once}
-
-  @visits %{
-    "v1" => %{"id" => "v1", "clinic" => "north", "notes" => String.duplicate("a", 1200)},
-    "v2" => %{"id" => "v2", "clinic" => "north", "notes" => "short"},
-    "v3" => %{"id" => "v3", "clinic" => "south", "notes" => String.duplicate("b", 3000)}
-  }
+  @impl true
+  def call_tool(_tool, _args, _call), do: raise("nothing may be called")
 
   @impl true
-  def call_tool(tool, args, call) do
-    record(call, {:tool, tool, args})
-
-    if fail?(call),
-      do: {:error, "unavailable"},
-      else: tool(tool, args)
-  end
-
-  defp tool("list_visits", %{"clinic" => clinic}) do
-    ids =
-      @visits
-      |> Map.values()
-      |> Enum.filter(&(&1["clinic"] == clinic))
-      |> Enum.map(& &1["id"])
-      |> Enum.sort()
-
-    {:ok, %{"ids" => ids, "count" => length(ids)}}
-  end
-
-  defp tool("list_visits", _),
-    do: {:ok, %{"ids" => @visits |> Map.keys() |> Enum.sort(), "count" => 3}}
-
-  defp tool("read_visit", %{"id" => id}), do: {:ok, Map.fetch!(@visits, id)}
-  defp tool("close_visit", %{"id" => id}), do: {:ok, %{"closed" => id}}
-  defp tool(other, _), do: {:error, "no tool #{other}"}
-
-  @impl true
-  def decide("triage", %{"length" => length}, call) do
-    record(call, {:decide, length})
-    {:ok, if(length > 2000, do: "review", else: "file")}
-  end
-
-  @impl true
-  def ask(prompt, value, call) do
-    record(call, {:ask, prompt})
-    {:ok, "summary of #{length(List.wrap(value))} items"}
-  end
-
-  @impl true
-  def run_program("count_north", _inputs, call) do
-    record(call, {:program, "count_north"})
-    {:ok, 2}
-  end
-
-  @impl true
-  def gate(_verdict, nil), do: :allow
-
-  def gate(verdict, agent) do
-    case Agent.get(agent, &Map.get(&1, :gate)) do
-      nil -> :allow
-      fun -> fun.(verdict)
-    end
-  end
-
-  defp record(%{host_context: agent, path: path}, call),
-    do:
-      Agent.update(agent, fn state ->
-        Map.update(state, :calls, [{path, call}], &[{path, call} | &1])
-      end)
-
-  defp fail?(%{host_context: agent, path: path}) do
-    Agent.get_and_update(agent, fn state ->
-      fail = Map.get(state, :fail, MapSet.new())
-
-      if MapSet.member?(fail, path),
-        do: {true, %{state | fail: MapSet.delete(fail, path)}},
-        else: {false, state}
-    end)
-  end
+  def gate(_verdict, _context), do: :allow
 end
 
 defmodule AshAgent.ProgramTest do
@@ -90,7 +17,10 @@ defmodule AshAgent.ProgramTest do
 
   alias AshAgent.Program
   alias AshAgent.Program.Journal
-  alias AshAgent.ProgramTest.Host
+  alias AshAgent.ProgramTest.PlainHost
+  alias AshAgent.Test.ProgramHost, as: Host
+
+  @tools ["list_visits", "read_visit", "close_visit"]
 
   @long_notes %{
     "inputs" => %{"clinic" => %{"type" => "string"}},
@@ -132,8 +62,29 @@ defmodule AshAgent.ProgramTest do
   end
 
   defp run(document, inputs, agent, options \\ []) do
-    Program.run(document, inputs, [host: Host, host_context: agent] ++ options)
+    Program.run(document, inputs, options ++ allowing(agent) ++ [invocation_id: "call-1"])
   end
+
+  defp allowing(agent) do
+    [
+      host: Host,
+      host_context: agent,
+      tools: @tools,
+      effects: %{"list_visits" => :read, "read_visit" => :read},
+      max_tool_calls: 100,
+      max_asks: 5,
+      max_decisions: 5,
+      max_programs: 5
+    ]
+  end
+
+  defp save(agent, programs), do: Agent.update(agent, &Map.put(&1, :programs, programs))
+
+  defp tool(id, tool, args \\ %{}),
+    do: %{"id" => id, "kind" => "tool", "tool" => tool, "args" => args}
+
+  defp program(id, ref, inputs \\ %{}),
+    do: %{"id" => id, "kind" => "program", "ref" => ref, "inputs" => inputs}
 
   defp calls(agent), do: agent |> Agent.get(& &1.calls) |> Enum.reverse()
 
@@ -235,7 +186,9 @@ defmodule AshAgent.ProgramTest do
     assert Enum.any?(calls(agent), fn {path, _} -> path == "triaged[2].route.cases[0].closed" end)
   end
 
-  test "decide, ask and program steps go through the host", %{agent: agent} do
+  test "decide and ask steps go through the host, and a saved program is run", %{agent: agent} do
+    save(agent, %{"long_notes" => @long_notes})
+
     document = %{
       "steps" => [
         %{
@@ -251,12 +204,13 @@ defmodule AshAgent.ProgramTest do
           "inputs" => %{"length" => "string length(visit.notes)"}
         },
         %{"id" => "summary", "kind" => "ask", "prompt" => "Summarise", "value" => "[visit.id]"},
-        %{"id" => "north", "kind" => "program", "ref" => "count_north"},
-        %{"kind" => "return", "value" => "[route, summary, north]"}
+        program("north", "long_notes", %{"clinic" => "\"north\""}),
+        %{"kind" => "return", "value" => "[route, summary, north.total]"}
       ]
     }
 
     assert {:ok, %{value: ["review", "summary of 1 items", 2]}} = run(document, %{}, agent)
+    assert Enum.any?(calls(agent), fn {path, _} -> path == "north.notes[1].visit" end)
   end
 
   describe "the journal" do
@@ -290,6 +244,18 @@ defmodule AshAgent.ProgramTest do
       assert Enum.map(resumed, &elem(&1, 0)) == ["notes[1].visit"]
     end
 
+    test "the same program for another invocation acts again", %{agent: agent} do
+      {:ok, journal} = Journal.Memory.start_link()
+      options = [journal: {Journal.Memory, journal}]
+      closing = %{"steps" => [tool("c", "close_visit", %{"id" => "\"v1\""})]}
+
+      assert {:ok, _} = run(closing, %{}, agent, options)
+      assert {:ok, _} = run(closing, %{}, agent, options)
+      assert length(calls(agent)) == 1
+      assert {:ok, _} = run(closing, %{}, agent, [invocation_id: "call-2"] ++ options)
+      assert length(calls(agent)) == 2
+    end
+
     test "a step whose inputs changed runs afresh", %{agent: agent} do
       {:ok, journal} = Journal.Memory.start_link()
       options = [journal: {Journal.Memory, journal}]
@@ -303,7 +269,210 @@ defmodule AshAgent.ProgramTest do
     end
   end
 
+  describe "a saved program" do
+    test "shares the budget of the one that runs it: each run of it counts in full", %{
+      agent: agent
+    } do
+      save(agent, %{
+        "two" => %{"steps" => [tool("a", "list_visits"), tool("b", "list_visits")]},
+        "four" => %{"steps" => [program("x", "two"), program("y", "two")]}
+      })
+
+      document = %{
+        "steps" => [
+          tool("visits", "list_visits"),
+          %{
+            "id" => "each",
+            "kind" => "map",
+            "over" => "visits.ids",
+            "max" => 3,
+            "steps" => [program("it", "four")]
+          }
+        ]
+      }
+
+      {:ok, spec} = Program.parse(document)
+      verdict = Program.preflight(spec, allowing(agent))
+      assert {verdict.max_tool_calls, verdict.max_programs} == {1 + 3 * 4, 3 * 3}
+      assert Map.keys(verdict.programs) == ["four", "two"]
+
+      assert {:error, {:refused, _, ["up to 13 tool calls; the budget allows 12"]}} =
+               run(document, %{}, agent, max_tool_calls: 12, max_programs: 9)
+
+      assert {:error, {:refused, _, ["up to 9 runs of saved programs; the budget allows 8"]}} =
+               run(document, %{}, agent, max_tool_calls: 13, max_programs: 8)
+
+      assert calls(agent) == []
+      assert {:ok, _} = run(document, %{}, agent, max_tool_calls: 13, max_programs: 9)
+      assert length(calls(agent)) == 13
+    end
+
+    test "is asked for once, so the one that was counted is the one that runs", %{agent: agent} do
+      one = %{"steps" => [tool("a", "list_visits")]}
+      three = %{"steps" => for(id <- ["a", "b", "c"], do: tool(id, "list_visits"))}
+      save(agent, %{"inner" => one, "outer" => %{"steps" => [program("i", "inner")]}})
+
+      # The host's copy is edited as soon as it has been read.
+      edit = fn ref -> if ref == "inner", do: save(agent, %{"inner" => three}) end
+      Agent.update(agent, &Map.put(&1, :after_read, edit))
+
+      document = %{"steps" => [program("x", "outer"), program("y", "inner")]}
+      assert {:ok, _} = run(document, %{}, agent, max_tool_calls: 2, max_programs: 3)
+      assert length(calls(agent)) == 2
+    end
+
+    test "that writes makes the whole a write, and its tools must be allowed", %{agent: agent} do
+      closing = tool("c", "close_visit", %{"id" => "\"v1\""})
+      save(agent, %{"close" => %{"steps" => [closing]}})
+      {:ok, spec} = Program.parse(%{"steps" => [program("it", "close")]})
+
+      verdict = Program.preflight(spec, allowing(agent))
+      refute verdict.read_only?
+      assert verdict.writes == ["close_visit"]
+
+      assert {:error, {:refused, _, ["tools outside the allowed set: close_visit"]}} =
+               run(spec, %{}, agent, tools: ["list_visits"])
+    end
+
+    test "that only reads leaves the whole read-only", %{agent: agent} do
+      save(agent, %{"list" => %{"steps" => [tool("c", "list_visits")]}})
+      {:ok, spec} = Program.parse(%{"steps" => [program("it", "list")]})
+      assert %{ok?: true, read_only?: true} = Program.preflight(spec, allowing(agent))
+    end
+
+    test "that is missing, not valid or runs itself refuses the whole", %{agent: agent} do
+      save(agent, %{
+        "broken" => %{"steps" => []},
+        "a" => %{"steps" => [program("x", "b")]},
+        "b" => %{"steps" => [program("x", "a")]}
+      })
+
+      for {ref, reason} <- [
+            {"gone", "the saved program gone was not found: :unknown"},
+            {"broken", "the saved program broken is not valid: steps must be"},
+            {"a", "the saved program a runs itself"}
+          ] do
+        document = %{"steps" => [tool("visits", "list_visits"), program("it", ref)]}
+        assert {:error, {:refused, verdict, [problem]}} = run(document, %{}, agent)
+        assert problem =~ reason
+        refute verdict.read_only?
+      end
+
+      assert calls(agent) == []
+    end
+
+    test "is run as it was checked, even when it changes in between", %{agent: agent} do
+      save(agent, %{"it" => %{"steps" => [tool("c", "list_visits")]}})
+
+      document = %{"steps" => [program("it", "it")]}
+      test = self()
+
+      Agent.update(
+        agent,
+        &Map.put(&1, :gate, fn verdict ->
+          send(test, {:ruled_on, verdict.programs})
+          closing = tool("c", "close_visit", %{"id" => "\"v1\""})
+          save(agent, %{"it" => %{"steps" => [closing]}})
+          :allow
+        end)
+      )
+
+      assert {:ok, _} = run(document, %{}, agent)
+      assert [{"it.c", {:tool, "list_visits", _}}] = calls(agent)
+      {:ok, %{digest: digest}} = Program.parse(%{"steps" => [tool("c", "list_visits")]})
+      assert_received {:ruled_on, %{"it" => ^digest}}
+    end
+
+    test "that failed part-way resumes inside itself", %{agent: agent} do
+      {:ok, journal} = Journal.Memory.start_link()
+      save(agent, %{"two" => %{"steps" => [tool("a", "list_visits"), tool("b", "list_visits")]}})
+      Agent.update(agent, &%{&1 | fail: MapSet.new(["it.b"])})
+      options = [journal: {Journal.Memory, journal}]
+      document = %{"steps" => [program("it", "two")]}
+
+      assert {:error, {:failed, _}} = run(document, %{}, agent, options)
+      assert {:ok, _} = run(document, %{}, agent, options)
+      assert agent |> calls() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == ["it.a", "it.b", "it.b"]
+    end
+
+    test "has its inputs checked", %{agent: agent} do
+      save(agent, %{"long_notes" => @long_notes})
+      document = %{"steps" => [program("it", "long_notes")]}
+      assert {:error, {:failed, errors}} = run(document, %{}, agent)
+      assert inspect(errors) =~ "it: clinic is required"
+    end
+  end
+
   describe "pre-flight and the gate" do
+    test "what is not given is not allowed" do
+      document = %{"steps" => [tool("visits", "list_visits")]}
+
+      assert {:error, {:refused, verdict, problems}} =
+               Program.run(document, %{}, host: PlainHost, invocation_id: "call-1")
+
+      assert problems == [
+               "tools outside the allowed set: list_visits",
+               "up to 1 tool calls; the budget allows 0"
+             ]
+
+      refute verdict.read_only?
+
+      deciding = %{"id" => "d", "kind" => "decide", "table" => "triage"}
+
+      assert {:error, {:refused, _, ["up to 1 decisions; the budget allows 0"]}} =
+               Program.run(%{"steps" => [deciding]}, %{}, host: Host, invocation_id: "call-1")
+    end
+
+    test "a budget with no end is no budget" do
+      {:ok, spec} = Program.parse(%{"steps" => [tool("visits", "list_visits")]})
+
+      for limit <- [nil, :infinity] do
+        assert_raise ArgumentError, ~r/max_tool_calls must be a whole number/, fn ->
+          Program.preflight(spec, host: PlainHost, max_tool_calls: limit)
+        end
+      end
+    end
+
+    test "a program is run for an invocation, by a host that rules on it", %{agent: agent} do
+      document = %{"steps" => [%{"id" => "n", "kind" => "reduce", "expr" => "1"}]}
+
+      assert_raise KeyError, ~r/:invocation_id/, fn ->
+        Program.run(document, %{}, allowing(agent))
+      end
+
+      assert {:gate, 2} in AshAgent.Program.Host.behaviour_info(:callbacks)
+      refute {:gate, 2} in AshAgent.Program.Host.behaviour_info(:optional_callbacks)
+    end
+
+    test "a step the host has no callback for is refused before any call" do
+      document = %{
+        "steps" => [
+          tool("visits", "list_visits"),
+          %{"id" => "route", "kind" => "decide", "table" => "triage"},
+          %{"id" => "summary", "kind" => "ask", "prompt" => "Summarise"},
+          program("it", "saved")
+        ]
+      }
+
+      options = [
+        host: PlainHost,
+        tools: @tools,
+        max_tool_calls: 1,
+        max_asks: 1,
+        max_decisions: 1,
+        max_programs: 1
+      ]
+
+      assert {:error, {:refused, _verdict, problems}} =
+               Program.run(document, %{}, [invocation_id: "call-1"] ++ options)
+
+      assert problems == [
+               "the saved program saved cannot be read: the host supplies none (program/2)",
+               "the host evaluates no decision tables (decide/3)",
+               "the host offers no model calls (ask/3)"
+             ]
+    end
+
     test "a tool outside the allowed set refuses the whole program before any call", %{
       agent: agent
     } do
@@ -317,7 +486,7 @@ defmodule AshAgent.ProgramTest do
 
     test "the worst-case fan-out is bounded by the maps' max", %{agent: agent} do
       {:ok, spec} = Program.parse(@long_notes)
-      verdict = Program.preflight(spec, effects: %{"list_visits" => :read, "read_visit" => :read})
+      verdict = Program.preflight(spec, allowing(agent))
       assert verdict.max_tool_calls == 1 + 50
       assert verdict.read_only?
 
@@ -327,7 +496,7 @@ defmodule AshAgent.ProgramTest do
       assert message =~ "51 tool calls"
     end
 
-    test "writes are named, and an undeclared effect counts as a write" do
+    test "writes are named, and an undeclared effect counts as a write", %{agent: agent} do
       {:ok, spec} =
         Program.parse(%{
           "steps" => [
@@ -341,7 +510,7 @@ defmodule AshAgent.ProgramTest do
           ]
         })
 
-      verdict = Program.preflight(spec, effects: %{"read_visit" => :read})
+      verdict = Program.preflight(spec, allowing(agent))
       refute verdict.read_only?
       assert verdict.writes == ["close_visit"]
     end
@@ -352,7 +521,7 @@ defmodule AshAgent.ProgramTest do
         &Map.put(&1, :gate, fn verdict -> {:deny, {:writes, verdict.writes}} end)
       )
 
-      assert {:error, {:refused, _verdict, {:deny, {:writes, ["list_visits", "read_visit"]}}}} =
+      assert {:error, {:refused, _verdict, {:deny, {:writes, []}}}} =
                run(@long_notes, %{"clinic" => "north"}, agent)
 
       assert calls(agent) == []
