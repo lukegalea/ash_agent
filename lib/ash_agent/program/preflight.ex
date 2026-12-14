@@ -74,8 +74,9 @@ defmodule AshAgent.Program.Preflight do
     * `:tools`: the allowed tool names. Default: none.
     * `:effects`: tool name to `:read` or another effect. A tool with no entry is
       treated as writing.
-    * `:max_tool_calls`, `:max_asks`, `:max_programs`: the most tool calls, model calls and
-      runs of saved programs the worst case may make. Default: 0.
+    * `:max_tool_calls`, `:max_asks`, `:max_decisions`, `:max_programs`: the most tool calls,
+      model calls, decision tables evaluated and runs of saved programs the worst case may
+      make. Default: 0.
   """
   @spec check(Spec.t(), keyword()) :: Verdict.t()
   def check(%Spec{} = spec, options), do: spec |> resolve(options) |> elem(0)
@@ -107,6 +108,7 @@ defmodule AshAgent.Program.Preflight do
       |> check_tools(tools, Keyword.get(options, :tools, []))
       |> check_budget(:max_tool_calls, total.tool, options, "tool calls")
       |> check_budget(:max_asks, total.ask, options, "model calls")
+      |> check_budget(:max_decisions, total.decide, options, "decisions")
       |> check_budget(:max_programs, total.program, options, "runs of saved programs")
 
     verdict = %Verdict{
@@ -134,11 +136,14 @@ defmodule AshAgent.Program.Preflight do
     state =
       spec.steps
       |> refs()
-      |> Enum.reject(&is_map_key(state.totals, &1))
       |> Enum.reduce(state, &measure_saved(&1, stack, &2))
 
     {count(spec.steps, 1, state.totals), state}
   end
+
+  # One measured on the way to another is not asked for again: the host could answer with
+  # something else, and what was counted would not be what runs.
+  defp measure_saved(ref, _stack, state) when is_map_key(state.totals, ref), do: state
 
   defp measure_saved(ref, stack, state) do
     with false <- ref in stack && {:error, "runs itself"},

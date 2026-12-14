@@ -84,8 +84,8 @@ defmodule AshAgent.Program do
       the same one resumes it.
     * `:journal`: `{module, state}` implementing `AshAgent.Program.Journal`. Without one,
       nothing is replayed.
-    * `:tools`, `:effects`, `:max_tool_calls`, `:max_asks`, `:max_programs`: pre-flight
-      (`AshAgent.Program.Preflight.check/2`).
+    * `:tools`, `:effects`, `:max_tool_calls`, `:max_asks`, `:max_decisions`,
+      `:max_programs`: pre-flight (`AshAgent.Program.Preflight.check/2`).
     * `:max_concurrency`, `:timeout`: passed to `Reactor.run/4`.
   """
   @spec run(Spec.t() | document(), map(), keyword()) :: {:ok, Result.t()} | {:error, error()}

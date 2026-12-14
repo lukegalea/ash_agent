@@ -19,7 +19,7 @@ Requires Elixir 1.20 or later.
 ### Breaking changes:
 
 - `AshAgent.Program` allows only what it is given. `gate/2` is a callback every host has; `:tools` and the budgets
-  (`:max_tool_calls`, `:max_asks` and the new `:max_programs`) default to nothing and must be finite. A saved program is
+  (`:max_tool_calls`, `:max_asks` and the new `:max_decisions` and `:max_programs`) default to nothing and must be finite. A saved program is
   read and checked with the one that runs it (`c:AshAgent.Program.Host.program/2`, in place of `run_program/3`), so its
   tools, writes and calls count in the verdict and against the same budget. `run/3` needs the `:invocation_id` it runs
   for, and the journal is keyed by it: the same program asked for again acts again.
