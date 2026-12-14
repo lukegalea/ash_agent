@@ -18,7 +18,7 @@ defmodule AshAgent.MissionAuthorityTest do
   alias AshAgent.Mission.{Approval, Scope}
   alias AshAgent.Run.Stepper
   alias AshAgent.Test.{Agents.CheckReader, Domain, ExecutionIdentity, ScriptedModel}
-  alias AshAgent.Test.{Board, CredentialCheck, Invocation, Run}
+  alias AshAgent.Test.{Audited, Board, CredentialCheck, Invocation, Run}
 
   @agent "clinic.check_reader"
   @record "AshAgent.Test.CredentialCheck.record"
@@ -87,6 +87,7 @@ defmodule AshAgent.MissionAuthorityTest do
 
   defp step(run), do: Stepper.step(Run, run.id, machinery())
   defp reload(run), do: Domain.get_run!(run.id)
+  defp reread(mission), do: Ash.reload!(mission, authorize?: false)
 
   defp steps(run),
     do: Domain.list_steps!(query: [filter: [run_id: run.id], sort: [seq: :asc]])
@@ -266,6 +267,83 @@ defmodule AshAgent.MissionAuthorityTest do
       assert {:ok, :stale} = Executor.execute(Invocation, call.id, machinery())
       assert {:ok, :failed} = step(run)
       assert checks() == []
+    end
+
+    test "revised and approved again with other terms: they are for another run", %{
+      mission: mission,
+      run: run,
+      call: call,
+      nurse: nurse
+    } do
+      revised = Domain.revise_mission!(mission, %{max_output_tokens: 8}, actor: nurse)
+      again = Domain.approve_mission!(revised, Approval.digest(revised), actor: nurse)
+      assert again.criteria_lock == run.criteria_lock
+
+      assert {:ok, :stale} = Executor.execute(Invocation, call.id, machinery())
+      assert {:ok, :failed} = step(run)
+      assert length(ScriptedModel.requests()) == 1
+    end
+
+    test "revised, and approved again as it was: it is the same approval", %{
+      mission: mission,
+      call: call,
+      nurse: nurse
+    } do
+      Domain.revise_mission!(mission, %{max_output_tokens: 8}, actor: nurse)
+      back = Domain.revise_mission!(reread(mission), %{max_output_tokens: nil}, actor: nurse)
+      Domain.approve_mission!(back, Approval.digest(back), actor: nurse)
+      assert {:ok, :succeeded} = Executor.execute(Invocation, call.id, machinery())
+    end
+
+    for mode <- [:eval, :shadow] do
+      test "retired: #{mode} runs of the mission stop too", %{nurse: nurse, version: version} do
+        mission = approved!(version, nurse, %{write_scope: %{}})
+        run = start!(mission, nurse, %{mode: unquote(mode), fixtures: %{}})
+        Domain.retire_mission!(mission, actor: nurse)
+        assert {:ok, :failed} = step(run)
+        assert %{error_code: "mission_not_approved"} = reload(run)
+        assert length(ScriptedModel.requests()) == 1
+      end
+    end
+
+    test "retired while a worker was down: its unanswered reads are not made again", %{
+      mission: mission,
+      nurse: nurse
+    } do
+      run = start!(mission, nurse)
+      ScriptedModel.script!([{:tools, [{"r1", "checks_in_run", %{}}]}])
+      dies = fn -> Application.put_env(:ash_agent, :die_reading_in_run, true) end
+      on_exit(fn -> Application.delete_env(:ash_agent, :die_reading_in_run) end)
+
+      dies.()
+      catch_exit(step(run))
+      run |> reload() |> Ash.Seed.update!(%{lease_expires_at: ~U[2026-01-01 00:00:00.000000Z]})
+      run |> reload() |> Domain.recover_run!(machinery())
+      Domain.retire_mission!(mission, actor: nurse)
+
+      # Were the read made again, the step would die in it.
+      dies.()
+      assert {:ok, :failed} = step(run)
+      assert %{error_code: "mission_not_approved"} = reload(run)
+    end
+
+    test "deleted, where that clears the run's reference to it: it does not run", %{
+      run: run,
+      call: call
+    } do
+      run |> reload() |> Ash.Seed.update!(%{mission_id: nil})
+      assert {:ok, :stale} = Executor.execute(Invocation, call.id, machinery())
+      assert {:ok, :failed} = step(run)
+      assert checks() == []
+    end
+
+    test "can be ended where every write to a mission takes a lock", %{
+      mission: mission,
+      nurse: nurse
+    } do
+      Audited.on()
+      on_exit(&Audited.off/0)
+      assert %{status: :retired} = Domain.retire_mission!(mission, actor: nurse)
     end
 
     test "revised after the call was asked for: it does not run", %{

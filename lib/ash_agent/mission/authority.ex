@@ -20,13 +20,14 @@ defmodule AshAgent.Mission.Authority do
   A call that is already executing finishes and is recorded.
 
   The approval holds for a run while the mission is approved, its digest is the one approved
-  (`AshAgent.Mission.Approval.current?/1`), and its criteria lock is the one the run started
-  under: a mission revised and approved again is another goal, for another run. A child run has
-  no mission of its own. It stands on its root's approval, and is held to the scope it was
-  given when it was started.
+  (`AshAgent.Mission.Approval.current?/1`), and that is the digest the run started under
+  (`approval_digest`): a mission revised and approved again on other terms is for another
+  run. A child run has no mission of its own. It stands on its root's approval, and is held
+  to the scope it was given when it was started.
 
-  A run with no mission has no scope. Neither has one that is not live (`:eval`, `:shadow`):
-  its calls never reach a target (`AshAgent.Invocation`).
+  A run with no mission has no approval to lose and no scope. One that is not live (`:eval`,
+  `:shadow`) stands on the approval like any other, but has no scope: its calls never reach
+  a target (`AshAgent.Invocation`).
   """
 
   alias AshAgent.Delegation.Child
@@ -39,16 +40,15 @@ defmodule AshAgent.Mission.Authority do
   """
   @spec scope(Ash.Resource.record(), keyword()) ::
           {:ok, Scope.t()} | {:error, :mission_not_approved | term()}
-  def scope(%{mode: mode}, _opts) when mode != :live, do: {:ok, nil}
-
   def scope(run, opts) do
     opts = [tenant: opts[:tenant], authorize?: false, not_found_error?: false]
 
     with {:ok, %{} = root} <- root(run, opts),
          {:ok, mission} <- mission(root, opts) do
       cond do
-        is_nil(root.mission_id) -> {:ok, nil}
+        mission == :none -> {:ok, nil}
         not holds?(mission, root) -> {:error, :mission_not_approved}
+        run.mode != :live -> {:ok, nil}
         Child.child?(run) -> {:ok, (run.delegation || %{})["write_scope"] || %{}}
         true -> {:ok, mission.write_scope || %{}}
       end
@@ -63,7 +63,7 @@ defmodule AshAgent.Mission.Authority do
   def holds?(nil, _run), do: false
 
   def holds?(mission, run),
-    do: Approval.current?(mission) and mission.criteria_lock == run.criteria_lock
+    do: Approval.current?(mission) and mission.approval_digest == run.approval_digest
 
   defp root(run, opts) do
     if Child.child?(run),
@@ -71,6 +71,8 @@ defmodule AshAgent.Mission.Authority do
       else: {:ok, run}
   end
 
-  defp mission(%{mission_id: nil}, _opts), do: {:ok, :none}
+  # A run that started under an approval and names no mission now had it deleted.
+  defp mission(%{mission_id: nil, approval_digest: nil}, _opts), do: {:ok, :none}
+  defp mission(%{mission_id: nil}, _opts), do: {:ok, nil}
   defp mission(%{mission_id: id} = run, opts), do: Ash.get(Info.mission(run.__struct__), id, opts)
 end

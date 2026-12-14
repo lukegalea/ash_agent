@@ -401,9 +401,9 @@ defmodule AshAgent.Invocation do
 
     update :mark_stale do
       description """
-      Record that a claimed row's subject changed after its claim, before its target read
-      it: what was approved is not what would run, and nothing ran. Refused unless `epoch`
-      still holds the lease.
+      Record that what a claimed row was allowed on no longer holds, found before its
+      target ran: its subject changed, or its run's mission is no longer approved. Nothing
+      ran. Refused unless `epoch` still holds the lease.
       """
 
       accept [:error_code]

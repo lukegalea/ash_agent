@@ -520,10 +520,11 @@ end
    mission. `retire` ends it. Either stops the mission's runs, its children included, at their next call
    (`AshAgent.Mission.Authority`): a call not yet claimed becomes `stale` and a run fails as `:denied`, both with
    `"mission_not_approved"`, after the results that were already out are recorded. A call that is executing finishes.
-   A mission approved again after a change of its criteria lock is another goal: start another run.
+   A mission approved again on other terms is for another run: the runs of the earlier approval stay stopped. That
+   goes for `:eval` and `:shadow` runs too; only the write scope does not hold them.
 4. `start` with `mission_id` binds the run to an approved mission whose approval still holds, for the agent asked for.
    The mission is read as the starter. The run pins the mission's version (whatever the release pins), takes the
-   mission's `criteria_lock`, its meters (`envelope`), its subject when the run names none, and the earlier deadline.
+   mission's `criteria_lock`, the digest of its approval, its meters (`envelope`), its subject when the run names none, and the earlier deadline.
 5. A run under a mission is done when its done-condition says so (`AshAgent.Mission.DoneCondition`), not when its
    answer casts. On its first final answer it gets one self-check turn when your done-condition gives a prompt. Then:
    `met` completes it; `not_met` gives a repair turn naming the failed criteria, within `max_repairs`, then fails it

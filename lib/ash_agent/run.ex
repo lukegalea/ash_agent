@@ -760,6 +760,16 @@ defmodule AshAgent.Run do
       description "The criteria lock of the mission when the run started under it."
     end
 
+    attribute :approval_digest, :string do
+      public? true
+      constraints max_length: 64
+
+      description """
+      The digest of the mission's approval the run started under
+      (`AshAgent.Mission.Approval`): the run goes on only while the mission has that one.
+      """
+    end
+
     attribute :envelope, :map do
       allow_nil? false
       public? true

@@ -23,7 +23,11 @@ Requires Elixir 1.20 or later.
   now allows no call but in-loop reads**, where before the scope was recorded and only children were held to it. Before
   you take this version, list your approved missions whose runs call anything, and define and approve them again with
   the actions they need. Retiring a mission, or revising what its approval bound, stops its runs and their children at
-  their next call; until now a run under way carried on. No migration.
+  their next call; until now a run under way carried on. That goes for `:eval` and `:shadow` runs too, which only the
+  scope does not hold.
+- The run fragment gains `approval_digest`: hosts generate a migration for the column. A run keeps the digest of the
+  approval it started under and stops when the mission has another, so a mission approved again on other terms is for
+  another run. **A run under a mission that is at work when you upgrade has none, and stops at its next call.**
 - A mission whose `write_scope` holds `"paths"` is refused unless the mission resource names its `path_enforcer`, and one
   with any key but `"actions"` and `"paths"` always is.
 - A run resource that names a `mission` must be the one its invocation resource names (`run` in the `invocation`

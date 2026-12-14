@@ -260,11 +260,18 @@ defmodule AshAgent.Run.Stepper do
 
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
-        if call.id in acc.spent do
-          add_result(acc, id, Child.no_calls_left())
-        else
-          call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
-          add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
+        call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
+
+        cond do
+          call.id in acc.spent ->
+            add_result(acc, id, Child.no_calls_left())
+
+          # The run ends once its results are recorded (`call_model/6`).
+          not match?({:ok, _scope}, Authority.scope(run, opts)) ->
+            add_result(acc, id, Jason.encode!(%{error: "not run: mission_not_approved"}))
+
+          true ->
+            add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
         end
 
       %{in_loop?: false} = tool ->
@@ -833,10 +840,9 @@ defmodule AshAgent.Run.Stepper do
   defp exported?(module, function, arity),
     do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
 
-  # A run is judged against the goal that was approved when it started. A mission whose
-  # approval no longer holds (revised, or retired, since), or whose criteria lock is not the
-  # one the run started under, decides nothing: a person does. The done-condition sees the
-  # run with this step's model call and tool calls counted, as its evidence must.
+  # A run is judged against the goal that was approved when it started. A mission revised or
+  # retired since decides nothing: a person does. The done-condition sees the run with this
+  # step's model call and tool calls counted, as its evidence must.
   defp bound_verdict(condition, run, mission, output, counts, opts) do
     if Authority.holds?(mission, run),
       do: verdict(condition, counted(run, counts), mission, output, opts),
