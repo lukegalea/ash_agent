@@ -317,8 +317,6 @@ defmodule AshAgent.Run do
       argument :tool_calls, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
       argument :repairs, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
       argument :prompt_fingerprint, :string
-      argument :prompt_tokens, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
-      argument :output_tokens, :integer, allow_nil?: false, default: 0, constraints: [min: 0]
 
       argument :self_checked, :boolean do
         description "Whether the step gave the run its self-check turn (`self_checked?`)."
@@ -389,7 +387,7 @@ defmodule AshAgent.Run do
 
     update :settle do
       description """
-      Release a call's hold and add the tokens it used to `budget_spent`, after the call
+      Release a call's hold and record the tokens it used, after the call
       (`AshAgent.Run.Budget`).
       """
 
@@ -398,7 +396,8 @@ defmodule AshAgent.Run do
 
       argument :run_id, :uuid, allow_nil?: false
       argument :epoch, :integer, allow_nil?: false
-      argument :tokens, :integer, allow_nil?: false, constraints: [min: 0]
+      argument :prompt_tokens, :integer, allow_nil?: false, constraints: [min: 0]
+      argument :output_tokens, :integer, allow_nil?: false, constraints: [min: 0]
 
       change optimistic_lock(:budget_lock)
       change AshAgent.Run.Changes.Settle
@@ -450,8 +449,9 @@ defmodule AshAgent.Run do
       change filter(expr(status in [:queued, :running, :waiting]))
       change transition_state(:cancelled)
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
-      change set_attribute(:lease_expires_at, nil)
       change set_attribute(:blocked_on, nil)
+      # Its lease stays: the worker that holds it may be in a model call, which nobody has
+      # counted yet (`AshAgent.Mission.Account`). `settle` ends it.
       change AshAgent.Run.Changes.CancelInvocations
       change AshAgent.Delegation.Changes.End
       change AshAgent.OpenLineage.Change
@@ -761,6 +761,16 @@ defmodule AshAgent.Run do
       description "The criteria lock of the mission when the run started under it."
     end
 
+    attribute :approval_digest, :string do
+      public? true
+      constraints max_length: 64
+
+      description """
+      The digest of the mission's approval the run started under
+      (`AshAgent.Mission.Approval`): the run goes on only while the mission has that one.
+      """
+    end
+
     attribute :envelope, :map do
       allow_nil? false
       public? true
@@ -777,14 +787,14 @@ defmodule AshAgent.Run do
       allow_nil? false
       public? true
       default 0
-      description "Prompt tokens the run's recorded model calls used."
+      description "Prompt tokens the run's model calls used."
     end
 
     attribute :output_tokens_used, :integer do
       allow_nil? false
       public? true
       default 0
-      description "Output tokens the run's recorded model calls used."
+      description "Output tokens the run's model calls used."
     end
 
     attribute :self_checked?, :boolean do

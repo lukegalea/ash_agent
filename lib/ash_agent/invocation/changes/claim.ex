@@ -31,10 +31,12 @@ defmodule AshAgent.Invocation.Changes.Claim do
   makes the row `stale` with the reason as `error_code`, and nothing runs. An approval
   is checked at every claim, not once: it is what was approved, not an exemption.
 
-  A tool call of a run under a mission is checked against the mission in the same place
-  (`AshAgent.Mission.Authority`): when its approval no longer holds, or its write scope does
-  not name the target, the row is `stale` with `"mission_not_approved"` or
-  `"outside_write_scope"`, and nothing runs.
+  A tool call of a run under a mission is checked against the mission
+  (`AshAgent.Mission.Authority`) once the claim's row is written, in the same transaction:
+  when its approval no longer holds, or its write scope does not name the target, the row is
+  `stale` with `"mission_not_approved"` or `"outside_write_scope"`, and nothing runs. After
+  the write, because a host may order every write with one lock (an audit log): a claim that
+  waited for it behind a revision then sees what was revised.
 
   A row that would go `stale` after an earlier attempt that may have reached outside
   (`AshAgent.Invocation.Failure.attempted_outside?/2`: an idempotent outside target made
@@ -56,11 +58,13 @@ defmodule AshAgent.Invocation.Changes.Claim do
 
   use Ash.Resource.Change
 
+  require Ash.Expr
+
   alias AshAgent.Invocation.{Approval, Enqueue, Failure, Info, Target}
   alias AshAgent.Mission.{Authority, Scope}
 
   @impl true
-  def change(changeset, _opts, _context) do
+  def change(changeset, _opts, context) do
     data = changeset.data
     now = DateTime.utc_now()
 
@@ -73,10 +77,11 @@ defmodule AshAgent.Invocation.Changes.Claim do
         )
 
       target_changed?(data) ->
-        stale(changeset, "target_changed")
+        changeset |> unless_renewed() |> stale("target_changed")
 
       true ->
         changeset
+        |> unless_renewed()
         |> AshStateMachine.transition_state(:executing)
         |> Ash.Changeset.force_change_attributes(%{
           lease_expires_at:
@@ -86,20 +91,45 @@ defmodule AshAgent.Invocation.Changes.Claim do
           lease_token_digest: Ash.Changeset.get_argument(changeset, :lease_token_digest)
         })
         |> Ash.Changeset.before_action(&recheck/1)
+        |> Ash.Changeset.after_action(&under_mission(&1, &2, context))
     end
   end
 
   # What the request was allowed on must still allow it: the approval of the call, when it
-  # needed one, and the approval of the mission its run works under.
+  # needed one.
   defp recheck(changeset) do
-    opts = [tenant: changeset.tenant]
-
-    case Approval.stale_reason(changeset.data, opts) || mission_reason(changeset.data, opts) do
+    case Approval.stale_reason(changeset.data, tenant: changeset.tenant) do
       nil -> changeset
-      reason when is_binary(reason) -> stale(changeset, reason)
-      {:error, error} -> Ash.Changeset.add_error(changeset, error)
+      reason -> stale(changeset, reason)
     end
   end
+
+  # And the approval of the mission its run works under.
+  defp under_mission(changeset, %{status: :executing} = claimed, context) do
+    case mission_reason(claimed, tenant: changeset.tenant) do
+      nil ->
+        {:ok, claimed}
+
+      reason when is_binary(reason) ->
+        action =
+          if Failure.attempted_outside?(claimed, changeset.data.attempt_count),
+            do: :mark_outcome_unknown,
+            else: :mark_stale
+
+        claimed
+        |> Ash.Changeset.for_update(
+          action,
+          %{epoch: claimed.lease_epoch, error_code: reason},
+          Ash.Context.to_opts(context, tenant: changeset.tenant)
+        )
+        |> Ash.update()
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp under_mission(_changeset, stale, _context), do: {:ok, stale}
 
   defp mission_reason(%{run_id: run_id} = row, opts) when is_binary(run_id) do
     with resource when not is_nil(resource) <- Info.run(row.__struct__),
@@ -119,6 +149,19 @@ defmodule AshAgent.Invocation.Changes.Claim do
   end
 
   defp mission_reason(_row, _opts), do: nil
+
+  @doc """
+  Filters the update of a row taken from its worker on the expired lease that was read. The
+  worker may be alive and renew it in between, which leaves the epoch as it was: the lease
+  is then no longer expired, and the row is not to be taken.
+  """
+  @spec unless_renewed(Ash.Changeset.t()) :: Ash.Changeset.t()
+  def unless_renewed(
+        %{data: %{status: :executing, lease_expires_at: %DateTime{} = read}} = changeset
+      ),
+      do: Ash.Changeset.filter(changeset, Ash.Expr.expr(lease_expires_at == ^read))
+
+  def unless_renewed(changeset), do: changeset
 
   @doc """
   Makes the row being claimed `stale` with `reason` as its `error_code`, so its target

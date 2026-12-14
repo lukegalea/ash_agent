@@ -926,7 +926,7 @@ defmodule AshAgent.RunTest do
       assert second.budget_holds == %{"#{first.id}:#{second.lease_epoch}" => 10_000}
 
       # The first call still settles: what it used is recorded, and the second's hold stays.
-      AshAgent.Run.Budget.settle(held, 30, machinery())
+      AshAgent.Run.Budget.settle(held, %{prompt_tokens: 25, output_tokens: 5}, machinery())
 
       assert %{budget_spent: 30, budget_reserved: 10_000, budget_holds: holds} = reload(first)
       assert Map.keys(holds) == ["#{first.id}:#{second.lease_epoch}"]
@@ -1038,6 +1038,46 @@ defmodule AshAgent.RunTest do
       assert {:ok, :superseded} = step(run)
       assert %{status: :cancelled, output: nil, budget_reserved: 0} = run = reload(run)
       assert run.budget_spent > 0
+    end
+
+    for budget <- [10_000, nil] do
+      test "cancelled during the call, with a budget of #{inspect(budget)}: what it used is recorded",
+           %{nurse: nurse} do
+        run = start!(nurse)
+        set_budget!(run, budget_limit: unquote(budget))
+        cancel = fn -> Domain.request_run_cancel!(reload(run), actor: nurse) end
+        ScriptedModel.script!([{:during, cancel, {:text, ~s({"missing": 0})}}])
+
+        assert {:ok, :superseded} = step(run)
+
+        assert %{status: :cancelled, budget_reserved: 0, budget_spent: 48} = run = reload(run)
+        assert {run.prompt_tokens_used, run.output_tokens_used} == {40, 8}
+        assert steps(run) == []
+      end
+    end
+
+    test "taken over during the call: what it used is recorded, and no tool it asked for runs", %{
+      nurse: nurse
+    } do
+      run = start!(nurse)
+
+      take_over = fn ->
+        expire_lease!(run)
+        run |> reload() |> Domain.recover_run!(machinery()) |> Stepper.claim(machinery())
+      end
+
+      reads = {:tools, [{"read_1", @in_run, %{}}, record_call("call_a", "RN-1")]}
+      ScriptedModel.script!([{:during, take_over, reads}])
+      Application.put_env(:ash_agent, :die_reading_in_run, true)
+      on_exit(fn -> Application.delete_env(:ash_agent, :die_reading_in_run) end)
+
+      assert {:ok, :superseded} = step(run)
+
+      assert %{status: :running, lease_epoch: 2, step_count: 0} = run = reload(run)
+      assert {run.prompt_tokens_used, run.output_tokens_used, run.budget_spent} == {40, 8, 48}
+      assert Application.get_env(:ash_agent, :die_reading_in_run)
+      assert invocations(run) == []
+      assert steps(run) == []
     end
 
     test "taken over: the step writes nothing under the other worker's lease", %{nurse: nurse} do

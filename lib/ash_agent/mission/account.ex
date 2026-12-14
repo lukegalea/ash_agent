@@ -11,8 +11,8 @@ defmodule AshAgent.Mission.Account do
     * **held** by runs that have not ended: a run is given all that is free when it starts
       (its `envelope`), and holds it until it ends;
     * **spent** by runs that have: what each used, its children's use included
-      (`AshAgent.Delegation.Grant.charge/3`). One that ended with a model call open, so that
-      nobody knows what the call used, is charged all it held until that call is settled;
+      (`AshAgent.Delegation.Grant.used/1`). One cancelled while its worker may still be in a
+      model call is charged all it held, until the call is settled or the worker's lease ends;
     * **free**: the rest, and what the next run is given.
 
   So a run that ends early gives back what it did not use, and a second run is refused while
@@ -24,11 +24,20 @@ defmodule AshAgent.Mission.Account do
   settle after a crash or to disagree with the first. Two starts at once each have to move the
   count they read (`count_run`): one does, and the other reads the account again.
 
-  Two things spend more than was approved, and both are then counted as spent. A model call is
-  stopped before it is made, not while it runs, so a run's last call can overshoot its meter
-  by what that call used. And a person may raise one run's envelope (`extend_envelope`): the
-  raise is that run's alone, and what is left of it when the run ends is gone.
+  More than was approved can be spent in three ways. The first two are then counted as spent:
+
+    * a model call is stopped before it is made, not while it runs, so a run's last call can
+      overshoot its meter by what that call used;
+    * a person may raise one run's envelope (`extend_envelope`): the raise is that run's
+      alone, and what is left of it when the run ends is gone;
+    * a call whose worker died before the answer ended is not counted, because nobody learns
+      what it used.
+
+  And the account knows only the runs it can read. A host that deletes a mission's finished
+  runs, or whose primary read leaves some out, gives back what they spent.
   """
+
+  import Ash.Expr, only: [expr: 1]
 
   require Ash.Query
 
@@ -102,6 +111,7 @@ defmodule AshAgent.Mission.Account do
             {:ok, _counted} ->
               {:ok, Map.new(account, fn {meter, %{free: free}} -> {meter, free} end)}
 
+            # By another start, or by a revision or a retirement.
             :moved ->
               draw(mission, run_resource, run_key, opts, attempts - 1)
 
@@ -122,6 +132,9 @@ defmodule AshAgent.Mission.Account do
   defp count(mission, opts) do
     case mission
          |> Ash.Changeset.for_update(:count_run, %{}, opts)
+         |> Ash.Changeset.filter(
+           expr(status == :approved and approval_digest == ^mission.approval_digest)
+         )
          |> Ash.update(rollback_on_error?: false) do
       {:ok, counted} -> {:ok, counted}
       {:error, error} -> if stale?(error), do: :moved, else: {:error, error}
@@ -137,12 +150,19 @@ defmodule AshAgent.Mission.Account do
 
   # A run the mission did not limit when it started may use all of the meter.
   defp holds(run, meter, approved),
-    do: max((run.envelope || %{})[meter] || approved, used(run, %{})[meter])
+    do: max((run.envelope || %{})[meter] || approved, Grant.used(run)[meter])
 
-  defp charged(run, meter), do: used(run, run.envelope || %{})[meter]
+  defp charged(run, meter) do
+    used = Grant.used(run)[meter]
+    if call_out?(run), do: max(used, (run.envelope || %{})[meter] || 0), else: used
+  end
 
-  defp used(run, envelope),
-    do: Grant.charge(run, Map.take(envelope, @meters), DateTime.utc_now())
+  # A cancelled run keeps the lease of the worker it was taken from, until the call that
+  # worker was in is settled. Past it the worker is taken to be dead, as it is everywhere.
+  defp call_out?(%{lease_expires_at: %DateTime{} = at}),
+    do: DateTime.after?(at, DateTime.utc_now())
+
+  defp call_out?(_run), do: false
 
   defp nothing_left(meter, %{approved: approved, spent: spent, held: held}) do
     "the mission has no #{meter} left for another run: #{approved} approved, #{spent} spent, " <>

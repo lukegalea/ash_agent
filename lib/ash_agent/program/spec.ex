@@ -45,8 +45,8 @@ defmodule AshAgent.Program.Spec do
       host (`c:AshAgent.Program.Host.decide/3`).
     * `ask`: a tool-free model call (`prompt`, optional `value`) through the host
       (`c:AshAgent.Program.Host.ask/3`). The only step that uses a model.
-    * `program`: run a saved program (`ref`, `inputs`) through the host
-      (`c:AshAgent.Program.Host.run_program/3`).
+    * `program`: run a saved program (`ref`, `inputs`), which the host supplies
+      (`c:AshAgent.Program.Host.program/2`). It is checked and counted with this one.
     * `return`: the program's result (`value`); last, at the top level, at most once.
       Without one the result is the last top-level step's.
     * `delegate` is reserved for child runs (decision D6) and refused until they land.
@@ -183,6 +183,34 @@ defmodule AshAgent.Program.Spec do
   end
 
   def parse(_document), do: {:error, [%{path: "", message: "must be a JSON object"}]}
+
+  @doc "The values of the spec's declared inputs, or every problem with `inputs`."
+  @spec cast(t(), map()) :: {:ok, %{String.t() => term()}} | {:error, [String.t()]}
+  def cast(%__MODULE__{inputs: declared}, inputs) when is_map(inputs) do
+    inputs = Map.new(inputs, fn {key, value} -> {to_string(key), value} end)
+
+    problems =
+      Enum.flat_map(declared, fn %{name: name, type: type, required?: required?} ->
+        case Map.fetch(inputs, name) do
+          :error when required? -> ["#{name} is required"]
+          :error -> []
+          {:ok, value} -> if type?(type, value), do: [], else: ["#{name} must be a #{type}"]
+        end
+      end)
+
+    if problems == [],
+      do: {:ok, Map.new(declared, &{&1.name, Map.get(inputs, &1.name)})},
+      else: {:error, problems}
+  end
+
+  defp type?("any", _), do: true
+  defp type?(_, nil), do: true
+  defp type?("string", value), do: is_binary(value)
+  defp type?("number", value), do: is_number(value) or is_struct(value, Decimal)
+  defp type?("integer", value), do: is_integer(value)
+  defp type?("boolean", value), do: is_boolean(value)
+  defp type?("list", value), do: is_list(value)
+  defp type?("object", value), do: is_map(value)
 
   # Inputs.
 

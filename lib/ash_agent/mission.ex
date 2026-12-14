@@ -149,6 +149,9 @@ defmodule AshAgent.Mission do
     update :retire do
       description "End the mission: no run starts under it again, and its runs stop at their next call."
       accept []
+      # A change a host attaches to every update (an audit log, say) need not be atomic.
+      require_atomic? false
+
       change set_attribute(:status, :retired)
     end
   end

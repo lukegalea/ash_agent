@@ -25,12 +25,15 @@ defmodule AshAgent.Run.Changes.Start do
 
   A run that names a `mission_id` (the host's `AshAgent.Mission` resource, named in its
   `run` section) is bound to it first. The mission is read as the actor, its approval must
-  still hold (`AshAgent.Mission.Approval.current?/1`), and it must be for the agent asked
+  still hold (`AshAgent.Mission.Approval.current?/1`), with a write scope something
+  enforces (`AshAgent.Mission.Scope.problem/2`), and it must be for the agent asked
   for. The run then pins the mission's version (live or not, and whatever the release
-  pins), takes the mission's `criteria_lock`, its subject when the run names none, and the
-  earlier of the version's and the mission's deadlines. Last, it draws what is free of the
-  mission's envelope (`AshAgent.Mission.Account`) as its own (`envelope`), and is refused
-  when nothing is.
+  pins), takes the mission's `criteria_lock`, the digest of its approval
+  (`approval_digest`: the run stops when the mission has another, see
+  `AshAgent.Mission.Authority`), its subject when the run names none, and the earlier of
+  the version's and the mission's deadlines. Last, it draws what is free of the mission's
+  envelope (`AshAgent.Mission.Account`) as its own (`envelope`), and is refused when
+  nothing is.
 
   The host is also told the run's `mode` (as `:mode` in the context it is given): a run
   that is not live may execute as someone else, such as an evaluation principal.
@@ -59,7 +62,8 @@ defmodule AshAgent.Run.Changes.Start do
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Delegation.{Binding, Order}
   alias AshAgent.Invocation.NoPrincipal
-  alias AshAgent.Mission.Account
+  alias AshAgent.Mission.{Account, Scope}
+  alias AshAgent.Mission.Info, as: MissionInfo
   alias AshAgent.Run.{Enqueue, Info, Subject}
 
   @impl true
@@ -173,6 +177,12 @@ defmodule AshAgent.Run.Changes.Start do
               message: "the mission is not approved, or its approval no longer holds"
             )
 
+          problem = Scope.problem(mission.write_scope || %{}, MissionInfo.path_enforcer(resource)) ->
+            Ash.Changeset.add_error(changeset,
+              field: :mission_id,
+              message: "the mission's write scope " <> problem
+            )
+
           mission.agent_key != key ->
             Ash.Changeset.add_error(changeset,
               field: :mission_id,
@@ -183,11 +193,8 @@ defmodule AshAgent.Run.Changes.Start do
             changeset
             |> Ash.Changeset.set_context(%{ash_agent_mission: mission})
             |> Ash.Changeset.force_change_attributes(
-              Map.put(
-                mission_subject(changeset, mission),
-                :criteria_lock,
-                mission.criteria_lock
-              )
+              %{criteria_lock: mission.criteria_lock, approval_digest: mission.approval_digest}
+              |> Map.merge(mission_subject(changeset, mission))
             )
         end
 

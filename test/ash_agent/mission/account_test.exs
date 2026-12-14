@@ -21,6 +21,7 @@ defmodule AshAgent.Mission.AccountTest do
         status: status,
         envelope: %{},
         deadline_at: nil,
+        lease_expires_at: nil,
         budget_spent: 0,
         budget_holds: %{},
         prompt_tokens_used: 0,
@@ -57,7 +58,7 @@ defmodule AshAgent.Mission.AccountTest do
     assert {account["output_tokens"].spent, account["tool_calls"].spent} == {40, 5}
   end
 
-  test "a run that ended with a model call open is charged all it held, until it is settled" do
+  test "a run cancelled during a model call is charged all it held until its worker's lease ends" do
     ended =
       run(:cancelled, %{
         envelope: %{"output_tokens" => 70},
@@ -65,11 +66,14 @@ defmodule AshAgent.Mission.AccountTest do
         budget_spent: 5
       })
 
-    open = %{ended | budget_holds: %{"#{ended.id}:3" => 1000}}
-    assert output([open]).spent == 70
+    lease = fn seconds -> DateTime.add(DateTime.utc_now(), seconds, :second) end
+    assert output([%{ended | lease_expires_at: lease.(60)}]).spent == 70
+    # Settled, with 12 more tokens than the 5 it had.
+    assert output([%{ended | output_tokens_used: 17, budget_spent: 17}]).spent == 17
 
-    # Settled: 12 more tokens, which no record splits into prompt and output.
-    assert output([%{open | budget_holds: %{}, budget_spent: 17}]).spent == 17
+    # The worker is dead. What it held of the token budget is no part of it.
+    dead = %{ended | lease_expires_at: lease.(-1), budget_holds: %{"#{ended.id}:3" => 1000}}
+    assert output([dead]).spent == 5
   end
 
   test "a run the mission did not limit when it started may use it all" do

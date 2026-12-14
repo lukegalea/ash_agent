@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Luke Galea
 # SPDX-License-Identifier: MIT
 
-defmodule AshAgent.Test.Delegating.Locked do
+defmodule AshAgent.Test.Locked do
   @moduledoc """
   `optimistic_lock(:revision)` on every update, as a host that locks every write to a row has it,
   unless `config :ash_agent, :only_own_locks, true`: then the package's own locks stand alone.

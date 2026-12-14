@@ -7,7 +7,7 @@ defmodule AshAgent.Test.Delegating.Run do
   invocations of its own. `AshAgent.Test.Run` is the same host without it, so the suite shows both.
 
   Every update is under `optimistic_lock(:revision)`, as on `AshAgent.Test.Run`, unless a test
-  turns that off (`AshAgent.Test.Delegating.Locked`): a write to a run that a child or a person
+  turns that off (`AshAgent.Test.Locked`): a write to a run that a child or a person
   moved meanwhile matches no row. A create may be given the `traceparent`
   a host would set from its current span (`Process.put(:test_traceparent, value)`).
   """
@@ -55,7 +55,7 @@ defmodule AshAgent.Test.Delegating.Run do
     change AshAgent.Test.Run.SeesSubject, on: [:create]
     change AshAgent.Test.Delegating.Traced, on: [:create]
     change AshAgent.Test.Delegating.Gated, on: [:create, :update]
-    change AshAgent.Test.Delegating.Locked, on: [:update]
+    change AshAgent.Test.Locked, on: [:update]
     change AshAgent.Test.Audited, on: [:create, :update]
   end
 end

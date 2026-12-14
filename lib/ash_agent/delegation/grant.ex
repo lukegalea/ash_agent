@@ -229,7 +229,13 @@ defmodule AshAgent.Delegation.Grant do
 
   defp open_call?(child), do: Enum.any?(child.budget_holds || %{}, &own_hold?(&1, child))
 
-  defp used(child) do
+  @doc """
+  What a run used of each shared meter, and of tokens in all: its own use, and for its
+  children what they were charged, or all they hold when they are still at work. Tokens no
+  record splits into prompt and output count for both.
+  """
+  @spec used(map()) :: %{String.t() => non_neg_integer()}
+  def used(child) do
     prompt = with_children(child, "prompt_tokens")
     output = with_children(child, "output_tokens")
 

@@ -7,7 +7,8 @@ defmodule AshAgent.Test.Invocation do
   `Ash.Resource` over Postgres, with no tenancy, policies, audit or triggers. It shows the
   fragment needs nothing a particular host supplies beyond the `invocation` section.
 
-  Every update is under `optimistic_lock(:revision)`, as on `AshAgent.Test.Run`.
+  Every update is under `optimistic_lock(:revision)`, unless a test turns that off
+  (`AshAgent.Test.Locked`).
   """
 
   use Ash.Resource,
@@ -37,7 +38,7 @@ defmodule AshAgent.Test.Invocation do
 
   changes do
     change {AshAgent.Run.Changes.Wake, run: AshAgent.Test.Run}, on: [:update]
-    change optimistic_lock(:revision), on: [:update]
+    change AshAgent.Test.Locked, on: [:update]
     change AshAgent.Test.Audited, on: [:create, :update]
   end
 end

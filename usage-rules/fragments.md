@@ -362,7 +362,8 @@ end
 10. A model call that fails, or a model profile your runtime cannot use now, records nothing: the run stays `running`
     until its lease expires and `recover` queues it again, so the deadline bounds the retries.
 11. Every model call holds what is left of the run's token budget before it is made (`reserve`) and is settled after
-    it (`settle`: the hold released, the tokens its usage reports added to `budget_spent`), whatever became of it.
+    it (`settle`: the hold released, the tokens its usage reports recorded), whatever became of it or of its run. Only a
+    call whose worker died goes uncounted: nobody learns what it used.
     Both write under `optimistic_lock(:budget_lock)`, so holds read from one row are written once and never add up
     past `budget_limit`; a step whose reservation is refused waits on its budget (`"token_budget"`) and makes no call.
     A hold whose worker died is released by the run's next lease. Usage is known only after a call, so one call can
@@ -519,16 +520,16 @@ end
    mission. `retire` ends it. Either stops the mission's runs, its children included, at their next call
    (`AshAgent.Mission.Authority`): a call not yet claimed becomes `stale` and a run fails as `:denied`, both with
    `"mission_not_approved"`, after the results that were already out are recorded. A call that is executing finishes.
-   A mission approved again after a change of its criteria lock is another goal: start another run.
+   A mission approved again on other terms is for another run: the runs of the earlier approval stay stopped. That
+   goes for `:eval` and `:shadow` runs too; only the write scope does not hold them.
 4. `start` with `mission_id` binds the run to an approved mission whose approval still holds, for the agent asked for.
    The mission is read as the starter. The run pins the mission's version (whatever the release pins), takes the
-   mission's `criteria_lock`, its subject when the run names none, and the earlier deadline.
+   mission's `criteria_lock`, the digest of its approval, its subject when the run names none, and the earlier deadline.
    Its `envelope` is what is free of the mission's: the prompt tokens, output tokens and tool calls a person approved
    are one account that all the mission's runs draw on (`AshAgent.Mission.Account`), not an amount for each. A run holds
    all that was free until it ends and gives back what it did not use, so a mission with a meter has one run at work at
    a time, and a start with nothing left is refused with the amounts. To run several at once, define several missions.
-   Give the agent's version a `token_budget`: without one, the tokens of a call whose worker died are not known to
-   anyone, and the account misses them.
+   The account is read off the runs: deleting a mission's finished run gives back what it spent.
 5. A run under a mission is done when its done-condition says so (`AshAgent.Mission.DoneCondition`), not when its
    answer casts. On its first final answer it gets one self-check turn when your done-condition gives a prompt. Then:
    `met` completes it; `not_met` gives a repair turn naming the failed criteria, within `max_repairs`, then fails it
