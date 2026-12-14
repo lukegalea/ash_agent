@@ -18,7 +18,7 @@ defmodule AshAgent.MissionAuthorityTest do
   alias AshAgent.Mission.{Approval, Scope}
   alias AshAgent.Run.Stepper
   alias AshAgent.Test.{Agents.CheckReader, Domain, ExecutionIdentity, ScriptedModel}
-  alias AshAgent.Test.{CredentialCheck, Invocation, Run}
+  alias AshAgent.Test.{Board, CredentialCheck, Invocation, Run}
 
   @agent "clinic.check_reader"
   @record "AshAgent.Test.CredentialCheck.record"
@@ -294,6 +294,30 @@ defmodule AshAgent.MissionAuthorityTest do
       # The run reads what came back before it ends.
       assert {:ok, :failed} = step(run)
       assert [:assistant, :tool] = Enum.map(steps(run), & &1.role)
+    end
+
+    test "retired while work is out: the receipt is recorded, and restores nothing", %{
+      run: other,
+      nurse: nurse,
+      version: version
+    } do
+      Board.start!()
+      refer = "AshAgent.Test.CredentialCheck.refer"
+      mission = approved!(version, nurse, %{write_scope: %{"actions" => [refer, @record]}})
+      run = start!(mission, nurse)
+      parent = %{run_id: run.id, step_seq: 1, tool_call_id: "by-hand"}
+      args = %{"licence_number" => "RN-1"}
+      call = Domain.invoke!(refer, args, %{key: "test:#{run.id}", parent: parent}, actor: nurse)
+      {:ok, :dispatched} = Executor.execute(Invocation, call.id, machinery())
+      Domain.retire_mission!(mission, actor: nurse)
+
+      receipt = %{outcome: :succeeded, via: "callback", effect_ref: "SYNTHETIC-REF-1"}
+      waiting = Domain.get_invocation!(call.id)
+      assert %{status: :succeeded} = Domain.complete_external!(waiting, receipt)
+
+      assert %{status: :rejected, error_code: "mission_not_approved"} = request!(run, nurse)
+      # Another mission's run is untouched.
+      assert %{status: :ready} = request!(other, nurse)
     end
   end
 
