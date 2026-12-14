@@ -12,18 +12,23 @@ defmodule AshAgent.Program do
   package checks it, compiles it to a `Reactor` and runs it:
 
       {:ok, spec} = AshAgent.Program.parse(document)
-      verdict = AshAgent.Program.preflight(spec, tools: toolset, effects: effects, max_tool_calls: 200)
-      {:ok, result} = AshAgent.Program.run(spec, %{"clinic" => "north"}, host: MyClinic.ProgramHost)
+      options = [host: MyClinic.ProgramHost, tools: toolset, effects: effects, max_tool_calls: 200]
+      verdict = AshAgent.Program.preflight(spec, options)
+
+      {:ok, result} =
+        AshAgent.Program.run(spec, %{"clinic" => "north"}, [invocation_id: invocation.id] ++ options)
 
   * **Data, not code.** The glue between steps is FEEL (`AshAgent.Program.Feel`),
     pure and total, so there is nothing to sandbox.
   * **Checked whole, before it runs** (`AshAgent.Program.Preflight`): every tool in
     the run's toolset, the combined effects, the worst-case fan-out against a
-    budget. The host rules once on the whole program (`c:AshAgent.Program.Host.gate/2`).
+    budget, with every saved program it runs read and counted in. The host then rules once
+    on the whole program (`c:AshAgent.Program.Host.gate/2`). What the caller does not allow
+    is refused: with no toolset and no budget, a program may call nothing.
   * **Module-backed Reactor steps only** (`AshAgent.Program.Compiler`), concurrent
     where independent, each reported through `Reactor.Middleware.Telemetry`.
-  * **Replayable** (`AshAgent.Program.Journal`): an effectful step whose key is
-    recorded returns its result instead of acting again, so a program that crashed
+  * **Replayable** (`AshAgent.Program.Journal`): an effectful step recorded for the same
+    invocation returns its result instead of acting again, so a program that crashed
     resumes by being run again.
   * **Reviewable**: `to_mermaid/2` draws the compiled graph.
 
@@ -58,7 +63,7 @@ defmodule AshAgent.Program do
 
   @doc "Checks a whole program before it runs (`AshAgent.Program.Preflight.check/2`)."
   @spec preflight(Spec.t(), keyword()) :: Preflight.Verdict.t()
-  defdelegate preflight(spec, options \\ []), to: Preflight, as: :check
+  defdelegate preflight(spec, options), to: Preflight, as: :check
 
   @doc "Compiles a program to a Reactor (`AshAgent.Program.Compiler.compile/1`)."
   @spec compile(Spec.t()) :: {:ok, Compiler.Compiled.t()} | {:error, term()}
@@ -75,25 +80,35 @@ defmodule AshAgent.Program do
 
     * `:host` (required): the module implementing `AshAgent.Program.Host`.
     * `:host_context`: passed to every host callback and to `gate/2`.
-    * `:journal`: `{module, state}` implementing `AshAgent.Program.Journal`.
-    * `:tools`, `:effects`, `:max_tool_calls`, `:max_asks`: pre-flight
+    * `:invocation_id` (required): the invocation the program runs for. Running it again for
+      the same one resumes it.
+    * `:journal`: `{module, state}` implementing `AshAgent.Program.Journal`. Without one,
+      nothing is replayed.
+    * `:tools`, `:effects`, `:max_tool_calls`, `:max_asks`, `:max_programs`: pre-flight
       (`AshAgent.Program.Preflight.check/2`).
     * `:max_concurrency`, `:timeout`: passed to `Reactor.run/4`.
   """
   @spec run(Spec.t() | document(), map(), keyword()) :: {:ok, Result.t()} | {:error, error()}
   def run(spec_or_document, inputs, options) do
     host = Keyword.fetch!(options, :host)
+    invocation_id = Keyword.fetch!(options, :invocation_id)
+
+    if not is_binary(invocation_id),
+      do: raise(ArgumentError, ":invocation_id must be a string, got: #{inspect(invocation_id)}")
 
     with {:ok, spec} <- ensure_spec(spec_or_document),
-         verdict = Preflight.check(spec, options),
+         {:ok, inputs} <- cast(spec, inputs),
+         {verdict, saved} = Preflight.resolve(spec, options),
          :ok <- allowed(verdict, host, Keyword.get(options, :host_context)),
-         {:ok, reactor_inputs} <- cast_inputs(spec, inputs),
-         {:ok, compiled} <- compile_or_fail(spec) do
+         {:ok, compiled} <- compile_or_fail(spec),
+         {:ok, programs} <- compile_saved(saved) do
       context = %{
         ash_agent_program: %{
           host: host,
           host_context: Keyword.get(options, :host_context),
+          invocation_id: invocation_id,
           journal: Keyword.get(options, :journal),
+          programs: programs,
           digest: spec.digest,
           names: compiled.names,
           prefix: ""
@@ -103,10 +118,7 @@ defmodule AshAgent.Program do
 
       run_options = Keyword.take(options, [:max_concurrency, :timeout])
 
-      reactor_inputs =
-        Map.new(reactor_inputs, fn {name, value} -> {Map.fetch!(compiled.inputs, name), value} end)
-
-      case Reactor.run(compiled.reactor, reactor_inputs, context, run_options) do
+      case Reactor.run(compiled.reactor, Compiler.bind(compiled, inputs), context, run_options) do
         {:ok, value} -> {:ok, %Result{value: value, digest: spec.digest, verdict: verdict}}
         {:error, errors} -> {:error, {:failed, errors}}
         other -> {:error, {:failed, other}}
@@ -136,13 +148,9 @@ defmodule AshAgent.Program do
     do: {:error, {:refused, verdict, verdict.problems}}
 
   defp allowed(verdict, host, context) do
-    if Code.ensure_loaded?(host) and function_exported?(host, :gate, 2) do
-      case host.gate(verdict, context) do
-        :allow -> :ok
-        other -> {:error, {:refused, verdict, other}}
-      end
-    else
-      :ok
+    case host.gate(verdict, context) do
+      :allow -> :ok
+      other -> {:error, {:refused, verdict, other}}
     end
   end
 
@@ -153,31 +161,19 @@ defmodule AshAgent.Program do
     end
   end
 
-  defp cast_inputs(%Spec{inputs: declared}, inputs) when is_map(inputs) do
-    inputs = Map.new(inputs, fn {key, value} -> {to_string(key), value} end)
+  defp compile_saved(specs) do
+    Enum.reduce_while(specs, {:ok, %{}}, fn {ref, spec}, {:ok, programs} ->
+      case compile_or_fail(spec) do
+        {:ok, compiled} ->
+          {:cont, {:ok, Map.put(programs, ref, %{spec: spec, compiled: compiled})}}
 
-    problems =
-      Enum.flat_map(declared, fn %{name: name, type: type, required?: required?} ->
-        case Map.fetch(inputs, name) do
-          :error when required? -> ["#{name} is required"]
-          :error -> []
-          {:ok, value} -> if type?(type, value), do: [], else: ["#{name} must be a #{type}"]
-        end
-      end)
-
-    if problems == [] do
-      {:ok, Map.new(declared, &{&1.name, Map.get(inputs, &1.name)})}
-    else
-      {:error, {:inputs, problems}}
-    end
+        error ->
+          {:halt, error}
+      end
+    end)
   end
 
-  defp type?("any", _), do: true
-  defp type?(_, nil), do: true
-  defp type?("string", value), do: is_binary(value)
-  defp type?("number", value), do: is_number(value) or is_struct(value, Decimal)
-  defp type?("integer", value), do: is_integer(value)
-  defp type?("boolean", value), do: is_boolean(value)
-  defp type?("list", value), do: is_list(value)
-  defp type?("object", value), do: is_map(value)
+  defp cast(spec, inputs) do
+    with {:error, problems} <- Spec.cast(spec, inputs), do: {:error, {:inputs, problems}}
+  end
 end
