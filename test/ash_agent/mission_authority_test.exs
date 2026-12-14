@@ -32,6 +32,8 @@ defmodule AshAgent.MissionAuthorityTest do
     "observe" => [%{"type" => "answer", "expected" => %{"missing" => 0}}]
   }
 
+  @judged %{"id" => "AC-1", "version" => 1, "wording" => "SYNTHETIC: judged by a person."}
+
   setup do
     on_exit(fn ->
       ExecutionIdentity.restore()
@@ -292,6 +294,100 @@ defmodule AshAgent.MissionAuthorityTest do
       # The run reads what came back before it ends.
       assert {:ok, :failed} = step(run)
       assert [:assistant, :tool] = Enum.map(steps(run), & &1.role)
+    end
+  end
+
+  describe "the envelope" do
+    # Every scripted call uses 40 prompt tokens and 8 output tokens.
+    setup do
+      ScriptedModel.script!(List.duplicate({:text, ~s({"missing": 0})}, 4))
+      :ok
+    end
+
+    defp cancel!(run, nurse),
+      do:
+        run
+        |> reload()
+        |> Ash.Changeset.for_update(:request_cancel, %{}, actor: nurse)
+        |> Ash.update!()
+
+    defp refused!(mission, nurse) do
+      {:error, error} = start(mission, nurse, %{})
+      Exception.message(error)
+    end
+
+    test "has room for a second run: it is given what the first left", %{
+      nurse: nurse,
+      version: version
+    } do
+      mission = approved!(version, nurse, %{max_output_tokens: 20, max_prompt_tokens: 100})
+      first = start!(mission, nurse)
+      assert first.envelope == %{"output_tokens" => 20, "prompt_tokens" => 100}
+      assert {:ok, :completed} = step(first)
+
+      second = start!(mission, nurse)
+      assert second.envelope == %{"output_tokens" => 12, "prompt_tokens" => 60}
+      assert {:ok, :completed} = step(second)
+      assert length(ScriptedModel.requests()) == 2
+    end
+
+    test "is spent by the first run: there is no second", %{nurse: nurse, version: version} do
+      mission = approved!(version, nurse, %{max_output_tokens: 8})
+      assert {:ok, :completed} = mission |> start!(nurse) |> step()
+
+      assert refused!(mission, nurse) =~
+               "no output_tokens left for another run: 8 approved, 8 spent, 0 held"
+
+      # Approved again with more: what was spent stays spent.
+      raised = Domain.revise_mission!(mission, %{max_output_tokens: 20}, actor: nurse)
+      raised = Domain.approve_mission!(raised, Approval.digest(raised), actor: nurse)
+      assert start!(raised, nurse).envelope == %{"output_tokens" => 12}
+    end
+
+    test "is held by a run at work, and given back when it ends", %{
+      nurse: nurse,
+      version: version
+    } do
+      mission = approved!(version, nurse, %{max_output_tokens: 8})
+      first = start!(mission, nurse)
+      assert refused!(mission, nurse) =~ "8 approved, 0 spent, 8 held"
+
+      cancel!(first, nurse)
+      assert {:ok, :completed} = mission |> start!(nurse) |> step()
+    end
+
+    test "a mission with no meters holds its runs to none", %{nurse: nurse, version: version} do
+      mission = approved!(version, nurse)
+      runs = for _ <- 1..3, do: start!(mission, nurse)
+      assert Enum.all?(runs, &(&1.envelope == %{}))
+      assert Ash.reload!(mission).runs_started == 0
+    end
+
+    test "what a person adds to one run is that run's, and what it uses is spent", %{
+      nurse: nurse,
+      version: version
+    } do
+      mission = approved!(version, nurse, %{max_output_tokens: 8, criteria: [@judged]})
+      run = start!(mission, nurse)
+      ScriptedModel.script!(List.duplicate({:tools, [{"r", "checks_in_run", %{}}]}, 2))
+      {:ok, :queued} = step(run)
+      {:ok, :waiting} = step(run)
+      Domain.extend_run_envelope!(reload(run), %{output_tokens: 50}, actor: nurse)
+      {:ok, :queued} = step(run)
+      cancel!(run, nurse)
+
+      assert reload(run).output_tokens_used == 16
+      assert refused!(mission, nurse) =~ "8 approved, 16 spent, 0 held"
+    end
+
+    test "starting with a key that was used is still refused for the key", %{
+      nurse: nurse,
+      version: version
+    } do
+      mission = approved!(version, nurse, %{max_output_tokens: 8})
+      start!(mission, nurse, %{run_key: "once"})
+      assert {:error, error} = start(mission, nurse, %{run_key: "once"})
+      assert Exception.message(error) =~ "has already been taken"
     end
   end
 

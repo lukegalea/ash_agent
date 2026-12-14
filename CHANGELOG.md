@@ -18,6 +18,11 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- A mission's `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls` are what all its runs may use between them,
+  not what each may (`AshAgent.Mission.Account`). A run is given what is free when it starts, holds it until it ends, and
+  gives back what it did not use; a start with nothing free is refused. Until now every run was given the whole envelope
+  again. **A mission with a meter has one run at work at a time**: a host that starts several at once defines a mission for
+  each. The mission fragment gains `runs_started` and the action `count_run`: hosts generate a migration for the column.
 - A run is held to its mission's approval at every call, not only when it starts. A live run may call only the targets
   its mission's `write_scope["actions"]` names, as its children already could: **a mission whose scope names no action
   now allows no call but in-loop reads**, where before the scope was recorded and only children were held to it. Before

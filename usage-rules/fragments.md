@@ -522,7 +522,13 @@ end
    A mission approved again after a change of its criteria lock is another goal: start another run.
 4. `start` with `mission_id` binds the run to an approved mission whose approval still holds, for the agent asked for.
    The mission is read as the starter. The run pins the mission's version (whatever the release pins), takes the
-   mission's `criteria_lock`, its meters (`envelope`), its subject when the run names none, and the earlier deadline.
+   mission's `criteria_lock`, its subject when the run names none, and the earlier deadline.
+   Its `envelope` is what is free of the mission's: the prompt tokens, output tokens and tool calls a person approved
+   are one account that all the mission's runs draw on (`AshAgent.Mission.Account`), not an amount for each. A run holds
+   all that was free until it ends and gives back what it did not use, so a mission with a meter has one run at work at
+   a time, and a start with nothing left is refused with the amounts. To run several at once, define several missions.
+   Give the agent's version a `token_budget`: without one, the tokens of a call whose worker died are not known to
+   anyone, and the account misses them.
 5. A run under a mission is done when its done-condition says so (`AshAgent.Mission.DoneCondition`), not when its
    answer casts. On its first final answer it gets one self-check turn when your done-condition gives a prompt. Then:
    `met` completes it; `not_met` gives a repair turn naming the failed criteria, within `max_repairs`, then fails it
@@ -533,7 +539,8 @@ end
    `:repair` queues it with the note as a repair turn, `:reject` fails it as `:rejected`, `"verdict_rejected"`. Write
    a policy for who may decide.
 7. A spent meter of the envelope makes the run wait on `:limit` (`"envelope_<meter>"`) at its next claim, until
-   `extend_envelope` raises it, which queues it again. The deadline is a deadline, as for any run.
+   `extend_envelope` raises it, which queues it again. The raise is for that run alone; what it uses of it counts as
+   spent. The deadline is a deadline, as for any run.
 8. `write_scope["actions"]` names every target a live run of the mission may call (`AshAgent.Mission.Scope`), and a
    scope that names none allows none. Reads answered in the tool loop and `delegate` need no name; every other call
    does, one that reads through an outside service included. The model is offered only those tools, a call to another
@@ -549,5 +556,5 @@ end
 | You add | Why |
 |---|---|
 | Tenancy and ownership | A mission is its tenant's; its runs read it as their starter |
-| Policies | Who may define, approve (people only, and which people), revise, retire; who may `decide` a run under review and `extend_envelope` |
+| Policies | Who may define, approve (people only, and which people), revise, retire (`count_run` is the package's own write and needs no one's access); who may `decide` a run under review and `extend_envelope` |
 | A done-condition | Evidence the rows do not hold (code checks, the files changed), the journeys a change touches, a judge, and the self-check prompt |
