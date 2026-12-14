@@ -18,19 +18,21 @@ defmodule AshAgent.Run.Budget do
       add up past the limit. A reservation that meets a concurrent write reads the run
       again and tries again, a bounded number of times.
     * **Settle** (`settle/3`), after the call: the hold is released and the tokens the
-      call used (its usage, in tokens) are added to `budget_spent`. A call is settled
-      whatever became of it: answered, failed, or overtaken by another lease.
-    * **A lost hold.** A worker that died between the two never settles. Its hold
-      belongs to a lease that has expired, and the next lease of the same run releases
-      it when it reserves. A worker that outlived its lease and still settles adds what
-      it used to `budget_spent`; nothing it spent goes unrecorded.
+      call used, as its provider reports them, are added to `budget_spent`, and to
+      `prompt_tokens_used` and `output_tokens_used`. A call is settled whatever became of
+      it or of its run: answered, failed, cancelled, or overtaken by another lease.
+    * **A lost hold.** A worker that died between the two never settles, and nobody learns
+      what its call used: that is the one use these columns miss. Its hold belongs to a
+      lease that has expired, and the next lease of the same run releases it when it
+      reserves. A worker that outlived its lease and still settles adds what it used.
 
   When nothing is left, the run waits on its budget (`waiting`, `blocked_on: :budget`,
   `error_code: "token_budget"`) until the host extends it (`extend`). Usage is known
   only after a call, so a call can use more than it held: that is recorded as spent,
   and the run waits on its budget at its next claim.
 
-  A run with no `budget_limit` has no budget: nothing is held or settled.
+  A run with no `budget_limit` has no budget: nothing is held, and what its calls use is
+  still recorded.
   """
 
   require Logger
@@ -105,20 +107,26 @@ defmodule AshAgent.Run.Budget do
     end
   end
 
+  @typedoc "What a model call used, in tokens."
+  @type used :: %{prompt_tokens: non_neg_integer(), output_tokens: non_neg_integer()}
+
   @doc """
-  Releases the hold of `run`'s current lease and adds `tokens`, what its call used, to
-  `budget_spent`. Returns the run as written; when concurrent budget writes keep
-  winning, logs that the call went unsettled and returns `run` as given.
+  Releases the hold of `run`'s current lease and records what its call used. Returns the run
+  as written; when concurrent budget writes keep winning, logs that the call went unsettled
+  and returns `run` as given.
   """
-  @spec settle(Ash.Resource.record(), non_neg_integer(), keyword()) :: Ash.Resource.record()
-  def settle(run, tokens, opts) do
-    case settle(run, run.lease_epoch, tokens, opts, @attempts) do
+  @spec settle(Ash.Resource.record(), used(), keyword()) :: Ash.Resource.record()
+  def settle(%{budget_limit: nil} = run, %{prompt_tokens: 0, output_tokens: 0}, _opts), do: run
+
+  def settle(run, used, opts) do
+    case settle(run, run.lease_epoch, used, opts, @attempts) do
       {:ok, settled} ->
         settled
 
       {:error, reason} ->
         Logger.error(
-          "agent run #{run.id}: #{tokens} tokens of epoch #{run.lease_epoch} left unsettled: " <>
+          "agent run #{run.id}: #{used.prompt_tokens + used.output_tokens} tokens of epoch " <>
+            "#{run.lease_epoch} left unsettled: " <>
             inspect(reason)
         )
 
@@ -126,15 +134,13 @@ defmodule AshAgent.Run.Budget do
     end
   end
 
-  defp settle(%{budget_limit: nil} = run, _epoch, _tokens, _opts, _attempts), do: {:ok, run}
-
-  defp settle(run, epoch, tokens, opts, attempts) do
+  defp settle(run, epoch, used, opts, attempts) do
     run
-    |> Ash.Changeset.for_update(:settle, %{run_id: run.id, epoch: epoch, tokens: tokens}, opts)
+    |> Ash.Changeset.for_update(:settle, Map.merge(used, %{run_id: run.id, epoch: epoch}), opts)
     |> Ash.update()
     |> case do
       {:ok, settled} -> {:ok, settled}
-      {:error, error} -> retry(error, run, epoch, opts, attempts, &settle(&1, &2, tokens, &3, &4))
+      {:error, error} -> retry(error, run, epoch, opts, attempts, &settle(&1, &2, used, &3, &4))
     end
   end
 

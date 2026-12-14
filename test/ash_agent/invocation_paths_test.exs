@@ -250,6 +250,45 @@ defmodule AshAgent.InvocationPathsTest do
       assert :lost = Executor.renew(second, 60_000, machinery())
     end
 
+    # On a host with no lock of its own on the row: the lease read is what stands between them.
+    test "a lease renewed after it was read as expired is not taken over", %{nurse: nurse} do
+      Application.put_env(:ash_agent, :only_own_locks, true)
+      on_exit(fn -> Application.delete_env(:ash_agent, :only_own_locks) end)
+
+      for {target, take, action} <- [
+            {@post_keyed, &Executor.claim(&1, machinery()), :claim},
+            {@post_keyed, &reconcile/1, :requeue},
+            {@post, &reconcile/1, :mark_outcome_unknown}
+          ] do
+        row = invoke!(nurse, target, notice())
+        {:ok, claimed} = Executor.claim(row, machinery(), lease_for: 0)
+        renewing_before(action, claimed)
+
+        assert take.(get(row)) in [:superseded, {:error, :not_claimable}]
+        assert %{status: :executing, lease_epoch: epoch} = get(row)
+        assert epoch == claimed.lease_epoch
+      end
+    end
+
+    # Renews `claimed`'s lease between the reading `action` was decided on and its write.
+    defp renewing_before(action, claimed) do
+      name = "renewing-#{claimed.id}"
+
+      :telemetry.attach(
+        name,
+        [:ash, :domain, :update, :start],
+        fn _event, _measurements, metadata, _config ->
+          if metadata[:action] == action do
+            :telemetry.detach(name)
+            :ok = Executor.renew(claimed, 60_000, machinery())
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(name) end)
+    end
+
     test "requeue refuses a target whose rerun could repeat an outside effect", %{nurse: nurse} do
       row = invoke!(nurse, @post, notice())
       {:ok, claimed} = Executor.claim(row, machinery(), lease_for: 0)

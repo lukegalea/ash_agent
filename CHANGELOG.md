@@ -18,6 +18,12 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- What a model call used is recorded whatever became of its run. A run cancelled, or taken over by another worker, while
+  its call was out was charged nothing for it. `settle` takes `prompt_tokens` and `output_tokens` in place of `tokens` and
+  records both, for a run with no `token_budget` too; `record_step` no longer takes either. No migration. A call whose
+  worker died is still not counted: nobody learns what it used.
+- A worker that renews its lease just before another takes its call over keeps it. The takeover, and the reconciler, now
+  match the expired lease they read; before, only a host with a lock of its own on every write was safe.
 - The invocation fragment gains the `renew_lease` action: a host lets its job runner alone run it, like `claim`. While an
   outside call is out its worker renews the lease, so a call slower than its lease (five minutes by default) is no longer
   marked `outcome_unknown`, or called a second time, while it is still running. An outside target needs a timeout of its

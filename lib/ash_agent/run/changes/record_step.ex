@@ -25,9 +25,9 @@ defmodule AshAgent.Run.Changes.RecordStep do
       cancelled.
 
   A step that took in a result from outside (`tainted`) marks the run `tainted?`. A step of
-  a run under a mission may also record the prompt and output tokens its call used, that it
-  gave the run its self-check turn (`self_checked`), and its done-condition's `verdict`. A turn
-  of the model among `steps` starts `claims_since_turn` over.
+  a run under a mission may also record that it gave the run its self-check turn
+  (`self_checked`), and its done-condition's `verdict`. A turn of the model among `steps`
+  starts `claims_since_turn` over. What a call used is recorded by `settle`.
 
   `outcome` moves the run: `:running` (it carries on: only messages are appended, and
   `lease_for` renews the lease under the same epoch),
@@ -58,9 +58,7 @@ defmodule AshAgent.Run.Changes.RecordStep do
         step_count: data.step_count + arg.(:model_calls),
         tool_call_count: data.tool_call_count + arg.(:tool_calls),
         repair_count: data.repair_count + arg.(:repairs),
-        prompt_fingerprint: arg.(:prompt_fingerprint) || data.prompt_fingerprint,
-        prompt_tokens_used: data.prompt_tokens_used + arg.(:prompt_tokens),
-        output_tokens_used: data.output_tokens_used + arg.(:output_tokens)
+        prompt_fingerprint: arg.(:prompt_fingerprint) || data.prompt_fingerprint
       }
       |> Map.merge(if turn?(steps), do: %{claims_since_turn: 0}, else: %{})
       |> Map.merge(if arg.(:self_checked), do: %{self_checked?: true}, else: %{})

@@ -34,10 +34,12 @@ defmodule AshAgent.Invocation.Reconciler do
   through `complete_external`.
 
   `reconcile/3` returns `{:ok, outcome}`, `outcome` one of `outcomes/0`. Every write is
-  filtered on the status and epoch it read, so two reconcilers of one row cannot both
-  settle it: the loser ends with `:superseded`.
+  filtered on the status and epoch it read, and on the expired lease when it takes a row
+  from its worker, so two reconcilers of one row cannot both settle it, and neither can
+  one and a worker that renewed its lease: the loser ends with `:superseded`.
   """
 
+  alias AshAgent.Invocation.Changes.Claim
   alias AshAgent.Invocation.{Executor, Failure, Info, Target}
 
   @outcomes [:requeued, :succeeded, :failed, :resolution_requested, :skipped, :superseded]
@@ -193,6 +195,7 @@ defmodule AshAgent.Invocation.Reconciler do
   defp write_and_return(row, action, input, opts) do
     row
     |> Ash.Changeset.for_update(action, input, opts)
+    |> Claim.unless_renewed()
     |> Ash.update()
     |> case do
       {:ok, written} -> {:ok, written}
