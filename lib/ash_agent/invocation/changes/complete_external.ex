@@ -12,13 +12,14 @@ defmodule AshAgent.Invocation.Changes.CompleteExternal do
       a run's next step reads as the tool call's result. A failed outcome is recorded
       with `failure_class` (default `:permanent`) and no result.
     * A row that is already final is not changed: the callback is appended to its
-      `evidence`, with when it arrived and what it said (never its `result`). A callback
-      that contradicts the recorded outcome is how an operator finds out; it never
-      rewrites it.
+      `evidence`, with when it arrived and what it said (never its `result`). One that
+      says what is already there, whenever it arrives, adds nothing. A callback that
+      contradicts the recorded outcome is how an operator finds out; it never rewrites it.
     * Any other row has no outside work to complete, and is refused.
 
-  The update is filtered on the status and lease epoch it read, so of two callbacks for
-  one row one completes it and the other gets `StaleRecord`; read again, it is then late.
+  The update is filtered on the status, the lease epoch and the evidence it read, so of two
+  callbacks for one row one is recorded and the other gets `StaleRecord`; read again, it is
+  then late.
   """
 
   use Ash.Resource.Change
@@ -33,8 +34,15 @@ defmodule AshAgent.Invocation.Changes.CompleteExternal do
     %{status: status, lease_epoch: epoch} = changeset.data
     arg = &Ash.Changeset.get_argument(changeset, &1)
 
+    # A late callback leaves the status as it is, so the evidence it adds to is part of what
+    # it read: the list only grows.
+    known = length(changeset.data.evidence)
+
     changeset =
-      Ash.Changeset.filter(changeset, Ash.Expr.expr(status == ^status and lease_epoch == ^epoch))
+      Ash.Changeset.filter(
+        changeset,
+        Ash.Expr.expr(status == ^status and lease_epoch == ^epoch and length(evidence) == ^known)
+      )
 
     cond do
       status in @open and arg.(:outcome) == :succeeded ->
@@ -48,7 +56,7 @@ defmodule AshAgent.Invocation.Changes.CompleteExternal do
         |> without_result()
         |> Ash.Changeset.force_change_attribute(
           :evidence,
-          changeset.data.evidence ++ [evidence(arg)]
+          kept(changeset.data.evidence, evidence(arg))
         )
 
       true ->
@@ -84,6 +92,12 @@ defmodule AshAgent.Invocation.Changes.CompleteExternal do
     changeset
     |> Ash.Changeset.clear_change(:result)
     |> Ash.Changeset.force_delete_argument(:result)
+  end
+
+  # A provider sends a callback until it is answered, and may go on after.
+  defp kept(evidence, new) do
+    said = &Map.delete(&1, "at")
+    if Enum.any?(evidence, &(said.(&1) == said.(new))), do: evidence, else: evidence ++ [new]
   end
 
   defp evidence(arg) do

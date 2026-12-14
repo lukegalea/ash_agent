@@ -534,6 +534,12 @@ defmodule AshAgent.InvocationPathsTest do
     end
   end
 
+  defp settled!(nurse) do
+    row = invoke!(nurse, @refer, notice())
+    :dispatched = execute(row)
+    Domain.complete_external!(get(row), %{outcome: :succeeded, via: "callback"})
+  end
+
   describe "dispatch" do
     test "handed-on work waits without a lease; its callback settles it once", %{nurse: nurse} do
       row = invoke!(nurse, @refer, notice())
@@ -597,6 +603,37 @@ defmodule AshAgent.InvocationPathsTest do
         })
 
       assert {failed.status, failed.result} == {:failed, nil}
+    end
+
+    test "of two late callbacks at once neither is lost", %{nurse: nurse} do
+      # On the package's locks alone, without the one this host adds to every write.
+      Application.put_env(:ash_agent, :only_own_locks, true)
+      on_exit(fn -> Application.delete_env(:ash_agent, :only_own_locks) end)
+      done = settled!(nurse)
+      says = &%{outcome: :failed, via: "callback", error_code: &1}
+
+      # Both read the row before either wrote it.
+      Domain.complete_external!(done, says.("lost_in_post"))
+      assert {:error, error} = Domain.complete_external(done, says.("refused"))
+      assert Exception.message(error) =~ "stale"
+
+      # Read again, as for a row still open, it is kept beside the first.
+      late = Domain.complete_external!(get(done), says.("refused"))
+      assert Enum.map(late.evidence, & &1["error_code"]) == ["lost_in_post", "refused"]
+    end
+
+    test "a callback sent again adds nothing; one that says something else does", %{nurse: nurse} do
+      done = settled!(nurse)
+      says = &%{outcome: :failed, via: "callback", error_code: &1}
+
+      first = Domain.complete_external!(done, says.("refused"))
+
+      again =
+        Enum.reduce(1..3, first, fn _, row -> Domain.complete_external!(row, says.("refused")) end)
+
+      assert again.evidence == first.evidence
+
+      assert [_, _] = Domain.complete_external!(again, says.("lost_in_post")).evidence
     end
 
     test "a passed deadline on outside work that is not idempotent is unknown", %{
