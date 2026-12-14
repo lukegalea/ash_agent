@@ -74,10 +74,12 @@ defmodule AshAgent.Invocation.LeaseRenewal do
     with {:error, error} <- Executor.renew(claimed, lease_for, opts) do
       Logger.warning("invocation #{claimed.id}: its lease was not renewed: #{inspect(error)}")
     end
-  rescue
-    error ->
+  catch
+    # An exit too: a database that did not answer in time is no reason to stop renewing.
+    kind, reason ->
       Logger.warning(
-        "invocation #{claimed.id}: its lease was not renewed: #{Exception.message(error)}"
+        "invocation #{claimed.id}: its lease was not renewed: " <>
+          Exception.format_banner(kind, reason)
       )
   end
 end

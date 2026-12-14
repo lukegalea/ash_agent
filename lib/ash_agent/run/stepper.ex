@@ -38,7 +38,9 @@ defmodule AshAgent.Run.Stepper do
        `prompt_fingerprint` differs), the replayed turns' reasoning is left out, as
        `AshAi.Transcript` says it must be. However the call ends, it is settled
        (`AshAgent.Run.Budget.settle/3`, with the tokens its usage reports) before the
-       step records anything that could start the next call.
+       step records anything that could start the next call. A run that is cancelled or
+       taken over during its call is settled too: the rest of the answer is read for what
+       it used, nothing more of it is recorded and no tool in it runs.
     5. **Record** (`record_step`, fenced): the loop stopped for governed calls: they are
        requested and the run waits on them. The loop ran reads and hit its iteration
        limit: the run is queued for its next step. The model answered: the answer is
@@ -508,11 +510,30 @@ defmodule AshAgent.Run.Stepper do
   # next one is recorded, and what follows is recorded on the run as settled: a host may
   # lock every write to the row.
   defp stream(run, version, toolset, messages, loop_opts, fingerprint, opts) do
-    acc = %{run: run, error: nil, limit?: false, turn_seq: nil}
+    # Raised when a record is refused: what is left of the answer is read for its usage, and
+    # the loop is not to run the tools it names.
+    over = :atomics.new(1, [])
+    approve = loop_opts[:approve_tool_call]
+
+    loop_opts =
+      Keyword.put(loop_opts, :approve_tool_call, fn call, context ->
+        if :atomics.get(over, 1) == 0,
+          do: approve.(call, context),
+          else: {:deny, "the run has moved on"}
+      end)
+
+    acc = %{run: run, error: nil, limit?: false, turn_seq: nil, over: over, stopped: nil}
 
     case consume(acc, messages, loop_opts, fingerprint, opts) do
+      {:done, result, %{stopped: {:stop, stopped}} = acc} ->
+        Budget.settle(acc.run, used(result.usage), opts)
+        stopped
+
       {:done, result, acc} ->
-        settled = Budget.settle(acc.run, tokens(result.usage), opts)
+        used = used(result.usage)
+
+        settled =
+          acc.run |> Budget.settle(used, opts) |> Ash.Resource.put_metadata(:call_used, used)
 
         # Settling reads the run again when another write got in first, and that write may
         # have cancelled it or given its lease to another worker. What the call used is
@@ -521,13 +542,14 @@ defmodule AshAgent.Run.Stepper do
           do: finish(%{acc | run: settled}, result, version, toolset, fingerprint, opts),
           else: {:ok, :superseded}
 
-      {:stopped, result, acc} ->
-        Budget.settle(acc.run, 0, opts)
-        result
-
+      # It ended with no word of what it used.
       {:interrupted, acc} ->
-        Budget.settle(acc.run, 0, opts)
-        {:ok, :interrupted}
+        Budget.settle(acc.run, used(nil), opts)
+
+        case acc.stopped do
+          {:stop, stopped} -> stopped
+          nil -> {:ok, :interrupted}
+        end
     end
   end
 
@@ -535,7 +557,7 @@ defmodule AshAgent.Run.Stepper do
     messages
     |> AshAi.ToolLoop.stream(loop_opts)
     |> Enum.reduce_while(acc, fn
-      {:message, message}, acc ->
+      {:message, message}, %{stopped: nil} = acc ->
         input = %{steps: [Journal.step(message, fingerprint)], outcome: :running}
 
         case record_step(acc.run, Map.merge(input, turn_counts(message)), opts) do
@@ -543,8 +565,9 @@ defmodule AshAgent.Run.Stepper do
             seq = if message.role == :assistant, do: run.step_seq, else: acc.turn_seq
             {:cont, %{acc | run: run, turn_seq: seq}}
 
-          {:stop, result} ->
-            {:halt, {:stopped, result, acc}}
+          {:stop, _result} = stop ->
+            :atomics.put(acc.over, 1, 1)
+            {:cont, %{acc | stopped: stop}}
         end
 
       {:error, :max_iterations_reached}, acc ->
@@ -561,7 +584,6 @@ defmodule AshAgent.Run.Stepper do
     end)
     |> case do
       {:done, _result, _acc} = done -> done
-      {:stopped, _result, _acc} = stopped -> stopped
       %{} = acc -> {:interrupted, acc}
     end
   rescue
@@ -591,9 +613,7 @@ defmodule AshAgent.Run.Stepper do
       # Counted with the turn, when the model's answer had anything in it to journal.
       model_calls: if(acc.turn_seq, do: 0, else: 1),
       tool_calls: 0,
-      prompt_fingerprint: fingerprint,
-      prompt_tokens: usage(result.usage, :input_tokens),
-      output_tokens: usage(result.usage, :output_tokens)
+      prompt_fingerprint: fingerprint
     }
 
     cond do
@@ -671,7 +691,7 @@ defmodule AshAgent.Run.Stepper do
     cond do
       run.repair_count >= max ->
         code = if empty?, do: "empty_turn", else: "output_uncastable"
-        if empty?, do: empty_turn_event(run, counts, :failed, run.repair_count)
+        if empty?, do: empty_turn_event(run, :failed, run.repair_count)
         input = Map.merge(counts, %{outcome: :failed, failure_class: :rejected, error_code: code})
         record(run, input, opts)
 
@@ -681,7 +701,7 @@ defmodule AshAgent.Run.Stepper do
             do: {:nudge, [Journal.user_step(empty_turn_prompt())]},
             else: {:retry, []}
 
-        empty_turn_event(run, counts, action, run.repair_count + 1)
+        empty_turn_event(run, action, run.repair_count + 1)
         input = Map.merge(counts, %{outcome: :queued, repairs: 1})
         record(run, if(steps == [], do: input, else: Map.put(input, :steps, steps)), opts)
 
@@ -701,10 +721,10 @@ defmodule AshAgent.Run.Stepper do
   # Emitted when the step decides what to do with the turn, just before it is recorded (as
   # `[:ash_agent, :run, :fail_fast]` is): `:retry` (called again unchanged), `:nudge` (called
   # again with the note) or `:failed`. `repairs` is the run's repair count after the turn.
-  defp empty_turn_event(run, counts, action, repairs) do
+  defp empty_turn_event(run, action, repairs) do
     :telemetry.execute(
       [:ash_agent, :run, :empty_turn],
-      %{count: 1, output_tokens: counts.output_tokens},
+      %{count: 1, output_tokens: run.__metadata__.call_used.output_tokens},
       %{run_id: run.id, action: action, repairs: repairs}
     )
   end
@@ -816,9 +836,7 @@ defmodule AshAgent.Run.Stepper do
   defp counted(run, counts) do
     %{
       run
-      | step_count: run.step_count + counts.model_calls,
-        prompt_tokens_used: run.prompt_tokens_used + counts.prompt_tokens,
-        output_tokens_used: run.output_tokens_used + counts.output_tokens
+      | step_count: run.step_count + counts.model_calls
     }
   end
 
@@ -1068,16 +1086,12 @@ defmodule AshAgent.Run.Stepper do
     limits["max_repairs"] || 0
   end
 
-  defp tokens(usage) when is_map(usage) do
-    Enum.reduce([:input_tokens, :output_tokens], 0, fn key, sum ->
-      case Map.get(usage, key) do
-        n when is_integer(n) -> sum + n
-        _ -> sum
-      end
-    end)
-  end
-
-  defp tokens(_usage), do: 0
+  # What a call used, by its usage as the provider reports it; nothing when it reports none.
+  defp used(usage),
+    do: %{
+      prompt_tokens: usage(usage, :input_tokens),
+      output_tokens: usage(usage, :output_tokens)
+    }
 
   defp usage(usage, key) when is_map(usage) do
     case Map.get(usage, key) do
