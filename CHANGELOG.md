@@ -38,6 +38,11 @@ Requires Elixir 1.20 or later.
   worker died is still not counted: nobody learns what it used.
 - A worker that renews its lease just before another takes its call over keeps it. The takeover, and the reconciler, now
   match the expired lease they read; before, only a host with a lock of its own on every write was safe.
+- A late callback that says what a row's `evidence` already holds adds nothing to it. A provider that sends one again and
+  again made the list, and every write of the row, longer each time.
+- Of two late callbacks for one row at once, one was lost: the second write replaced the `evidence` the first had added
+  to. The second gets `StaleRecord` now, as it always did for a row still open. Only a host with a lock of its own on
+  every write was safe.
 - `AshAgent.Program` allows only what it is given. `gate/2` is a callback every host has; `:tools` and the budgets
   (`:max_tool_calls`, `:max_asks` and the new `:max_decisions` and `:max_programs`) default to nothing and must be finite. A saved program is
   read and checked with the one that runs it (`c:AshAgent.Program.Host.program/2`, in place of `run_program/3`), so its
