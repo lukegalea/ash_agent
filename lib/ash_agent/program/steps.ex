@@ -11,9 +11,10 @@ defmodule AshAgent.Program.Steps do
     * `Value`: a FEEL expression (reduce, collect, return).
     * `Source`: a map's list, checked against the map's `max`.
     * `Filter`: the elements for which a FEEL predicate holds.
-    * `Tool`, `Decide`, `Ask`, `CallProgram`: effects, through the host
+    * `Tool`, `Decide`, `Ask`: effects, through the host
       (`AshAgent.Program.Host`) and the journal (`AshAgent.Program.Journal`).
     * `Branch`: a switch; it runs the chosen body's compiled sub-Reactor.
+    * `CallProgram`: a saved program, as it was checked with the program that runs it.
 
   `Reactor.Step.Map` runs map bodies.
   """
@@ -71,7 +72,7 @@ defmodule AshAgent.Program.Steps do
   def journaled(context, request, fun) do
     program = program(context)
     path = path(context)
-    key = {program.digest, path, digest(request)}
+    key = {program.invocation_id, program.digest, path, digest(request)}
 
     case Journal.fetch(program.journal, key) do
       {:ok, result} ->
@@ -83,7 +84,12 @@ defmodule AshAgent.Program.Steps do
         {:ok, result}
 
       :error ->
-        call = %{host_context: program.host_context, program_digest: program.digest, path: path}
+        call = %{
+          host_context: program.host_context,
+          invocation_id: program.invocation_id,
+          program_digest: program.digest,
+          path: path
+        }
 
         with {:ok, result} <- fun.(program.host, call) do
           :ok = Journal.put(program.journal, key, result)
@@ -100,8 +106,18 @@ defmodule AshAgent.Program.Steps do
   end
 
   @doc false
-  def optional(host, callback, arity) do
-    Code.ensure_loaded?(host) and function_exported?(host, callback, arity)
+  # Runs a compiled Reactor inside the step `context` is of, as `program`.
+  def run_inside(reactor, inputs, program, context) do
+    sub_context = %{
+      ash_agent_program: program,
+      telemetry_metadata: Map.get(context, :telemetry_metadata, %{})
+    }
+
+    case Reactor.run(reactor, inputs, sub_context, async?: false) do
+      {:ok, value} -> {:ok, value}
+      {:error, errors} -> {:error, errors}
+      other -> error(context, "it did not finish: #{inspect(other, limit: 5)}")
+    end
   end
 
   @doc false
@@ -208,23 +224,18 @@ defmodule AshAgent.Program.Steps.Decide do
 
   @impl true
   def run(arguments, context, options) do
-    host = Steps.program(context).host
+    table = options[:table]
 
-    if Steps.optional(host, :decide, 3) do
-      with {:ok, inputs} <-
-             Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
-           {:ok, value} <-
-             Steps.journaled(context, %{"table" => options[:table], "inputs" => inputs}, fn host,
-                                                                                            call ->
-               host.decide(options[:table], inputs, call)
-             end) do
-        {:ok, value}
-      else
-        {:error, reason} ->
-          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
-      end
+    with {:ok, inputs} <-
+           Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
+         {:ok, value} <-
+           Steps.journaled(context, %{"table" => table, "inputs" => inputs}, fn host, call ->
+             host.decide(table, inputs, call)
+           end) do
+      {:ok, value}
     else
-      Steps.error(context, "the host evaluates no decision tables (decide/3)")
+      {:error, reason} ->
+        Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
     end
   end
 end
@@ -236,57 +247,65 @@ defmodule AshAgent.Program.Steps.Ask do
 
   @impl true
   def run(arguments, context, options) do
-    host = Steps.program(context).host
+    prompt = options[:prompt]
 
-    if Steps.optional(host, :ask, 3) do
-      value_result =
-        case options[:value] do
-          nil -> {:ok, nil}
-          expr -> Steps.evaluate(expr, Steps.feel_context(arguments, context))
-        end
-
-      with {:ok, value} <- value_result,
-           {:ok, answer} <-
-             Steps.journaled(context, %{"prompt" => options[:prompt], "value" => value}, fn host,
-                                                                                            call ->
-               host.ask(options[:prompt], value, call)
-             end) do
-        {:ok, answer}
-      else
-        {:error, reason} ->
-          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
-      end
+    with {:ok, value} <- value(options[:value], arguments, context),
+         {:ok, answer} <-
+           Steps.journaled(context, %{"prompt" => prompt, "value" => value}, fn host, call ->
+             host.ask(prompt, value, call)
+           end) do
+      {:ok, answer}
     else
-      Steps.error(context, "the host offers no model calls (ask/3)")
+      {:error, reason} ->
+        Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
     end
   end
+
+  defp value(nil, _arguments, _context), do: {:ok, nil}
+
+  defp value(expr, arguments, context),
+    do: Steps.evaluate(expr, Steps.feel_context(arguments, context))
 end
 
 defmodule AshAgent.Program.Steps.CallProgram do
-  @moduledoc "A saved program run through the host, journaled."
+  @moduledoc """
+  A saved program, run as it was resolved and checked before anything started. Its steps
+  use the same host, journal and invocation; their paths start with this step's
+  (`"north.notes[3].body"`), and each is journaled on its own, so a crash inside it resumes
+  there.
+  """
   use Reactor.Step
-  alias AshAgent.Program.Steps
+  alias AshAgent.Program.{Compiler, Spec, Steps}
 
   @impl true
   def run(arguments, context, options) do
-    host = Steps.program(context).host
+    program = Steps.program(context)
+    %{spec: spec, compiled: compiled} = Map.fetch!(program.programs, options[:ref])
 
-    if Steps.optional(host, :run_program, 3) do
-      with {:ok, inputs} <-
-             Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
-           {:ok, value} <-
-             Steps.journaled(context, %{"program" => options[:ref], "inputs" => inputs}, fn host,
-                                                                                            call ->
-               host.run_program(options[:ref], inputs, call)
-             end) do
-        {:ok, value}
-      else
-        {:error, reason} ->
-          Steps.error(context, if(is_binary(reason), do: reason, else: inspect(reason)))
+    with {:ok, inputs} <-
+           Steps.evaluate_values(options[:inputs], Steps.feel_context(arguments, context)),
+         {:ok, inputs} <- cast(spec, inputs) do
+      inside = %{
+        program
+        | digest: spec.digest,
+          names: compiled.names,
+          prefix: Steps.path(context) <> "."
+      }
+
+      # In a process of its own: every program names its steps from the same pool, and
+      # `Reactor.Middleware.Telemetry` keeps a step's start time in its process by name.
+      fn ->
+        Steps.run_inside(compiled.reactor, Compiler.bind(compiled, inputs), inside, context)
       end
+      |> Task.async()
+      |> Task.await(:infinity)
     else
-      Steps.error(context, "the host runs no saved programs (run_program/3)")
+      {:error, message} -> Steps.error(context, message)
     end
+  end
+
+  defp cast(spec, inputs) do
+    with {:error, problems} <- Spec.cast(spec, inputs), do: {:error, Enum.join(problems, "; ")}
   end
 end
 
@@ -333,16 +352,7 @@ defmodule AshAgent.Program.Steps.Branch do
     inputs = Map.take(arguments, input_slots)
     program = %{program | prefix: Steps.path(context) <> "." <> label <> "."}
 
-    sub_context = %{
-      ash_agent_program: program,
-      telemetry_metadata: Map.get(context, :telemetry_metadata, %{})
-    }
-
-    case Reactor.run(reactor, inputs, sub_context, async?: false) do
-      {:ok, value} -> {:ok, value}
-      {:error, errors} -> {:error, errors}
-      other -> Steps.error(context, "the body did not finish: #{inspect(other, limit: 5)}")
-    end
+    Steps.run_inside(reactor, inputs, program, context)
   end
 end
 
@@ -369,13 +379,8 @@ defmodule AshAgent.Program.Steps.Each do
     |> Enum.with_index()
     |> Task.async_stream(
       fn {element, index} ->
-        sub_context = %{
-          ash_agent_program: %{program | prefix: "#{path}[#{index}]."},
-          telemetry_metadata: Map.get(context, :telemetry_metadata, %{})
-        }
-
         inputs = Map.put(shared, options[:var], element)
-        Reactor.run(reactor, inputs, sub_context, async?: false)
+        Steps.run_inside(reactor, inputs, %{program | prefix: "#{path}[#{index}]."}, context)
       end,
       max_concurrency: options[:concurrency],
       ordered: true,
@@ -387,9 +392,6 @@ defmodule AshAgent.Program.Steps.Each do
 
       {:ok, {:error, errors}}, _ ->
         {:halt, {:error, errors}}
-
-      {:ok, other}, _ ->
-        {:halt, Steps.error(context, "an element did not finish: #{inspect(other, limit: 5)}")}
 
       {:exit, reason}, _ ->
         {:halt, Steps.error(context, "an element exited: #{inspect(reason, limit: 5)}")}

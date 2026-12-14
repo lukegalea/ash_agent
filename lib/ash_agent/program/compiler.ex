@@ -75,6 +75,11 @@ defmodule AshAgent.Program.Compiler do
     end
   end
 
+  @doc "The compiled program's Reactor inputs for `values` (`AshAgent.Program.Spec.cast/2`)."
+  @spec bind(Compiled.t(), %{String.t() => term()}) :: %{atom() => term()}
+  def bind(%Compiled{inputs: slots}, values),
+    do: Map.new(values, fn {name, value} -> {Map.fetch!(slots, name), value} end)
+
   # Names. Each input, step id and map name gets a pool atom; a map's source
   # step and the return step get their own.
   defp name_table(spec) do

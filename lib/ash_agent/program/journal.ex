@@ -3,12 +3,14 @@
 
 defmodule AshAgent.Program.Journal do
   @moduledoc """
-  Where a tool program's effectful steps record their results, so that running the
-  same program again replays them instead of repeating them.
+  Where a tool program's effectful steps record their results, so that a program that
+  crashed is resumed by running it again for the same invocation.
 
-  A key is `{program_digest, step_path, input_digest}`: the program as written, the
-  step's place in it (`"notes[3].body"`), and a digest of exactly what the step was
-  about to send (the tool and its arguments, the table and its inputs). A step whose
+  A key is `{invocation_id, program_digest, step_path, input_digest}`: the invocation the
+  program runs for, the program as written, the step's place in it (`"notes[3].body"`),
+  and a digest of exactly what the step was about to send (the tool and its arguments, the
+  table and its inputs). The same program asked for again is another invocation, so it acts
+  again: a result is never carried from one request to the next. A step whose
   key is found returns the recorded result and calls nothing. So a program that
   crashed half-way resumes by being run again, and a step whose inputs changed runs
   afresh. Pure steps (FEEL) are cheap and are recomputed.
@@ -18,7 +20,9 @@ defmodule AshAgent.Program.Journal do
   store the package's tests use.
   """
 
-  @type key :: {program_digest :: String.t(), path :: String.t(), input_digest :: String.t()}
+  @type key ::
+          {invocation_id :: String.t(), program_digest :: String.t(), path :: String.t(),
+           input_digest :: String.t()}
   @type t :: {module(), term()}
 
   @doc "The recorded result for `key`, or `:error` when the step has not completed."
@@ -44,7 +48,8 @@ defmodule AshAgent.Program.Journal.Memory do
   replay need not survive the process.
 
       {:ok, journal} = AshAgent.Program.Journal.Memory.start_link()
-      AshAgent.Program.run(spec, inputs, host: MyHost, journal: {AshAgent.Program.Journal.Memory, journal})
+      options = [host: MyHost, invocation_id: id, journal: {AshAgent.Program.Journal.Memory, journal}]
+      AshAgent.Program.run(spec, inputs, options)
   """
 
   @behaviour AshAgent.Program.Journal
