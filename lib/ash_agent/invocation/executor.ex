@@ -31,7 +31,9 @@ defmodule AshAgent.Invocation.Executor do
          idempotency key, so a second call after an expired lease is deduplicated there.
          One that is not idempotent is never called twice for one claim: an error that
          leaves its effect in doubt, or a lease that expires with no outcome recorded,
-         makes the row `outcome_unknown` for reconciliation (`AshAgent.Invocation.Reconciler`);
+         makes the row `outcome_unknown` for reconciliation (`AshAgent.Invocation.Reconciler`).
+         While the call is out its worker renews the lease (`renew_lease`), so a call slower
+         than its lease is not taken for one whose worker died;
        * a target that hands its work on returns an `AshAgent.Invocation.Dispatch`: the
          row becomes `dispatched` and waits, with no lease, until its deadline.
     4. A target that fails is classified (`AshAgent.Invocation.Failure`): a transient
@@ -68,7 +70,16 @@ defmodule AshAgent.Invocation.Executor do
   require Logger
 
   alias AshAgent.Delegation.{Child, Refusal}
-  alias AshAgent.Invocation.{Changes.Claim, Dispatch, Failure, Info, LeaseLost, Target}
+
+  alias AshAgent.Invocation.{
+    Changes.Claim,
+    Dispatch,
+    Failure,
+    Info,
+    LeaseLost,
+    LeaseRenewal,
+    Target
+  }
 
   # How often a completion is made again while other writes to its row come first. Every time
   # one of them was made, so it ends.
@@ -209,7 +220,10 @@ defmodule AshAgent.Invocation.Executor do
           {:error, :outcome_unknown}
 
         {:ok, claimed} ->
-          {:ok, Ash.Resource.put_metadata(claimed, :lease_token, token)}
+          {:ok,
+           claimed
+           |> Ash.Resource.put_metadata(:lease_token, token)
+           |> Ash.Resource.put_metadata(:lease_for, lease_left(claimed))}
 
         {:error, error} ->
           if lost_claim?(error), do: {:error, :not_claimable}, else: {:error, error}
@@ -218,6 +232,10 @@ defmodule AshAgent.Invocation.Executor do
       {:error, :not_claimable}
     end
   end
+
+  # What the claim left, so a lease the host's own change on `claim` set is the one renewed.
+  defp lease_left(%{lease_expires_at: expires_at}),
+    do: DateTime.diff(expires_at, DateTime.utc_now(), :millisecond)
 
   @doc "Runs a row this worker claimed, and records the outcome under its epoch."
   @spec run_claimed(Ash.Resource.record(), keyword()) :: {:ok, outcome()} | {:error, term()}
@@ -247,7 +265,16 @@ defmodule AshAgent.Invocation.Executor do
     ]
 
     if target.effect.open_world? do
-      case run_outside(target, args, target_opts) do
+      renewal = LeaseRenewal.start(claimed, opts)
+
+      outcome =
+        try do
+          run_outside(target, args, target_opts)
+        after
+          LeaseRenewal.stop(renewal)
+        end
+
+      case outcome do
         {:ok, value} -> complete(claimed, completion(value), opts)
         {:not_run, reason} -> not_run(claimed, reason, opts)
         {:error, :raised} -> record_failure(claimed, {:indeterminate, "raised"}, nil, opts)
@@ -437,6 +464,21 @@ defmodule AshAgent.Invocation.Executor do
           true ->
             {:error, error}
         end
+    end
+  end
+
+  @doc false
+  # Renews the lease of a row this worker claimed, for `AshAgent.Invocation.LeaseRenewal`.
+  # `:lost` when the claim no longer holds it.
+  @spec renew(Ash.Resource.record(), pos_integer(), keyword()) :: :ok | :lost | {:error, term()}
+  def renew(claimed, milliseconds, opts) do
+    claimed.__struct__
+    |> Ash.transact(fn ->
+      complete_held(claimed, :renew_lease, %{lease_for: milliseconds}, opts)
+    end)
+    |> case do
+      {:ok, _renewed} -> :ok
+      {:error, error} -> if lease_lost?(error), do: :lost, else: {:error, error}
     end
   end
 

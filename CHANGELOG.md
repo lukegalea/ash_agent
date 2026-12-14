@@ -18,6 +18,13 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- The invocation fragment gains the `renew_lease` action: a host lets its job runner alone run it, like `claim`. While an
+  outside call is out its worker renews the lease, so a call slower than its lease (five minutes by default) is no longer
+  marked `outcome_unknown`, or called a second time, while it is still running. An outside target needs a timeout of its
+  own: one that never returns keeps its row `executing`. No migration.
+- A run's turn is counted (`step_count`, `tool_call_count`) in the write that journals it. A worker that died after the
+  model answered used to leave a turn the run had made and never counted, which its limits then did not see. No
+  migration.
 - An invocation resource that names its run resource (`run` in its `invocation` section) must attach
   `AshAgent.Run.Changes.Wake` to its updates, or it does not compile. Without it every run's tool call waited for
   the `:step` sweep before the run moved on.

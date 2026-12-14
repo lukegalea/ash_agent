@@ -19,7 +19,9 @@ defmodule AshAgent.Test.Board do
     * `:accept_then_stale`: it takes the notice, and the caller's own write afterwards
       loses a race (`Ash.Error.Changes.StaleRecord`, an invalid-class error the board
       knows nothing about);
-    * `:accept_then_raise`: it takes the notice, and the caller then raises.
+    * `:accept_then_raise`: it takes the notice, and the caller then raises;
+    * `{:hold, pid}`: it tells `pid` it has the call (`{:board_holding, caller}`) and takes
+      the notice only when the caller is sent `:board_release`: a slow service.
 
   A notice sent with a key it has seen is not taken twice: the board deduplicates by the
   key, as an idempotent outside service does.
@@ -64,6 +66,16 @@ defmodule AshAgent.Test.Board do
 
   defp answer(:accept_then_stale, _key),
     do: {:error, Ash.Error.Changes.StaleRecord.exception(resource: __MODULE__, filter: %{})}
+
+  defp answer({:hold, pid}, key) do
+    send(pid, {:board_holding, self()})
+
+    receive do
+      :board_release -> {:ok, %{"ref" => key}}
+    after
+      10_000 -> {:error, Error.exception(reason: :timeout)}
+    end
+  end
 
   defp answer(:accept_then_raise, _key), do: raise("the caller fell over after the board")
   defp answer(_accept, key), do: {:ok, %{"ref" => key}}

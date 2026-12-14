@@ -130,6 +130,9 @@ Which path a claimed row takes depends on the target's effects declaration:
 | `open_world?: true`, not idempotent | As above | `outcome_unknown`, then reconciled. Never called again blindly |
 | Returns an `AshAgent.Invocation.Dispatch` | `dispatched`: no lease, until `deadline_at` | — |
 
+    While an outside call is out, its worker renews the lease (`renew_lease`, every third of it), so a call slower
+    than the lease is left to finish and only a worker that is gone is reconciled. A call that never returns keeps
+    its row `executing`: give every outside target a timeout of its own.
 12. An idempotent outside target sends `context.ash_agent.invocation_key` as the outside service's idempotency key.
     Declare `idempotent?: true` only when it does: the declaration is what lets an expired lease call it again.
 13. Give an outside target that is not idempotent a `reconcile_with` lookup when the outside service can be asked by

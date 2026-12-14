@@ -618,6 +618,36 @@ defmodule AshAgent.RunTest do
       assert [:assistant, :tool, :tool, :assistant] = Enum.map(steps(run), & &1.role)
     end
 
+    test "a worker that dies after the model answered leaves the turn counted", %{nurse: nurse} do
+      counts = fn die? ->
+        ScriptedModel.script!([
+          {:tools, [{"call_r", @in_run, %{"input" => %{}}}, record_call("call_a", "RN-#{die?}")]},
+          {:text, ~s({"missing": 0})}
+        ])
+
+        run = Domain.start_run!(@agent, "SYNTHETIC", actor: nurse)
+
+        if die? do
+          Application.put_env(:ash_agent, :die_reading_in_run, true)
+          on_exit(fn -> Application.delete_env(:ash_agent, :die_reading_in_run) end)
+          {pid, ref} = spawn_monitor(fn -> step(run) end)
+          assert_receive {:DOWN, ^ref, :process, ^pid, reason} when reason != :normal, 5_000
+          assert %{step_count: 1, tool_call_count: 2} = reload(run)
+          expire_lease!(run)
+          Domain.recover_run!(reload(run), machinery())
+        end
+
+        assert {:ok, :waiting} = step(run)
+        Enum.each(invocations(run), &execute!/1)
+        assert {:ok, :completed} = step(run)
+        Map.take(reload(run), [:step_count, :tool_call_count])
+      end
+
+      published!()
+      assert counts.(false) == %{step_count: 2, tool_call_count: 2}
+      assert counts.(true) == %{step_count: 2, tool_call_count: 2}
+    end
+
     test "a stale append is refused", %{nurse: nurse} do
       run = start!(nurse)
 
