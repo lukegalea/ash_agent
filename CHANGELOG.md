@@ -28,6 +28,17 @@ Requires Elixir 1.20 or later.
   with any key but `"actions"` and `"paths"` always is.
 - A run resource that names a `mission` must be the one its invocation resource names (`run` in the `invocation`
   section), or it does not compile: its calls would not be held to the mission.
+- What a model call used is recorded whatever became of its run. A run cancelled, or taken over by another worker, while
+  its call was out was charged nothing for it. `settle` takes `prompt_tokens` and `output_tokens` in place of `tokens` and
+  records both, for a run with no `token_budget` too; `record_step` no longer takes either. No migration. A call whose
+  worker died is still not counted: nobody learns what it used.
+- A worker that renews its lease just before another takes its call over keeps it. The takeover, and the reconciler, now
+  match the expired lease they read; before, only a host with a lock of its own on every write was safe.
+- `AshAgent.Program` allows only what it is given. `gate/2` is a callback every host has; `:tools` and the budgets
+  (`:max_tool_calls`, `:max_asks` and the new `:max_decisions` and `:max_programs`) default to nothing and must be finite. A saved program is
+  read and checked with the one that runs it (`c:AshAgent.Program.Host.program/2`, in place of `run_program/3`), so its
+  tools, writes and calls count in the verdict and against the same budget. `run/3` needs the `:invocation_id` it runs
+  for, and the journal is keyed by it: the same program asked for again acts again.
 - The invocation fragment gains the `renew_lease` action: a host lets its job runner alone run it, like `claim`. While an
   outside call is out its worker renews the lease, so a call slower than its lease (five minutes by default) is no longer
   marked `outcome_unknown`, or called a second time, while it is still running. An outside target needs a timeout of its

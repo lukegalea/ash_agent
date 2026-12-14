@@ -198,7 +198,10 @@ defmodule AshAgent.Program.SpecTest do
 
     test "nested maps and a switch in a map run, with outer inputs in scope" do
       assert {:ok, %{value: [30, 30]}} =
-               Program.run(@nested, %{"limit" => 10}, host: AshAgent.ProgramTest.Host)
+               Program.run(@nested, %{"limit" => 10},
+                 host: AshAgent.Test.ProgramHost,
+                 invocation_id: "call-1"
+               )
     end
 
     test "renders as Mermaid" do

@@ -362,7 +362,8 @@ end
 10. A model call that fails, or a model profile your runtime cannot use now, records nothing: the run stays `running`
     until its lease expires and `recover` queues it again, so the deadline bounds the retries.
 11. Every model call holds what is left of the run's token budget before it is made (`reserve`) and is settled after
-    it (`settle`: the hold released, the tokens its usage reports added to `budget_spent`), whatever became of it.
+    it (`settle`: the hold released, the tokens its usage reports recorded), whatever became of it or of its run. Only a
+    call whose worker died goes uncounted: nobody learns what it used.
     Both write under `optimistic_lock(:budget_lock)`, so holds read from one row are written once and never add up
     past `budget_limit`; a step whose reservation is refused waits on its budget (`"token_budget"`) and makes no call.
     A hold whose worker died is released by the run's next lease. Usage is known only after a call, so one call can

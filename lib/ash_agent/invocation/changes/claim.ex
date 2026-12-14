@@ -56,6 +56,8 @@ defmodule AshAgent.Invocation.Changes.Claim do
 
   use Ash.Resource.Change
 
+  require Ash.Expr
+
   alias AshAgent.Invocation.{Approval, Enqueue, Failure, Info, Target}
   alias AshAgent.Mission.{Authority, Scope}
 
@@ -73,10 +75,11 @@ defmodule AshAgent.Invocation.Changes.Claim do
         )
 
       target_changed?(data) ->
-        stale(changeset, "target_changed")
+        changeset |> unless_renewed() |> stale("target_changed")
 
       true ->
         changeset
+        |> unless_renewed()
         |> AshStateMachine.transition_state(:executing)
         |> Ash.Changeset.force_change_attributes(%{
           lease_expires_at:
@@ -119,6 +122,19 @@ defmodule AshAgent.Invocation.Changes.Claim do
   end
 
   defp mission_reason(_row, _opts), do: nil
+
+  @doc """
+  Filters the update of a row taken from its worker on the expired lease that was read. The
+  worker may be alive and renew it in between, which leaves the epoch as it was: the lease
+  is then no longer expired, and the row is not to be taken.
+  """
+  @spec unless_renewed(Ash.Changeset.t()) :: Ash.Changeset.t()
+  def unless_renewed(
+        %{data: %{status: :executing, lease_expires_at: %DateTime{} = read}} = changeset
+      ),
+      do: Ash.Changeset.filter(changeset, Ash.Expr.expr(lease_expires_at == ^read))
+
+  def unless_renewed(changeset), do: changeset
 
   @doc """
   Makes the row being claimed `stale` with `reason` as its `error_code`, so its target

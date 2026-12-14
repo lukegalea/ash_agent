@@ -6,14 +6,22 @@ defmodule AshAgent.Program.Preflight do
   The check of a whole tool program before any of it runs: something a sandbox
   that runs code cannot do, because here the program is data.
 
-    * **Tools.** Every tool the program names must be in the allowed set (the run's
-      narrowed toolset).
+    * **Saved programs.** Every program it runs is asked of the host
+      (`c:AshAgent.Program.Host.program/2`) and checked as part of it, and so are the ones
+      those run. One that cannot be found, is not valid, or runs itself refuses the whole.
+    * **Tools.** Every tool named, here or in a saved program, must be in the allowed set
+      (the run's narrowed toolset).
     * **Effects.** The tools' declared effects are combined. A program whose tools
       all read is read-only; any other effect (including an undeclared one) is a
       write, and the verdict names the writing tools.
     * **Fan-out.** The most calls the program can make: each step counts once,
-      times the `max` of every map around it; a switch counts its largest body.
-      The worst case must fit the budget.
+      times the `max` of every map around it; a switch counts its largest body; a saved
+      program counts all of its own each time it runs. The worst case must fit the budget,
+      so programs cannot use more between them than the one that was checked may.
+    * **Callbacks.** A step that needs a callback the host does not have is refused here,
+      not half-way through.
+
+  What is not given is not allowed: no tools, and a budget of none.
 
   The verdict is data. The host rules on it once, for the whole program
   (`c:AshAgent.Program.Host.gate/2`), instead of per step.
@@ -23,14 +31,17 @@ defmodule AshAgent.Program.Preflight do
   alias AshAgent.Program.Spec.Step
 
   defmodule Verdict do
-    @moduledoc "What a program could do at most, and what is wrong with it."
+    @moduledoc """
+    What a program could do at most, the saved programs it runs included, and what is wrong
+    with it. `programs` has the digest of each saved program by its `ref`.
+    """
     defstruct [
       :digest,
-      ok?: true,
-      read_only?: true,
+      ok?: false,
+      read_only?: false,
       tools: [],
       writes: [],
-      programs: [],
+      programs: %{},
       tables: [],
       max_tool_calls: 0,
       max_asks: 0,
@@ -45,7 +56,7 @@ defmodule AshAgent.Program.Preflight do
             read_only?: boolean(),
             tools: [String.t()],
             writes: [String.t()],
-            programs: [String.t()],
+            programs: %{String.t() => String.t()},
             tables: [String.t()],
             max_tool_calls: non_neg_integer(),
             max_asks: non_neg_integer(),
@@ -58,46 +69,124 @@ defmodule AshAgent.Program.Preflight do
   @doc """
   Checks `spec`. Options:
 
-    * `:tools`: the allowed tool names (a list), or `:any`. Default `:any`.
+    * `:host` (required): the module implementing `AshAgent.Program.Host`.
+    * `:host_context`: passed to the host when it is asked for a saved program.
+    * `:tools`: the allowed tool names. Default: none.
     * `:effects`: tool name to `:read` or another effect. A tool with no entry is
       treated as writing.
-    * `:max_tool_calls`, `:max_asks`: budgets for the worst case. Default: no limit.
+    * `:max_tool_calls`, `:max_asks`, `:max_decisions`, `:max_programs`: the most tool calls,
+      model calls, decision tables evaluated and runs of saved programs the worst case may
+      make. Default: 0.
   """
   @spec check(Spec.t(), keyword()) :: Verdict.t()
-  def check(%Spec{} = spec, options \\ []) do
-    counts = count(spec.steps, 1)
-    names = names(spec.steps)
-    allowed = Keyword.get(options, :tools, :any)
-    effects = Keyword.get(options, :effects, %{})
+  def check(%Spec{} = spec, options), do: spec |> resolve(options) |> elem(0)
 
-    tools = names.tools |> MapSet.to_list() |> Enum.sort()
+  @doc false
+  # The verdict, and the saved programs it was reached with, by `ref`.
+  @spec resolve(Spec.t(), keyword()) :: {Verdict.t(), %{String.t() => Spec.t()}}
+  def resolve(%Spec{} = spec, options) do
+    host = Keyword.fetch!(options, :host)
+    Code.ensure_loaded!(host)
+
+    state = %{
+      host: host,
+      context: Keyword.get(options, :host_context),
+      specs: %{},
+      totals: %{},
+      problems: []
+    }
+
+    {total, state} = measure(spec, [], state)
+    effects = Keyword.get(options, :effects, %{})
+    tools = Enum.sort(total.tools)
     writes = Enum.reject(tools, &(Map.get(effects, &1) == :read))
 
     problems =
-      []
-      |> check_tools(tools, allowed)
-      |> check_budget(:max_tool_calls, counts.tool, options, "tool calls")
-      |> check_budget(:max_asks, counts.ask, options, "model calls")
+      state.problems
+      |> check_callback(host, :decide, 3, total.decide, "evaluates no decision tables")
+      |> check_callback(host, :ask, 3, total.ask, "offers no model calls")
+      |> check_tools(tools, Keyword.get(options, :tools, []))
+      |> check_budget(:max_tool_calls, total.tool, options, "tool calls")
+      |> check_budget(:max_asks, total.ask, options, "model calls")
+      |> check_budget(:max_decisions, total.decide, options, "decisions")
+      |> check_budget(:max_programs, total.program, options, "runs of saved programs")
 
-    %Verdict{
+    verdict = %Verdict{
       digest: spec.digest,
       ok?: problems == [],
-      read_only?: writes == [],
+      # A saved program that could not be read may write.
+      read_only?: writes == [] and state.problems == [],
       tools: tools,
       writes: writes,
-      programs: names.programs |> MapSet.to_list() |> Enum.sort(),
-      tables: names.tables |> MapSet.to_list() |> Enum.sort(),
-      max_tool_calls: counts.tool,
-      max_asks: counts.ask,
-      max_decisions: counts.decide,
-      max_programs: counts.program,
+      programs: Map.new(state.specs, fn {ref, child} -> {ref, child.digest} end),
+      tables: Enum.sort(total.tables),
+      max_tool_calls: total.tool,
+      max_asks: total.ask,
+      max_decisions: total.decide,
+      max_programs: total.program,
       problems: Enum.reverse(problems)
     }
+
+    {verdict, state.specs}
   end
 
-  defp check_tools(problems, _tools, :any), do: problems
+  # What one run of `spec` does at most. Each saved program is read and measured once, however
+  # often it runs; `stack` is the programs being measured around it.
+  defp measure(spec, stack, state) do
+    state =
+      spec.steps
+      |> refs()
+      |> Enum.reduce(state, &measure_saved(&1, stack, &2))
 
-  defp check_tools(problems, tools, allowed) do
+    {count(spec.steps, 1, state.totals), state}
+  end
+
+  # One measured on the way to another is not asked for again: the host could answer with
+  # something else, and what was counted would not be what runs.
+  defp measure_saved(ref, _stack, state) when is_map_key(state.totals, ref), do: state
+
+  defp measure_saved(ref, stack, state) do
+    with false <- ref in stack && {:error, "runs itself"},
+         {:ok, spec} <- saved(ref, state) do
+      {total, state} = measure(spec, [ref | stack], state)
+      %{state | specs: Map.put(state.specs, ref, spec), totals: Map.put(state.totals, ref, total)}
+    else
+      {:error, reason} ->
+        %{
+          state
+          | problems: ["the saved program #{ref} #{reason}" | state.problems],
+            totals: Map.put(state.totals, ref, zero())
+        }
+    end
+  end
+
+  defp saved(ref, %{host: host, context: context}) do
+    if function_exported?(host, :program, 2) do
+      case host.program(ref, context) do
+        {:ok, %Spec{} = spec} -> {:ok, spec}
+        {:ok, document} -> parse(document)
+        {:error, reason} -> {:error, "was not found: #{inspect(reason)}"}
+      end
+    else
+      {:error, "cannot be read: the host supplies none (program/2)"}
+    end
+  end
+
+  defp parse(document) do
+    with {:error, problems} <- Spec.parse(document) do
+      {:error, "is not valid: " <> Enum.map_join(problems, "; ", &"#{&1.path} #{&1.message}")}
+    end
+  end
+
+  defp check_callback(problems, _host, _name, _arity, 0, _lacks), do: problems
+
+  defp check_callback(problems, host, name, arity, _count, lacks) do
+    if function_exported?(host, name, arity),
+      do: problems,
+      else: ["the host #{lacks} (#{name}/#{arity})" | problems]
+  end
+
+  defp check_tools(problems, tools, allowed) when is_list(allowed) do
     allowed = MapSet.new(allowed, &to_string/1)
 
     case Enum.reject(tools, &MapSet.member?(allowed, &1)) do
@@ -107,71 +196,80 @@ defmodule AshAgent.Program.Preflight do
   end
 
   defp check_budget(problems, key, worst, options, label) do
-    case Keyword.get(options, key) do
-      nil -> problems
-      limit when worst <= limit -> problems
-      limit -> ["up to #{worst} #{label}; the budget allows #{limit}" | problems]
+    case Keyword.get(options, key, 0) do
+      limit when is_integer(limit) and worst <= limit ->
+        problems
+
+      limit when is_integer(limit) ->
+        ["up to #{worst} #{label}; the budget allows #{limit}" | problems]
+
+      other ->
+        raise ArgumentError, "#{inspect(key)} must be a whole number, got: #{inspect(other)}"
     end
   end
 
-  @zero %{tool: 0, ask: 0, decide: 0, program: 0}
+  defp zero,
+    do: %{tool: 0, ask: 0, decide: 0, program: 0, tools: MapSet.new(), tables: MapSet.new()}
 
-  defp count(steps, factor), do: Enum.reduce(steps, @zero, &add(&2, count_step(&1, factor)))
+  defp count(steps, factor, saved),
+    do:
+      Enum.reduce(steps, zero(), &merge(&2, count_step(&1, factor, saved), fn x, y -> x + y end))
 
-  defp count_step(%Step{kind: :tool}, factor), do: %{@zero | tool: factor}
-  defp count_step(%Step{kind: :ask}, factor), do: %{@zero | ask: factor}
-  defp count_step(%Step{kind: :decide}, factor), do: %{@zero | decide: factor}
-  defp count_step(%Step{kind: :program}, factor), do: %{@zero | program: factor}
-  defp count_step(%Step{kind: :map} = step, factor), do: count(step.steps, factor * step.max)
+  defp count_step(%Step{kind: :tool, tool: tool}, factor, _saved),
+    do: %{zero() | tool: factor, tools: MapSet.new([tool])}
 
-  defp count_step(%Step{kind: :switch} = step, factor) do
-    (Enum.map(step.cases, & &1.body) ++ List.wrap(step.default))
-    |> Enum.map(&count(&1.steps, factor))
-    |> Enum.reduce(@zero, fn counts, acc ->
-      Map.merge(acc, counts, fn _k, a, b -> max(a, b) end)
+  defp count_step(%Step{kind: :ask}, factor, _saved), do: %{zero() | ask: factor}
+
+  defp count_step(%Step{kind: :decide, table: table}, factor, _saved),
+    do: %{zero() | decide: factor, tables: MapSet.new([table])}
+
+  defp count_step(%Step{kind: :program, ref: ref}, factor, saved) do
+    # One that runs itself has no total yet, and is refused.
+    total = Map.get(saved, ref, zero())
+
+    %{
+      total
+      | tool: total.tool * factor,
+        ask: total.ask * factor,
+        decide: total.decide * factor,
+        program: (total.program + 1) * factor
+    }
+  end
+
+  defp count_step(%Step{kind: :map} = step, factor, saved),
+    do: count(step.steps, factor * step.max, saved)
+
+  defp count_step(%Step{kind: :switch} = step, factor, saved) do
+    step
+    |> bodies()
+    |> Enum.map(&count(&1, factor, saved))
+    |> Enum.reduce(zero(), &merge(&1, &2, fn x, y -> max(x, y) end))
+  end
+
+  defp count_step(%Step{}, _factor, _saved), do: zero()
+
+  defp merge(a, b, numbers) do
+    Map.merge(a, b, fn
+      key, x, y when key in [:tools, :tables] -> MapSet.union(x, y)
+      _count, x, y -> numbers.(x, y)
     end)
   end
 
-  defp count_step(%Step{}, _factor), do: @zero
-
-  defp add(a, b), do: Map.merge(a, b, fn _k, x, y -> x + y end)
-
-  defp names(steps) do
-    Enum.reduce(
-      steps,
-      %{tools: MapSet.new([]), programs: MapSet.new([]), tables: MapSet.new([])},
-      fn step, acc ->
-        acc =
-          case step.kind do
-            :tool -> %{acc | tools: MapSet.put(acc.tools, step.tool)}
-            :program -> %{acc | programs: MapSet.put(acc.programs, step.ref)}
-            :decide -> %{acc | tables: MapSet.put(acc.tables, step.table)}
-            _ -> acc
-          end
-
-        bodies =
-          case step.kind do
-            :map ->
-              [step.steps]
-
-            :switch ->
-              Enum.map(step.cases, & &1.body.steps) ++
-                if(step.default, do: [step.default.steps], else: [])
-
-            _ ->
-              []
-          end
-
-        Enum.reduce(bodies, acc, fn body, acc ->
-          inner = names(body)
-
-          %{
-            tools: MapSet.union(acc.tools, inner.tools),
-            programs: MapSet.union(acc.programs, inner.programs),
-            tables: MapSet.union(acc.tables, inner.tables)
-          }
-        end)
-      end
-    )
+  defp refs(steps) do
+    Enum.flat_map(steps, fn
+      %Step{kind: :program, ref: ref} -> [ref]
+      step -> step |> bodies() |> Enum.flat_map(&refs/1)
+    end)
+    |> Enum.uniq()
   end
+
+  defp bodies(%Step{kind: :map} = step), do: [step.steps]
+
+  defp bodies(%Step{kind: :switch} = step),
+    do: Enum.map(step.cases ++ List.wrap(step.default), &body_steps/1)
+
+  defp bodies(%Step{}), do: []
+
+  defp body_steps(%{body: body}), do: body.steps
+  defp body_steps(%{steps: steps}), do: steps
 end

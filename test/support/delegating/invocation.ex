@@ -35,7 +35,7 @@ defmodule AshAgent.Test.Delegating.Invocation do
 
   changes do
     change {AshAgent.Run.Changes.Wake, run: AshAgent.Test.Delegating.Run}, on: [:update]
-    change AshAgent.Test.Delegating.Locked, on: [:update]
+    change AshAgent.Test.Locked, on: [:update]
     change AshAgent.Test.Audited, on: [:create, :update]
   end
 end
