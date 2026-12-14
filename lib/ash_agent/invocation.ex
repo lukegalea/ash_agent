@@ -117,6 +117,9 @@ defmodule AshAgent.Invocation do
       executing it only records the request. A `ready` row an earlier attempt of which
       may have reached outside is not cancelled as though nothing ran: its outcome
       becomes unknown, for reconciliation.
+    * `renew_lease` (update, filtered on the claimed epoch): a worker whose outside call is
+      still out extends its own lease, so the row is not taken for one whose worker died.
+      It starts no attempt and changes nothing else.
     * `execute` (generic, no transaction): the `:execute` trigger's action. Claims, builds
       the executing actor afresh, runs the target and completes under the fence; see
       `AshAgent.Invocation.Executor`.
@@ -411,6 +414,22 @@ defmodule AshAgent.Invocation do
       change filter(expr(status == :executing and lease_epoch == ^arg(:epoch)))
       change transition_state(:stale)
       change set_attribute(:lease_expires_at, nil)
+    end
+
+    update :renew_lease do
+      description """
+      Extend the lease of a row whose worker is still making its call. Refused unless
+      `epoch` still holds the lease.
+      """
+
+      accept []
+      require_atomic? false
+
+      argument :epoch, :integer, allow_nil?: false
+      argument :lease_for, :integer, allow_nil?: false, constraints: [min: 1]
+
+      change filter(expr(status == :executing and lease_epoch == ^arg(:epoch)))
+      change AshAgent.Invocation.Changes.RenewLease
     end
 
     update :requeue do

@@ -197,6 +197,59 @@ defmodule AshAgent.InvocationPathsTest do
       assert get(row).status == :executing
     end
 
+    test "a call slower than its lease is left to finish while its worker lives", %{nurse: nurse} do
+      for target <- [@post, @post_keyed] do
+        {:ok, claimed} =
+          nurse |> invoke!(target, notice()) |> Executor.claim(machinery(), lease_for: 300)
+
+        Board.mode({:hold, self()})
+        before = Board.calls()
+        worker = Task.async(fn -> Executor.run_claimed(claimed, machinery()) end)
+        assert_receive {:board_holding, caller}, 5_000
+
+        # Two more leases' worth of time.
+        refute_receive :never, 900
+        assert :skipped = reconcile(claimed)
+        assert :skipped = execute(claimed)
+
+        send(caller, :board_release)
+        assert {:ok, :succeeded} = Task.await(worker)
+        assert %{status: :succeeded, attempt_count: 1, lease_expires_at: nil} = get(claimed)
+        assert Board.calls() == before + 1
+      end
+    end
+
+    test "a worker that dies in its call stops renewing: the row is reconciled", %{nurse: nurse} do
+      {:ok, claimed} =
+        nurse |> invoke!(@post, notice()) |> Executor.claim(machinery(), lease_for: 300)
+
+      Board.mode({:hold, self()})
+      {worker, ref} = spawn_monitor(fn -> Executor.run_claimed(claimed, machinery()) end)
+      assert_receive {:board_holding, ^worker}, 5_000
+      Process.exit(worker, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^worker, :killed}
+      refute_receive :never, 900
+
+      # The board took the notice before it held its answer, and the lookup finds it.
+      assert :succeeded = reconcile(claimed)
+    end
+
+    test "only the claim that holds a row renews it", %{nurse: nurse} do
+      row = invoke!(nurse, @post_keyed, notice())
+      {:ok, first} = Executor.claim(row, machinery(), lease_for: 0)
+      {:ok, second} = Executor.claim(get(row), machinery(), lease_for: 1_000)
+
+      assert :lost = Executor.renew(first, 60_000, machinery())
+      assert get(row).lease_expires_at == second.lease_expires_at
+      assert :ok = Executor.renew(second, 60_000, machinery())
+      assert DateTime.after?(get(row).lease_expires_at, second.lease_expires_at)
+      assert get(row).lease_epoch == second.lease_epoch
+
+      elapse!(row, :lease_expires_at)
+      :requeued = reconcile(row)
+      assert :lost = Executor.renew(second, 60_000, machinery())
+    end
+
     test "requeue refuses a target whose rerun could repeat an outside effect", %{nurse: nurse} do
       row = invoke!(nurse, @post, notice())
       {:ok, claimed} = Executor.claim(row, machinery(), lease_for: 0)

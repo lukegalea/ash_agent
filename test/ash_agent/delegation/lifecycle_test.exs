@@ -292,11 +292,11 @@ defmodule AshAgent.Delegation.LifecycleTest do
       assert reload(run).budget_reserved == 1000
     end
 
-    test "and shares none of the calls it made before it counted them", %{run: run} do
+    test "and shares none of the calls it had already made", %{run: run} do
       reads = for i <- 1..18, do: look("r#{i}")
       ScriptedModel.script!([{:tools, reads ++ [delegate("d1", @small)]}])
       die_reading!(run)
-      assert reload(run).tool_call_count == 0
+      assert reload(run).tool_call_count == 19
       [call] = calls(run)
       assert {:ok, :failed} = execute(call)
       assert why(reload(call)) =~ "too few tool_calls are left to share"

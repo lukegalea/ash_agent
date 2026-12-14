@@ -536,11 +536,9 @@ defmodule AshAgent.Run.Stepper do
     |> AshAi.ToolLoop.stream(loop_opts)
     |> Enum.reduce_while(acc, fn
       {:message, message}, acc ->
-        case record_step(
-               acc.run,
-               %{steps: [Journal.step(message, fingerprint)], outcome: :running},
-               opts
-             ) do
+        input = %{steps: [Journal.step(message, fingerprint)], outcome: :running}
+
+        case record_step(acc.run, Map.merge(input, turn_counts(message)), opts) do
           {:ok, run} ->
             seq = if message.role == :assistant, do: run.step_seq, else: acc.turn_seq
             {:cont, %{acc | run: run, turn_seq: seq}}
@@ -576,6 +574,13 @@ defmodule AshAgent.Run.Stepper do
       {:interrupted, acc}
   end
 
+  # A turn is counted in the write that journals it, so a worker that dies between the two
+  # cannot leave a turn the run made and never counted.
+  defp turn_counts(%{role: :assistant} = message),
+    do: %{model_calls: 1, tool_calls: length(message.tool_calls || [])}
+
+  defp turn_counts(_result), do: %{}
+
   defp finish(%{error: error}, _result, _version, _toolset, _fingerprint, _opts)
        when not is_nil(error) do
     {:ok, :interrupted}
@@ -583,8 +588,9 @@ defmodule AshAgent.Run.Stepper do
 
   defp finish(acc, result, version, toolset, fingerprint, opts) do
     counts = %{
-      model_calls: 1,
-      tool_calls: length(result.tool_calls_made || []),
+      # Counted with the turn, when the model's answer had anything in it to journal.
+      model_calls: if(acc.turn_seq, do: 0, else: 1),
+      tool_calls: 0,
       prompt_fingerprint: fingerprint,
       prompt_tokens: usage(result.usage, :input_tokens),
       output_tokens: usage(result.usage, :output_tokens)
@@ -811,7 +817,6 @@ defmodule AshAgent.Run.Stepper do
     %{
       run
       | step_count: run.step_count + counts.model_calls,
-        tool_call_count: run.tool_call_count + counts.tool_calls,
         prompt_tokens_used: run.prompt_tokens_used + counts.prompt_tokens,
         output_tokens_used: run.output_tokens_used + counts.output_tokens
     }
