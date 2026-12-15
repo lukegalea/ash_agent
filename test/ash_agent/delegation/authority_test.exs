@@ -320,7 +320,7 @@ defmodule AshAgent.Delegation.AuthorityTest do
       write = %{"tools" => ["credential_check_record"]}
       reviewed = "AshAgent.Test.CredentialCheck.record_reviewed"
 
-      for scope <- [%{}, %{"actions" => nil}, %{"actions" => [reviewed]}] do
+      for scope <- [%{}, %{"actions" => []}, %{"actions" => [reviewed]}] do
         call = nurse |> under_mission!(scope) |> asked!(write)
         assert why(call) =~ "credential_check_record is outside the write scope"
       end
@@ -339,11 +339,40 @@ defmodule AshAgent.Delegation.AuthorityTest do
 
       run = under_mission!(nurse, %{"actions" => []})
       set_row!("agent_missions", %{id: run.mission_id}, write_scope: scope)
-      assert why(asked!(run, write)) =~ "approval of this run's mission no longer holds"
+      # The run stops before it can ask.
+      ScriptedModel.script!([{:tools, [delegate("d1", write)]}])
+      assert {:ok, :failed} = step(run)
+      assert ScriptedModel.requests() == []
 
+      # And a call it asked for before the approval was over starts nothing.
       run = under_mission!(nurse, scope)
+      ScriptedModel.script!([{:tools, [delegate("d1", write)]}])
+      {:ok, :waiting} = step(run)
       AshAgent.Test.Mission |> Ash.get!(run.mission_id) |> Domain.retire_mission!()
-      assert why(asked!(run, write)) =~ "approval of this run's mission no longer holds"
+      [call] = calls(run)
+      assert {:ok, :stale} = execute(call)
+      assert child(run) == nil
+    end
+
+    test "a child stops with the mission its root works under", %{nurse: nurse} do
+      write = %{"tools" => ["credential_check_record"]}
+      scope = %{"actions" => ["AshAgent.Test.CredentialCheck.record"]}
+
+      for {retire?, outcome} <- [{false, :succeeded}, {true, :stale}] do
+        run = under_mission!(nurse, scope)
+        :dispatched = asked!(run, write).status
+        child = child(run)
+        licence = "RN-#{System.unique_integer([:positive])}"
+        ScriptedModel.script!([{:tools, [record("c1", licence)]}])
+        {:ok, :waiting} = step(child)
+        [call] = calls(child)
+
+        if retire?,
+          do: AshAgent.Test.Mission |> Ash.get!(run.mission_id) |> Domain.retire_mission!()
+
+        assert {:ok, ^outcome} = execute(call)
+        if retire?, do: assert({:ok, :failed} = step(child))
+      end
     end
 
     test "reading needs no scope", %{nurse: nurse} do

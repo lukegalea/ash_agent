@@ -22,11 +22,13 @@ defmodule AshAgent.Invocation.Changes.Request do
        request, as the principal it will execute as
        (`c:AshAgent.ExecutionIdentity.precheck_actor/1`) — so is the action itself:
        its changes and validations, and the principal's authority over exactly that
-       change (`AshAgent.Invocation.Target.precheck/3`), with no hooks run. The row is
-       then routed: `rejected` if the arguments do not fit, the action refuses the
+       change (`AshAgent.Invocation.Target.precheck/3`), with no hooks run. Before that, the
+       call of a run under a mission is held to what the mission's approval says now
+       (`AshAgent.Mission.Authority`). The row is then routed: `rejected` if the arguments
+       do not fit, the mission does not allow the call, the action refuses the
        request, or the principal is not permitted (`invalid_arguments`,
-       `invalid_request` or `not_permitted` as `error_code`, the per-field errors as
-       `rejection_details`), `awaiting_approval` if the declaration asks for an
+       `outside_write_scope`, `mission_not_approved`, `invalid_request` or `not_permitted`
+       as `error_code`, the per-field errors as `rejection_details`), `awaiting_approval` if the declaration asks for an
        approval, `ready` otherwise. The subject's `version_number` is kept
        as a precondition, and so is the version of the agent a `delegate` call is for
        (`AshAgent.Delegation.Binding`). The resolved target and the subject (the record an update or
@@ -47,11 +49,10 @@ defmodule AshAgent.Invocation.Changes.Request do
 
   use Ash.Resource.Change
 
-  require Ash.Query
-
   alias AshAgent.Delegation.Binding
   alias AshAgent.Effects.Effect
   alias AshAgent.Invocation.{Approval, Enqueue, Info, Lineage, Target}
+  alias AshAgent.Mission.{Authority, Scope}
 
   @impl true
   def change(changeset, _opts, context) do
@@ -59,14 +60,14 @@ defmodule AshAgent.Invocation.Changes.Request do
     args = args(changeset)
 
     with {:ok, lineage} <- lineage(changeset),
-         {:ok, mode} <- mode(changeset, lineage),
+         {:ok, run} <- run(changeset, lineage),
          {:ok, target} <- target(changeset),
          {:ok, principal} <- principal(changeset.resource, context) do
       changeset
       |> Ash.Changeset.force_change_attributes(
         Map.merge(lineage, %{
           kind: Lineage.kind(lineage),
-          mode: mode,
+          mode: if(run, do: run.mode, else: :live),
           executing_principal: principal,
           delegation: AshAgent.ExecutionIdentity.delegation(principal),
           effects: Effect.to_map(target.effect),
@@ -74,7 +75,7 @@ defmodule AshAgent.Invocation.Changes.Request do
           approval_mode: target.effect.approval
         })
       )
-      |> route(target, mode, args, context)
+      |> route(target, run, args, context)
       |> Ash.Changeset.before_action(&digest_args(&1, args))
       |> Ash.Changeset.before_action(&bind_manifest/1)
       |> Ash.Changeset.before_action(&bind_approval/1)
@@ -116,35 +117,34 @@ defmodule AshAgent.Invocation.Changes.Request do
     end
   end
 
-  # A run's tool call takes the run's mode, read from the run itself: nothing a caller
-  # passes can make a request skip its effect.
-  defp mode(changeset, %{run_id: run_id}) when is_binary(run_id) do
+  # A run's tool call takes the run's mode and its mission's limits, read from the run itself:
+  # nothing a caller passes can make a request skip either.
+  defp run(changeset, %{run_id: run_id}) when is_binary(run_id) do
     case Info.run(changeset.resource) do
       nil ->
-        {:ok, :live}
+        {:ok, nil}
 
       run ->
-        run
-        |> Ash.Query.filter(id == ^run_id)
-        |> Ash.Query.select([:mode])
-        |> Ash.read_one(tenant: changeset.tenant, authorize?: false)
-        |> case do
-          {:ok, %{mode: mode}} -> {:ok, mode}
-          {:ok, nil} -> {:ok, :live}
+        case Ash.get(run, run_id,
+               tenant: changeset.tenant,
+               authorize?: false,
+               not_found_error?: false
+             ) do
+          {:ok, run} -> {:ok, run}
           {:error, error} -> {:error, :parent, "cannot read the run: #{Exception.message(error)}"}
         end
     end
   end
 
-  defp mode(_changeset, _lineage), do: {:ok, :live}
+  defp run(_changeset, _lineage), do: {:ok, nil}
 
   # Arguments holding a NUL character cannot be stored (`AshAgent.Storable`): the
   # request is refused like any argument that does not fit, and its row keeps the
   # arguments with each NUL marked as text, so the refusal itself can be recorded.
-  defp route(changeset, target, mode, args, context) do
+  defp route(changeset, target, run, args, context) do
     case AshAgent.Storable.nul_paths(args) do
       [] ->
-        route_storable(changeset, target, mode, args, context)
+        route_storable(changeset, target, run, args, context)
 
       paths ->
         changeset
@@ -153,12 +153,14 @@ defmodule AshAgent.Invocation.Changes.Request do
     end
   end
 
-  defp route_storable(changeset, target, mode, args, context) do
+  defp route_storable(changeset, target, run, args, context) do
     opts = Ash.Context.to_opts(context, tenant: changeset.tenant)
+    mode = Ash.Changeset.get_attribute(changeset, :mode)
 
     case Target.prepare(target, args, opts) do
       {:ok, prepared} ->
-        with {:ok, changeset} <- precheck(changeset, target, mode, prepared),
+        with :ok <- in_scope(run, target, changeset.tenant),
+             {:ok, changeset} <- precheck(changeset, target, mode, prepared),
              {:ok, bound} <- bound(changeset, target, mode, prepared) do
           place(changeset, target, mode, prepared, bound)
         else
@@ -168,6 +170,26 @@ defmodule AshAgent.Invocation.Changes.Request do
 
       {:error, errors} ->
         reject(changeset, :invalid_arguments, errors)
+    end
+  end
+
+  defp in_scope(nil, _target, _tenant), do: :ok
+
+  defp in_scope(run, target, tenant) do
+    case Authority.scope(run, tenant: tenant) do
+      {:ok, scope} ->
+        if Scope.allows?(scope, run.__struct__, target),
+          do: :ok,
+          else:
+            {:error, :outside_write_scope,
+             [%{message: "this action is outside the write scope of the run's mission"}]}
+
+      {:error, :mission_not_approved} ->
+        {:error, :mission_not_approved,
+         [%{message: "the approval of the run's mission no longer holds"}]}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 

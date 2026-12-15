@@ -85,7 +85,7 @@ defmodule AshAgent.Run.Stepper do
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Delegation.{Child, Report}
   alias AshAgent.Invocation.Failure
-  alias AshAgent.Mission.{Approval, Verdict}
+  alias AshAgent.Mission.{Authority, Scope, Verdict}
   alias AshAgent.Run.{Budget, Info, Journal, Output, Toolset}
 
   @outcomes [
@@ -260,11 +260,18 @@ defmodule AshAgent.Run.Stepper do
 
     case Toolset.lookup(toolset, call.name) do
       %{in_loop?: true} = tool ->
-        if call.id in acc.spent do
-          add_result(acc, id, Child.no_calls_left())
-        else
-          call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
-          add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
+        call = %{call | arguments: Map.get(acc.sent, call.id, call.arguments)}
+
+        cond do
+          call.id in acc.spent ->
+            add_result(acc, id, Child.no_calls_left())
+
+          # The run ends once its results are recorded (`call_model/6`).
+          not match?({:ok, _scope}, Authority.scope(run, opts)) ->
+            add_result(acc, id, Jason.encode!(%{error: "not run: mission_not_approved"}))
+
+          true ->
+            add_result(acc, id, Toolset.run_read(tool, call, tool_context(run, actor, opts)))
         end
 
       %{in_loop?: false} = tool ->
@@ -382,7 +389,24 @@ defmodule AshAgent.Run.Stepper do
 
   # --- model call ----------------------------------------------------------
 
+  # What the mission's approval says now, asked again before every model call: the results of
+  # calls that were already out are on the journal by here, and a run whose mission is over
+  # does nothing more.
   defp call_model(run, version, toolset, actor, messages, opts) do
+    case Authority.scope(run, opts) do
+      {:ok, scope} ->
+        toolset = Toolset.filter(toolset, &Scope.allows?(scope, run.__struct__, &1.resolved))
+        ask_model(run, version, toolset, actor, messages, opts)
+
+      {:error, :mission_not_approved} ->
+        fail(run, :denied, "mission_not_approved", opts)
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp ask_model(run, version, toolset, actor, messages, opts) do
     runtime = Info.runtime(run.__struct__)
     caller = "run:#{run.id}:#{run.step_seq + 1}"
 
@@ -816,21 +840,14 @@ defmodule AshAgent.Run.Stepper do
   defp exported?(module, function, arity),
     do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
 
-  # A run is judged against the goal that was approved when it started. A mission whose
-  # approval no longer holds (revised, or retired, since), or whose criteria lock is not the
-  # one the run started under, decides nothing: a person does. The done-condition sees the
-  # run with this step's model call and tool calls counted, as its evidence must.
+  # A run is judged against the goal that was approved when it started. A mission revised or
+  # retired since decides nothing: a person does. The done-condition sees the run with this
+  # step's model call and tool calls counted, as its evidence must.
   defp bound_verdict(condition, run, mission, output, counts, opts) do
-    cond do
-      not Approval.current?(mission) ->
+    if Authority.holds?(mission, run),
+      do: verdict(condition, counted(run, counts), mission, output, opts),
+      else:
         unchecked(run, "the mission's approval no longer holds: it changed after the run started")
-
-      mission.criteria_lock != run.criteria_lock ->
-        unchecked(run, "the mission's criteria lock is not the one the run started under")
-
-      true ->
-        verdict(condition, counted(run, counts), mission, output, opts)
-    end
   end
 
   defp counted(run, counts) do

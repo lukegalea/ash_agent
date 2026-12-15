@@ -512,14 +512,24 @@ end
 2. `approve` is a person's act: `c:AshAgent.ExecutionIdentity.principal_for/2` must name the actor a `:person`, and an
    approval asked for from inside an agent's work (an in-loop tool call, an executing invocation) is refused
    (`AshAgent.Mission.NotAPerson`). It binds the digest the person was shown (`AshAgent.Mission.Approval.digest/1`,
-   over the goal, the criteria lock and the envelope): a mission revised since is refused. Write a policy for who may
+   over the goal, the criteria lock, the envelope, the write scope and the agent version): a mission revised since is
+   refused. Write a policy for who may
    approve which mission.
 3. `revise` changes the goal, the lock or the envelope; a change to what the approval bound returns the mission to
    draft. The write scope and the agent version have no action that changes them: a new scope or version is a new
-   mission. `retire` ends it.
+   mission. `retire` ends it. Either stops the mission's runs, its children included, at their next call
+   (`AshAgent.Mission.Authority`): a call not yet claimed becomes `stale` and a run fails as `:denied`, both with
+   `"mission_not_approved"`, after the results that were already out are recorded. A call that is executing finishes.
+   A mission approved again on other terms is for another run: the runs of the earlier approval stay stopped. That
+   goes for `:eval` and `:shadow` runs too; only the write scope does not hold them.
 4. `start` with `mission_id` binds the run to an approved mission whose approval still holds, for the agent asked for.
    The mission is read as the starter. The run pins the mission's version (whatever the release pins), takes the
-   mission's `criteria_lock`, its meters (`envelope`), its subject when the run names none, and the earlier deadline.
+   mission's `criteria_lock`, the digest of its approval, its subject when the run names none, and the earlier deadline.
+   Its `envelope` is what is free of the mission's: the prompt tokens, output tokens and tool calls a person approved
+   are one account that all the mission's runs draw on (`AshAgent.Mission.Account`), not an amount for each. A run holds
+   all that was free until it ends and gives back what it did not use, so a mission with a meter has one run at work at
+   a time, and a start with nothing left is refused with the amounts. To run several at once, define several missions.
+   The account is read off the runs: deleting a mission's finished run gives back what it spent.
 5. A run under a mission is done when its done-condition says so (`AshAgent.Mission.DoneCondition`), not when its
    answer casts. On its first final answer it gets one self-check turn when your done-condition gives a prompt. Then:
    `met` completes it; `not_met` gives a repair turn naming the failed criteria, within `max_repairs`, then fails it
@@ -530,13 +540,22 @@ end
    `:repair` queues it with the note as a repair turn, `:reject` fails it as `:rejected`, `"verdict_rejected"`. Write
    a policy for who may decide.
 7. A spent meter of the envelope makes the run wait on `:limit` (`"envelope_<meter>"`) at its next claim, until
-   `extend_envelope` raises it, which queues it again. The deadline is a deadline, as for any run.
-8. A run without a mission behaves exactly as before.
+   `extend_envelope` raises it, which queues it again. The raise is for that run alone; what it uses of it counts as
+   spent. The deadline is a deadline, as for any run.
+8. `write_scope["actions"]` names every target a live run of the mission may call (`AshAgent.Mission.Scope`), and a
+   scope that names none allows none. Reads answered in the tool loop and `delegate` need no name; every other call
+   does, one that reads through an outside service included. The model is offered only those tools, a call to another
+   is refused as `"outside_write_scope"`, and a child is held to the same scope.
+9. A term nothing enforces cannot be approved. `write_scope["paths"]` is yours to enforce, in the tools that touch
+   files: name the module that does as `path_enforcer` in the `mission` section, or a mission with paths is refused at
+   `define` and at `approve`, as is any key but `"actions"` and `"paths"`.
+10. A run without a mission is held to none of this. Neither are `:eval` and `:shadow` runs to the scope: their calls
+   never reach a target.
 
 ### What you add on the resource
 
 | You add | Why |
 |---|---|
 | Tenancy and ownership | A mission is its tenant's; its runs read it as their starter |
-| Policies | Who may define, approve (people only, and which people), revise, retire; who may `decide` a run under review and `extend_envelope` |
+| Policies | Who may define, approve (people only, and which people), revise, retire (`count_run` is the package's own write and needs no one's access); who may `decide` a run under review and `extend_envelope` |
 | A done-condition | Evidence the rows do not hold (code checks, the files changed), the journeys a change touches, a judge, and the self-check prompt |

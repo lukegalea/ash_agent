@@ -18,6 +18,27 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- A mission's `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls` are what all its runs may use between them,
+  not what each may (`AshAgent.Mission.Account`). A run is given what is free when it starts, holds it until it ends, and
+  gives back what it did not use; a start with nothing free is refused. Until now every run was given the whole envelope
+  again. **A mission with a meter has one run at work at a time**: a host that starts several at once defines a mission for
+  each. Runs that ended before you upgrade count as spent, so a mission used again and again may have nothing left:
+  approve it again with a larger envelope. A cancelled run keeps its lease until its worker's call is settled or the
+  lease ends, because what that call used is not known before. The mission fragment gains `runs_started` and the action `count_run`: hosts generate a migration for the column.
+- A run is held to its mission's approval at every call, not only when it starts. A live run may call only the targets
+  its mission's `write_scope["actions"]` names, as its children already could: **a mission whose scope names no action
+  now allows no call but in-loop reads**, where before the scope was recorded and only children were held to it. Before
+  you take this version, list your approved missions whose runs call anything, and define and approve them again with
+  the actions they need. Retiring a mission, or revising what its approval bound, stops its runs and their children at
+  their next call; until now a run under way carried on. That goes for `:eval` and `:shadow` runs too, which only the
+  scope does not hold.
+- The run fragment gains `approval_digest`: hosts generate a migration for the column. A run keeps the digest of the
+  approval it started under and stops when the mission has another, so a mission approved again on other terms is for
+  another run. **A run under a mission that is at work when you upgrade has none, and stops at its next call.**
+- A mission whose `write_scope` holds `"paths"` is refused unless the mission resource names its `path_enforcer`, and one
+  with any key but `"actions"` and `"paths"` always is.
+- A run resource that names a `mission` must be the one its invocation resource names (`run` in the `invocation`
+  section), or it does not compile: its calls would not be held to the mission.
 - What a model call used is recorded whatever became of its run. A run cancelled, or taken over by another worker, while
   its call was out was charged nothing for it. `settle` takes `prompt_tokens` and `output_tokens` in place of `tokens` and
   records both, for a run with no `token_budget` too; `record_step` no longer takes either. No migration. A call whose

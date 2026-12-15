@@ -8,4 +8,9 @@ defmodule AshAgent.Mission.Info do
   @spec execution_identity(Ash.Resource.t() | Spark.Dsl.t()) :: module() | nil
   def execution_identity(resource),
     do: Spark.Dsl.Extension.get_opt(resource, [:mission], :execution_identity)
+
+  @doc "What the host says enforces a write scope's `paths` for `resource`; nil when nothing does."
+  @spec path_enforcer(Ash.Resource.t() | Spark.Dsl.t()) :: module() | nil
+  def path_enforcer(resource),
+    do: Spark.Dsl.Extension.get_opt(resource, [:mission], :path_enforcer)
 end

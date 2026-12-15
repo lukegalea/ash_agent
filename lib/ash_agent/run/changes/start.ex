@@ -25,11 +25,15 @@ defmodule AshAgent.Run.Changes.Start do
 
   A run that names a `mission_id` (the host's `AshAgent.Mission` resource, named in its
   `run` section) is bound to it first. The mission is read as the actor, its approval must
-  still hold (`AshAgent.Mission.Approval.current?/1`), and it must be for the agent asked
+  still hold (`AshAgent.Mission.Approval.current?/1`), with a write scope something
+  enforces (`AshAgent.Mission.Scope.problem/2`), and it must be for the agent asked
   for. The run then pins the mission's version (live or not, and whatever the release
-  pins), takes the mission's `criteria_lock` and its envelope's meters (`envelope`), its
-  subject when the run names none, and the earlier of the version's and the mission's
-  deadlines.
+  pins), takes the mission's `criteria_lock`, the digest of its approval
+  (`approval_digest`: the run stops when the mission has another, see
+  `AshAgent.Mission.Authority`), its subject when the run names none, and the earlier of
+  the version's and the mission's deadlines. Last, it draws what is free of the mission's
+  envelope (`AshAgent.Mission.Account`) as its own (`envelope`), and is refused when
+  nothing is.
 
   The host is also told the run's `mode` (as `:mode` in the context it is given): a run
   that is not live may execute as someone else, such as an evaluation principal.
@@ -58,6 +62,8 @@ defmodule AshAgent.Run.Changes.Start do
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Delegation.{Binding, Order}
   alias AshAgent.Invocation.NoPrincipal
+  alias AshAgent.Mission.{Account, Scope}
+  alias AshAgent.Mission.Info, as: MissionInfo
   alias AshAgent.Run.{Enqueue, Info, Subject}
 
   @impl true
@@ -67,6 +73,7 @@ defmodule AshAgent.Run.Changes.Start do
     |> bind_mission(context)
     |> read_subject(context)
     |> Ash.Changeset.before_action(&pin(&1, context))
+    |> Ash.Changeset.before_action(&draw/1)
     |> Ash.Changeset.after_action(&Enqueue.step/2)
   end
 
@@ -135,8 +142,8 @@ defmodule AshAgent.Run.Changes.Start do
   # A run that names a mission is bound to it before anything else: the mission is read
   # as the actor (one the actor cannot read is refused like one that does not exist), its
   # approval must still hold, and it must be a mission for the agent asked for. The run
-  # takes the mission's criteria lock, its envelope's meters and, when it names none, its
-  # subject; `pin` then pins the mission's version and the earlier of the two deadlines.
+  # takes the mission's criteria lock and, when it names none, its subject; `pin` then pins
+  # the mission's version and the earlier of the two deadlines, and `draw` takes its envelope.
   defp bind_mission(changeset, context) do
     case Ash.Changeset.get_attribute(changeset, :mission_id) do
       nil -> changeset
@@ -170,6 +177,12 @@ defmodule AshAgent.Run.Changes.Start do
               message: "the mission is not approved, or its approval no longer holds"
             )
 
+          problem = Scope.problem(mission.write_scope || %{}, MissionInfo.path_enforcer(resource)) ->
+            Ash.Changeset.add_error(changeset,
+              field: :mission_id,
+              message: "the mission's write scope " <> problem
+            )
+
           mission.agent_key != key ->
             Ash.Changeset.add_error(changeset,
               field: :mission_id,
@@ -180,7 +193,7 @@ defmodule AshAgent.Run.Changes.Start do
             changeset
             |> Ash.Changeset.set_context(%{ash_agent_mission: mission})
             |> Ash.Changeset.force_change_attributes(
-              %{criteria_lock: mission.criteria_lock, envelope: envelope(mission)}
+              %{criteria_lock: mission.criteria_lock, approval_digest: mission.approval_digest}
               |> Map.merge(mission_subject(changeset, mission))
             )
         end
@@ -199,13 +212,27 @@ defmodule AshAgent.Run.Changes.Start do
        else: %{}
   end
 
-  defp envelope(mission) do
-    %{
-      "prompt_tokens" => mission.max_prompt_tokens,
-      "output_tokens" => mission.max_output_tokens,
-      "tool_calls" => mission.max_tool_calls
-    }
-    |> Map.reject(fn {_meter, limit} -> is_nil(limit) end)
+  # What the mission's account has free is the run's envelope. Last before the insert, so a
+  # start refused for anything else counts nothing.
+  defp draw(changeset) do
+    with true <- changeset.valid?,
+         %{} = mission <- mission(changeset) do
+      run_key = Ash.Changeset.get_attribute(changeset, :run_key)
+      opts = [tenant: changeset.tenant, authorize?: false]
+
+      case Account.draw(mission, changeset.resource, run_key, opts) do
+        {:ok, envelope} ->
+          Ash.Changeset.force_change_attribute(changeset, :envelope, envelope)
+
+        {:refused, message} ->
+          Ash.Changeset.add_error(changeset, field: :mission_id, message: message)
+
+        {:error, error} ->
+          Ash.Changeset.add_error(changeset, error)
+      end
+    else
+      _invalid_or_no_mission -> changeset
+    end
   end
 
   # The version the mission was approved for: a live run under a mission pins it even when

@@ -74,15 +74,16 @@ defmodule AshAgent.MissionBindingTest do
 
   test "criteria revised after the run started, and not approved again, do not decide it",
        %{nurse: nurse} do
-    ScriptedModel.script!([{:text, ~s({"missing": 3})}])
     mission = mission!() |> approved!(nurse)
     run = start!(mission, nurse)
 
-    # The goal is revised while the run works: the approval no longer holds.
-    revised =
-      Domain.revise_mission!(mission, %{criteria: [@lax], criteria_lock: "lock-2"}, actor: nurse)
+    # The goal is revised while the model answers: the approval no longer holds.
+    revise = fn ->
+      revision = %{criteria: [@lax], criteria_lock: "lock-2"}
+      refute mission |> Domain.revise_mission!(revision, actor: nurse) |> Approval.current?()
+    end
 
-    refute Approval.current?(revised)
+    ScriptedModel.script!([{:during, revise, {:text, ~s({"missing": 3})}}])
 
     assert {:ok, :waiting} = step(run)
 

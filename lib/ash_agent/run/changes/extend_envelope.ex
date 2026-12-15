@@ -12,9 +12,9 @@ defmodule AshAgent.Run.Changes.ExtendEnvelope do
   an automation principal, or an extension asked for from inside an agent's work, is
   refused, so an agent cannot raise its own budget.
 
-  The mission's approval is not re-bound. It binds the envelope the person approved for
-  every run of the mission, and that stays as approved: an extension raises this one run's
-  meters only. Each extension is its own act of record instead, appended to the run's
+  The mission's approval is not re-bound. It binds the envelope the person approved for the
+  mission's runs together, and that stays as approved: an extension raises this one run's
+  meters only, and what the run uses of it is counted as spent (`AshAgent.Mission.Account`). Each extension is its own act of record instead, appended to the run's
   `envelope` under `"extensions"` (who, when, and by how much), so the run shows every
   meter raised beyond the approved envelope and by whom.
   """

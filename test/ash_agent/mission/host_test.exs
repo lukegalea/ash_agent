@@ -37,4 +37,23 @@ defmodule AshAgent.Mission.HostTest do
 
     assert error.message =~ "AshAgent.Run.Changes.Wake"
   end
+
+  test "a run resource with missions must be the one its invocation resource names" do
+    error =
+      assert_dsl_error %DslError{path: [:run, :mission]} do
+        defmodule Elixir.AshAgent.Mission.HostTest.NotNamedBack do
+          use Ash.Resource, domain: nil, fragments: [AshAgent.Run]
+
+          run do
+            agent_version(AshAgent.Test.AgentVersion)
+            step(AshAgent.Test.Step)
+            invocation(AshAgent.Test.Invocation)
+            runtime(AshAgent.Test.Runtime)
+            mission(AshAgent.Test.Mission)
+          end
+        end
+      end
+
+    assert error.message =~ "write scope"
+  end
 end

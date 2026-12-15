@@ -30,12 +30,20 @@ defmodule AshAgent.Run.Changes.Settle do
     prompt = Ash.Changeset.get_argument(changeset, :prompt_tokens)
     output = Ash.Changeset.get_argument(changeset, :output_tokens)
 
-    Ash.Changeset.force_change_attributes(changeset, %{
+    changeset
+    |> Ash.Changeset.force_change_attributes(%{
       budget_holds: holds,
       budget_reserved: data.budget_reserved - held,
       budget_spent: data.budget_spent + prompt + output,
       prompt_tokens_used: data.prompt_tokens_used + prompt,
       output_tokens_used: data.output_tokens_used + output
     })
+    |> end_lease()
   end
+
+  # The call was the last thing the worker of a cancelled run had out.
+  defp end_lease(%{data: %{status: :cancelled}} = changeset),
+    do: Ash.Changeset.force_change_attribute(changeset, :lease_expires_at, nil)
+
+  defp end_lease(changeset), do: changeset
 end

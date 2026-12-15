@@ -449,8 +449,9 @@ defmodule AshAgent.Run do
       change filter(expr(status in [:queued, :running, :waiting]))
       change transition_state(:cancelled)
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
-      change set_attribute(:lease_expires_at, nil)
       change set_attribute(:blocked_on, nil)
+      # Its lease stays: the worker that holds it may be in a model call, which nobody has
+      # counted yet (`AshAgent.Mission.Account`). `settle` ends it.
       change AshAgent.Run.Changes.CancelInvocations
       change AshAgent.Delegation.Changes.End
       change AshAgent.OpenLineage.Change
@@ -758,6 +759,16 @@ defmodule AshAgent.Run do
       public? true
       constraints max_length: 256
       description "The criteria lock of the mission when the run started under it."
+    end
+
+    attribute :approval_digest, :string do
+      public? true
+      constraints max_length: 64
+
+      description """
+      The digest of the mission's approval the run started under
+      (`AshAgent.Mission.Approval`): the run goes on only while the mission has that one.
+      """
     end
 
     attribute :envelope, :map do
