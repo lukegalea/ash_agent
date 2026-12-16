@@ -88,6 +88,11 @@ defmodule AshAgent.Test.Domain do
       define :get_mission, action: :read, get_by: [:id]
     end
 
+    resource AshAgent.Test.CriterionReview do
+      define :review_criterion, action: :review
+      define :list_criterion_reviews, action: :read
+    end
+
     resource AshAgent.Test.Step do
       define :list_steps, action: :read
     end
