@@ -556,6 +556,15 @@ end
    `define` and at `approve`, as is any key but `"actions"` and `"paths"`.
 10. A run without a mission is held to none of this. Neither are `:eval` and `:shadow` runs to the scope: their calls
    never reach a target.
+11. A person can review a criterion once a run has been judged, on a resource with the
+   `AshAgent.Mission.CriterionReview` fragment, under the rules of `AshAgent.Mission.Review`: accept a `met` criterion
+   or one waiting for a person (`review`, which then counts as met); waive one that is not known (`unknown` or
+   `stale`) with a written reason, which counts as waived and never as met; never accept or waive `not_met`. Never the
+   person who approved the mission, and once per criterion. The fragment's `review` takes the mission, criterion,
+   decision and reason; your change locks the mission, reads the criterion's outcome and judged run from your own
+   reading, calls `Review.check/4`, and stamps `Review.binding/3` and the reviewer's principal. Count with
+   `Review.lapsed?/3` and `Review.counts_as/2`: a review lapses when the criteria lock, the criterion's version or the
+   judged run changes, and a lapsed one counts for nothing.
 
 ### What you add on the resource
 

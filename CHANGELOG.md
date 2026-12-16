@@ -121,6 +121,14 @@ Requires Elixir 1.20 or later.
 
 ### Additions:
 
+- A person's review of one criterion of a mission: `AshAgent.Mission.CriterionReview`, a fragment for the record, and
+  `AshAgent.Mission.Review`, its rules as pure functions. A criterion is accepted, or waived with a written reason. Accept
+  only a `met` criterion or one that waits for a person (`review`), which then counts as met; waive only one that is not
+  known (`unknown`, or `stale`), which then counts as waived and never as met. A `not_met` criterion can be neither.
+  Only a person reviews, never the person who approved the mission, and once per criterion. A review binds the
+  mission's criteria lock, the criterion's version and the judged run, and lapses when any of them changes: a lapsed
+  review is out of date and is not counted. The host stamps a review in a change of its own, from its own reading of
+  the criterion.
 - An optional `label` for an agent (`use AshAgent.Agent, label: "Licence reader"`), carried into its version like the
   other definition fields, so a page can show a person "Licence reader" in place of `clinic.licence_reader` and
   translate it through the host's own catalog. The label is content: a changed label is the next version. A version
