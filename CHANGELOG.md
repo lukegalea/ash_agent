@@ -121,6 +121,11 @@ Requires Elixir 1.20 or later.
 
 ### Additions:
 
+- An optional `label` for an agent (`use AshAgent.Agent, label: "Licence reader"`), carried into its version like the
+  other definition fields, so a page can show a person "Licence reader" in place of `clinic.licence_reader` and
+  translate it through the host's own catalog. The label is content: a changed label is the next version. A version
+  with no label hashes as before, so upgrading writes no new versions. `create_draft` and `revise_draft` accept it. The
+  agent version fragment gains `label`: hosts generate a migration for the column.
 - Bounded delegation (`AshAgent.Delegation`), opt-in: a second fragment beside `AshAgent.Run` with a governed
   `delegate` action that starts a narrowed child run of another agent. The child's tools, principal, subject, write
   scope and budget (four meters, at most 40% of what is free of each) can only be less than its parent's; asking for

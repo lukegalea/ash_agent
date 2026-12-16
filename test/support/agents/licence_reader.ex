@@ -4,12 +4,13 @@
 defmodule AshAgent.Test.Agents.LicenceReader do
   @moduledoc """
   A clinic agent declared in code: it reads a clinician's licence and records a check.
-  Its instructions come from the application environment so a test can change them, the
-  way a deploy changes a prompt.
+  Its label and instructions come from the application environment so a test can change
+  them, the way a deploy changes a prompt.
   """
 
   use AshAgent.Agent,
     key: "clinic.licence_reader",
+    label: Application.get_env(:ash_agent, :licence_reader_label, "Licence reader"),
     instructions:
       Application.get_env(
         :ash_agent,

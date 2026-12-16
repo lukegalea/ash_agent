@@ -22,12 +22,14 @@ defmodule AshAgent.AgentVersion do
 
   ## What a version holds
 
-  `key` and `version` (unique together), `instructions` (plain text),
+  `key` and `version` (unique together), `label` (what a page shows a person in place
+  of the key; optional), `instructions` (plain text),
   `model_profile`, `toolset` (each target the agent may ask for, with the target's
   digest when the version was written), `limits`, `output_type`, `source` (`:code` or
   `:authored`), `baseline_id` (the version this one was copied from, when it was) and
-  `content_hash`, SHA-256 over the canonical JSON of the instructions, model profile,
-  toolset, limits and output type (`AshAgent.AgentVersion.Definition.content_hash/1`).
+  `content_hash`, SHA-256 over the canonical JSON of the label (when there is one),
+  instructions, model profile, toolset, limits and output type
+  (`AshAgent.AgentVersion.Definition.content_hash/1`).
   Who a run acts as (`authority`) and whether a run may start with no person asking
   (`requesterless`) are chosen when the version is published, not before.
 
@@ -93,7 +95,7 @@ defmodule AshAgent.AgentVersion do
     of: Ash.Resource,
     extensions: [AshStateMachine]
 
-  @content [:instructions, :model_profile, :toolset, :limits, :output_type]
+  @content [:label, :instructions, :model_profile, :toolset, :limits, :output_type]
 
   @doc false
   def content_attributes, do: @content
@@ -222,6 +224,16 @@ defmodule AshAgent.AgentVersion do
       constraints one_of: [:code, :authored]
 
       description "Whether the version was registered from an agent module or written by a person."
+    end
+
+    attribute :label, :string do
+      public? true
+      constraints max_length: 255
+
+      description """
+      What a page shows a person in place of the key, such as "Licence reader". `nil` when
+      the agent has none: a page shows the key. A host translates it through its own catalog.
+      """
     end
 
     attribute :instructions, :string do

@@ -15,11 +15,16 @@ defmodule AshAgent.AgentVersionTest do
   @reader "clinic.licence_reader"
 
   setup do
-    on_exit(fn -> Application.delete_env(:ash_agent, :licence_reader_instructions) end)
+    on_exit(fn ->
+      Application.delete_env(:ash_agent, :licence_reader_instructions)
+      Application.delete_env(:ash_agent, :licence_reader_label)
+    end)
   end
 
   defp change_prompt(text),
     do: Application.put_env(:ash_agent, :licence_reader_instructions, text)
+
+  defp change_label(text), do: Application.put_env(:ash_agent, :licence_reader_label, text)
 
   defp stored(row), do: row |> Map.from_struct() |> Map.drop([:__meta__, :__metadata__])
 
@@ -46,8 +51,14 @@ defmodule AshAgent.AgentVersionTest do
     test "the first sync writes version 1 as a draft from code" do
       version = Domain.register_agent!(LicenceReader)
 
-      assert %{key: @reader, version: 1, status: :draft, source: :code, output_type: "map"} =
-               version
+      assert %{
+               key: @reader,
+               label: "Licence reader",
+               version: 1,
+               status: :draft,
+               source: :code,
+               output_type: "map"
+             } = version
 
       assert version.limits == %{
                max_steps: 8,
@@ -111,6 +122,92 @@ defmodule AshAgent.AgentVersionTest do
           model_profile: "in_zone"
         )
       end
+    end
+  end
+
+  describe "label" do
+    test "is optional: an agent with none is registered with none" do
+      version = Domain.register_agent!(Archivist)
+
+      assert version.label == nil
+      assert version.content_hash == Definition.content_hash(version)
+    end
+
+    test "a version with no label hashes as it did before labels existed" do
+      version = Domain.register_agent!(Archivist)
+
+      before_labels =
+        version
+        |> Map.take([:instructions, :model_profile, :toolset, :limits, :output_type])
+        |> Map.new(fn {field, value} -> {Atom.to_string(field), value} end)
+        |> AshAgent.Digest.sha256_hex()
+
+      assert version.content_hash == before_labels
+    end
+
+    test "is content: a changed label is the next version, and the same label writes none" do
+      first = Domain.register_agent!(LicenceReader)
+      assert Domain.register_agent!(LicenceReader).id == first.id
+
+      change_label("Licence checker")
+      second = Domain.register_agent!(LicenceReader)
+
+      assert %{version: 2, label: "Licence checker"} = second
+      assert second.content_hash != first.content_hash
+      assert Domain.get_agent_version!(first.id).label == "Licence reader"
+    end
+
+    test "is trimmed when declared, and a blank one is none, so the sync stays a no-op" do
+      change_label("  Licence reader  ")
+      first = Domain.register_agent!(LicenceReader)
+
+      assert first.label == "Licence reader"
+      assert Domain.register_agent!(LicenceReader).id == first.id
+
+      change_label("   ")
+      second = Domain.register_agent!(LicenceReader)
+
+      assert %{version: 2, label: nil} = second
+      assert Domain.register_agent!(LicenceReader).id == second.id
+    end
+
+    test "a label that is not a string is refused when the declaration is read" do
+      assert_raise Spark.Options.ValidationError, ~r/expected a string/, fn ->
+        AshAgent.Agent.new!(AshAgent.Test.Agents.Broken,
+          key: "broken",
+          label: :reader,
+          instructions: "x",
+          model_profile: "in_zone",
+          limits: [
+            max_steps: 1,
+            max_tool_calls: 1,
+            deadline: [hours: 1],
+            token_budget: 1,
+            max_repairs: 0
+          ]
+        )
+      end
+    end
+
+    test "an authored draft takes a label, and revising it recomputes the hash" do
+      draft =
+        Domain.create_agent_draft!(%{
+          key: "clinic.authored",
+          label: "Authored reader",
+          instructions: "Read it carefully.",
+          model_profile: "in_zone",
+          toolset: [],
+          limits: %{max_steps: 1}
+        })
+
+      assert draft.label == "Authored reader"
+      assert draft.content_hash == Definition.content_hash(draft)
+
+      revised = Domain.revise_agent_draft!(draft, %{label: "Careful reader"})
+
+      assert revised.label == "Careful reader"
+      assert revised.content_hash != draft.content_hash
+      assert revised.content_hash == Definition.content_hash(revised)
     end
   end
 
