@@ -30,9 +30,11 @@ defmodule AshAgent.AgentVersion.Definition do
   end
 
   @doc """
-  SHA-256 over the canonical JSON (RFC 8785) of a version's content: `instructions`,
-  `model_profile`, `toolset` (names and digests, in order), `limits` and `output_type`.
-  The key, the number and the publish-time choices are not content.
+  SHA-256 over the canonical JSON (RFC 8785) of a version's content: `label` when it
+  is set, `instructions`, `model_profile`, `toolset` (names and digests, in order),
+  `limits` and `output_type`. A version with no label hashes as it did before labels
+  existed, so declaring none writes no new version. The key, the number and the
+  publish-time choices are not content.
   """
   @spec content_hash(map()) :: String.t()
   def content_hash(%{__struct__: _} = version), do: version |> Map.from_struct() |> content_hash()
@@ -40,9 +42,15 @@ defmodule AshAgent.AgentVersion.Definition do
   def content_hash(content) do
     content
     |> Map.new(fn {field, value} -> {to_string(field), value} end)
-    |> Map.take(~w(instructions model_profile toolset limits output_type))
+    |> Map.take(~w(label instructions model_profile toolset limits output_type))
+    |> drop_unset_label()
     |> AshAgent.Digest.sha256_hex()
   end
+
+  defp drop_unset_label(%{"label" => label} = content) when label in [nil, ""],
+    do: Map.delete(content, "label")
+
+  defp drop_unset_label(content), do: content
 
   @doc """
   Why `version` cannot be published, as messages; `[]` when it can.
