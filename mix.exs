@@ -85,7 +85,10 @@ defmodule AshAgent.MixProject do
       # The SAT solver Ash's policy authorizer needs, for the test host's policies.
       {:simple_sat, "~> 0.1", only: :test},
       # Spark.Formatter, the formatter plugin, needs it.
-      {:sourceror, "~> 1.7", only: [:dev, :test]},
+      {:sourceror, "~> 1.7", optional: true},
+      # The installer task (`mix ash_agent.install_execution`); a host that does not
+      # run it never loads igniter.
+      {:igniter, "~> 0.6", optional: true},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
