@@ -24,6 +24,7 @@ defmodule AshAgent.Effects.Effect do
     :approval_expires_in,
     :intent,
     :reconcile_with,
+    :verify_with,
     read_only?: false,
     destructive?: true,
     idempotent?: false,
@@ -31,6 +32,7 @@ defmodule AshAgent.Effects.Effect do
     approval: :none,
     posture_floor?: false,
     preconditions: [],
+    result_checks: [],
     __identifier__: nil,
     __spark_metadata__: nil
   ]
@@ -61,6 +63,8 @@ defmodule AshAgent.Effects.Effect do
           intent: :inspect | :propose | :approve | :test | :execute | nil,
           reconcile_with: atom() | nil,
           preconditions: [atom()],
+          result_checks: [module() | {module(), keyword()}],
+          verify_with: keyword() | nil,
           __identifier__: term(),
           __spark_metadata__: Spark.Dsl.Entity.spark_meta()
         }
@@ -76,6 +80,9 @@ defmodule AshAgent.Effects.Effect do
   The declaration as a map with string keys and string values, in a fixed shape:
   what a host stores as a snapshot of the declaration or feeds to a digest.
   Absent options are `nil`; `approval_expires_in` becomes a map of unit to count.
+  `result_checks` (each check's name) and `verify_with` (its question, id, version,
+  against, on_low and judge) are written only when declared, like `posture_floor`; the
+  judge's options and the recorder are the host's wiring and are left out.
   """
   @spec to_map(t()) :: %{String.t() => term()}
   def to_map(%__MODULE__{} = effect) do
@@ -94,12 +101,50 @@ defmodule AshAgent.Effects.Effect do
       "preconditions" => Enum.map(effect.preconditions, &Atom.to_string/1)
     }
     |> floor(effect)
+    |> result_checks(effect)
+    |> verify_with(effect)
   end
+
+  @doc "The declaration's verifier question with its defaults, or `nil` when it has none."
+  @spec verify_with(t()) :: keyword() | nil
+  def verify_with(%__MODULE__{verify_with: nil}), do: nil
+
+  def verify_with(%__MODULE__{verify_with: verify_with}),
+    do: Keyword.merge([version: 1, against: [], on_low: :record, judge_opts: []], verify_with)
 
   # Written only when set, so a declaration without a floor keeps the digest it had
   # before floors existed, and approvals in flight when a host upgrades still bind.
   defp floor(map, %{posture_floor?: true}), do: Map.put(map, "posture_floor", true)
   defp floor(map, _effect), do: map
+
+  # Checks and a verifier question change what a model reads of the action's results, so
+  # they are part of the digest; like the floor, only when declared.
+  defp result_checks(map, %{result_checks: []}), do: map
+
+  defp result_checks(map, %{result_checks: checks}),
+    do: Map.put(map, "result_checks", Enum.map(checks, &check_name/1))
+
+  defp check_name({module, []}), do: inspect(module)
+  defp check_name({module, opts}), do: inspect({module, opts})
+  defp check_name(module), do: inspect(module)
+
+  defp verify_with(map, %{verify_with: nil}), do: map
+
+  defp verify_with(map, effect) do
+    declared = verify_with(effect)
+
+    Map.put(map, "verify_with", %{
+      "question" => declared[:question],
+      "id" => declared[:id],
+      "version" => declared[:version],
+      "against" => Enum.map(declared[:against], &Atom.to_string/1),
+      "on_low" => Atom.to_string(declared[:on_low]),
+      "judge" => module_name(declared[:judge])
+    })
+  end
+
+  defp module_name(nil), do: nil
+  defp module_name(module), do: inspect(module)
 
   defp atom_string(nil), do: nil
   defp atom_string(atom), do: Atom.to_string(atom)

@@ -17,6 +17,10 @@ defmodule AshAgent.Run.Toolset do
 
   A call naming a tool the step did not offer is refused in the loop.
 
+  An in-loop read's result is checked against its target's effects declaration
+  (`AshAgent.Run.ToolResult`) inside the callback the loop is handed, so what the loop
+  journals and the model reads is the checked result.
+
   A target its domain (or its resource) exposes as an ash_ai `tool` is offered as that
   tool: its name, its description and the query controls it shows (`action_parameters`,
   `load`, `select`) are the ones declared there. Any other target is offered with ash_ai's
@@ -25,6 +29,7 @@ defmodule AshAgent.Run.Toolset do
   """
 
   alias AshAgent.Invocation.Target
+  alias AshAgent.Run.ToolResult
 
   defstruct tools: [], extra_tools: [], by_name: %{}
 
@@ -234,15 +239,25 @@ defmodule AshAgent.Run.Toolset do
   """
   @spec run_read(tool(), map(), map()) :: String.t()
   def run_read(%{in_loop?: true} = tool, call, context) do
-    case normalize(tool, call.arguments) do
+    case read(tool, call.arguments, context) do
+      {:ok, content} -> content
+      {:error, content} -> content
+    end
+  end
+
+  # An in-loop read, in the loop or run again outside it: its arguments read strictly, its
+  # result checked against its target's declaration (`AshAgent.Run.ToolResult`) before
+  # anything returns it to be journaled.
+  defp read(tool, arguments, context) do
+    case normalize(tool, arguments) do
       {:ok, arguments} ->
         case tool.callback.(arguments, context) do
-          {:ok, content, _raw} -> content
-          {:error, content} -> content
+          {:ok, content, _raw} -> ToolResult.screen(tool, arguments["input"], content, context)
+          other -> other
         end
 
       {:error, messages} ->
-        refusal(messages)
+        {:error, refusal(messages)}
     end
   end
 
@@ -292,19 +307,8 @@ defmodule AshAgent.Run.Toolset do
   # The loop takes `{:ok, content}` from a tool it is handed; ash_ai's own callback also
   # returns the raw result. A governed tool must never run in the loop: the approval rule
   # keeps the loop from calling it, and this is the second wall.
-  defp loop_callback(%{in_loop?: true, callback: callback} = tool) do
-    fn arguments, context ->
-      case normalize(tool, arguments) do
-        {:ok, arguments} ->
-          case callback.(arguments, context) do
-            {:ok, content, _raw} -> {:ok, content}
-            other -> other
-          end
-
-        {:error, messages} ->
-          {:error, refusal(messages)}
-      end
-    end
+  defp loop_callback(%{in_loop?: true} = tool) do
+    fn arguments, context -> read(tool, arguments, context) end
   end
 
   defp loop_callback(%{in_loop?: false, name: name}) do
