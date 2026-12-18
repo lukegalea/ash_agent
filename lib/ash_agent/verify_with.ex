@@ -73,6 +73,8 @@ defmodule AshAgent.VerifyWith do
   Both can also be given per action (`judge:`, `recorder:`, `judge_opts:`).
   """
 
+  require Logger
+
   @verdicts ~w(met not_met review insufficient)
 
   @doc "The verdicts an entry may carry."
@@ -86,4 +88,98 @@ defmodule AshAgent.VerifyWith do
   @doc false
   @spec config(atom()) :: term()
   def config(key), do: Application.get_env(:ash_agent, __MODULE__, []) |> Keyword.get(key)
+
+  # What the preparation and a tool result's check (`AshAgent.Run.ToolResult`) share.
+
+  @doc false
+  @spec criterion(Ash.Resource.t(), atom(), keyword()) :: map()
+  def criterion(resource, action, opts) do
+    %{
+      "id" => opts[:id] || "#{inspect(resource)}.#{action}.verify",
+      "version" => opts[:version],
+      "question" => opts[:question]
+    }
+  end
+
+  # What was judged, as digests of the request the claim was judged against and the result
+  # it judged. A recorder keyed on the criterion alone cannot tell two runs apart; a
+  # recorder keyed on this cannot confuse them.
+  @doc false
+  @spec subject_digest(map()) :: map()
+  def subject_digest(evidence) do
+    digest = fn value ->
+      :crypto.hash(:sha256, :erlang.term_to_binary(value)) |> Base.encode16(case: :lower)
+    end
+
+    %{"request" => digest.(evidence["request"]), "result" => digest.(evidence["result"])}
+  end
+
+  @doc """
+  The verdict of `judge` (or the configured one, or `AshAgent.VerifyWith.AcceptanceJudge`)
+  on `criterion` over `evidence`: `verdict`, `low`, `reasons` and `cited`. Whatever the
+  judge does, the answer is one of `verdicts/0`; a judge that fails, raises or answers
+  outside the vocabulary is `insufficient`, with the reason.
+  """
+  @spec judge(module() | nil, map(), map(), keyword() | nil) :: map()
+  def judge(judge, criterion, evidence, judge_opts) do
+    judge = judge || config(:judge) || AshAgent.VerifyWith.AcceptanceJudge
+
+    judge.verify(criterion, evidence, judge_opts || [])
+    |> read()
+  rescue
+    error -> insufficient("the judge raised: #{Exception.message(error)}")
+  catch
+    kind, reason -> insufficient("the judge exited: #{inspect({kind, reason})}")
+  end
+
+  defp read({:ok, %{"verdict" => verdict} = v}) when is_binary(verdict) do
+    if verdict in @verdicts do
+      %{
+        "verdict" => verdict,
+        "low" => low?(verdict),
+        "reasons" => List.wrap(v["reasons"]),
+        "cited" => List.wrap(v["cited"])
+      }
+    else
+      insufficient("the judge returned an unknown verdict: #{inspect(verdict)}")
+    end
+  end
+
+  defp read({:ok, other}), do: insufficient("the judge returned no verdict: #{inspect(other)}")
+  defp read({:error, reason}), do: insufficient("the judge failed: #{describe(reason)}")
+  defp read(other), do: insufficient("the judge returned #{inspect(other)}")
+
+  defp insufficient(reason),
+    do: %{"verdict" => "insufficient", "low" => true, "reasons" => [reason], "cited" => []}
+
+  @doc false
+  @spec describe(term()) :: String.t()
+  def describe(%{__exception__: true} = error), do: Exception.message(error)
+  def describe(reason), do: inspect(reason)
+
+  @doc """
+  Hands `entry` to `recorder` (or the configured one; none records nothing), with
+  `source`: the action input, or for a tool result the run's tool context. A recorder
+  that raises or exits is logged and never fails what it records.
+  """
+  @spec record(module() | nil, map(), term()) :: :ok
+  def record(recorder, entry, source) do
+    case recorder || config(:recorder) do
+      nil -> :ok
+      recorder -> recorded(recorder, entry, source)
+    end
+  end
+
+  defp recorded(recorder, entry, source) do
+    recorder.record(entry, source)
+    :ok
+  rescue
+    error ->
+      Logger.warning("AshAgent.VerifyWith: the recorder raised: #{Exception.message(error)}")
+      :ok
+  catch
+    kind, reason ->
+      Logger.warning("AshAgent.VerifyWith: the recorder exited: #{inspect({kind, reason})}")
+      :ok
+  end
 end

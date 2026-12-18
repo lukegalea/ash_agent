@@ -48,6 +48,11 @@ end
 - `reconcile_with` names a `:read` or generic action on the same resource that finds out whether an outside effect
   happened.
 - `preconditions` name inputs of the action whose records must not change between approval and execution.
+- `result_checks` name deterministic checks (`AshAgent.ResultCheck`, a module or `{module, opts}`) every result of the
+  action passes before an agent run's model reads it. `verify_with` declares a verifier question judged over the result
+  after the checks pass (`question`, `against`, `on_low: :record | :flag | :reject`, `judge`, `judge_opts`,
+  `recorder`). Both run on in-loop reads and governed calls alike (`AshAgent.Run.ToolResult`), and both are part of the
+  target's digest: changing them is a new tool, as changing its schema is.
 
 ## Rules
 
@@ -59,5 +64,9 @@ end
    MCP's defaults (it writes, and asks first), never as harmless.
 4. Add `AshAgent.Effects.Domain` to every domain that exposes ash_ai tools. An exposed action without a declaration
    is a compile error when its resource uses `AshAgent.Effects`, and a compile warning otherwise.
-5. Spark reports these verifier errors as compile diagnostics, so build with `mix compile --warnings-as-errors` for
+5. A check that must hold before a model reads a result is a `result_check`, not a judge: a check that refuses,
+   raises or gives no ruling withholds the result, and the model reads only that it was withheld and why. Keep the
+   reason free of the result itself. A judge's low verdict withholds only with `on_low: :reject`; `:record` (the
+   default) and `:flag` pass the result.
+6. Spark reports these verifier errors as compile diagnostics, so build with `mix compile --warnings-as-errors` for
    them to fail the build.
