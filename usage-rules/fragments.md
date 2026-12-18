@@ -597,3 +597,7 @@ use Ash.Resource, domain: MyClinic.Execution, data_layer: AshPostgres.DataLayer,
 
 `AshAgent.Roles.instructions/1` gives plain-text instructions for the roles `:planner`, `:coder`, `:reviewer` and
 `:verifier`, with `{{variable}}` placeholders; `AshAgent.Roles.variables/1` lists what a run must supply.
+
+`mix ash_agent.install_execution --domain MyApp.Execution --repo MyApp.Repo [--base MyApp.Resource] [--table-prefix agent_]`
+writes the four resources into a host (Igniter; add `{:igniter, "~> 0.6", only: [:dev]}` to the host first). It leaves a module
+that exists alone, writes no policies and no migration: run `mix ash.codegen` after it and review the result.
