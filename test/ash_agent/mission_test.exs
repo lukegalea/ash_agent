@@ -74,6 +74,13 @@ defmodule AshAgent.MissionTest do
 
   defp text(step), do: Enum.map_join(step.parts, &(&1["text"] || &1[:text] || ""))
 
+  # What a node restart leaves: the run `running` under a lease nobody renews. The recover sweep
+  # queues it again once the lease is past.
+  defp restart!(run) do
+    run |> reload() |> Ash.Seed.update!(%{lease_expires_at: ~U[2026-01-01 00:00:00.000000Z]})
+    assert %{status: :queued} = Domain.recover_run!(reload(run), machinery())
+  end
+
   defp done_condition(settings),
     do: Application.put_env(:ash_agent, :test_done_condition, settings)
 
@@ -130,6 +137,51 @@ defmodule AshAgent.MissionTest do
       revised = Domain.revise_mission!(kept, %{max_tool_calls: 9}, actor: nurse)
       assert %{status: :draft, approval_digest: nil, approved_by: nil} = revised
       refute Approval.current?(revised)
+    end
+
+    test "changing the goal, the criteria lock or any meter of the envelope after approval invalidates it",
+         %{nurse: nurse} do
+      version = published!()
+
+      approved =
+        mission!(version, %{
+          max_prompt_tokens: 1_000,
+          max_output_tokens: 100,
+          max_tool_calls: 4,
+          deadline: 600
+        })
+        |> approved!(nurse)
+
+      changes = [
+        goal_item: %{goal_item: "SYNTHETIC-ITEM-2"},
+        goal_version: %{goal_version: 2},
+        criteria: %{criteria: [Map.put(@observed, "version", 2)]},
+        criteria_lock: %{criteria_lock: "lock-2"},
+        max_prompt_tokens: %{max_prompt_tokens: 2_000},
+        max_output_tokens: %{max_output_tokens: 200},
+        max_tool_calls: %{max_tool_calls: 5},
+        deadline: %{deadline: 1_200}
+      ]
+
+      # The control: the mission as approved starts a run.
+      assert start!(approved, nurse).mission_id == approved.id
+
+      Enum.reduce(changes, approved, fn {field, change}, approved ->
+        revised = Domain.revise_mission!(approved, change, actor: nurse)
+
+        assert %{status: :draft, approval_digest: nil, approved_by: nil} = revised,
+               "still approved after #{field} changed"
+
+        refute Approval.current?(revised)
+
+        assert {:error, error} =
+                 Domain.start_run(@agent, "SYNTHETIC", %{mission_id: revised.id}, actor: nurse)
+
+        assert Exception.message(error) =~ "not approved"
+
+        # Approved again, as revised, for the next change.
+        approved!(revised, nurse)
+      end)
     end
 
     test "the approval binds the write scope and the agent version", %{nurse: nurse} do
@@ -287,6 +339,39 @@ defmodule AshAgent.MissionTest do
       decided = Domain.decide_run!(waiting, :accept, %{note: "SYNTHETIC: fine"}, actor: nurse)
       assert decided.status == :completed
       assert decided.verdict["decision"]["decision"] == "accept"
+    end
+
+    test "a judge's review goes to a person even when every other criterion is met, never to the result",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
+
+      judge = fn verdict ->
+        fn criterion, _run, _mission, _opts ->
+          %{"id" => criterion["id"], "verdict" => verdict, "reasons" => ["SYNTHETIC"]}
+        end
+      end
+
+      version = published!()
+
+      start = fn ->
+        version
+        |> mission!(%{criteria: [@observed, @judged]})
+        |> approved!(nurse)
+        |> start!(nurse)
+      end
+
+      done_condition(judge: judge.("review"))
+      run = start.()
+      assert {:ok, :waiting} = step(run)
+      waiting = reload(run)
+      assert %{status: :waiting, blocked_on: :review, verdict: %{"verdict" => "review"}} = waiting
+      refute waiting.status == :completed
+
+      # The control: the same run with the judge's criterion met completes.
+      done_condition(judge: judge.("met"))
+      run = start.()
+      assert {:ok, :completed} = step(run)
+      assert %{verdict: %{"verdict" => "met"}} = reload(run)
     end
 
     test "a person may send a run under review back with a repair turn, or reject it",
@@ -637,6 +722,98 @@ defmodule AshAgent.MissionTest do
 
       assert by["type"] in ["person", :person]
       assert {:ok, :completed} = step(run)
+    end
+
+    test "a spent tool-calls meter parks the run, with no further model call", %{nurse: nurse} do
+      ScriptedModel.script!([
+        {:tools, [{"r1", "checks_in_run", %{"input" => %{}}}]},
+        {:text, ~s({"missing": 0})}
+      ])
+
+      run = published!() |> mission!(%{max_tool_calls: 1}) |> approved!(nurse) |> start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert %{tool_call_count: 1} = reload(run)
+
+      assert {:ok, :waiting} = step(run)
+      assert %{blocked_on: :limit, error_code: "envelope_tool_calls"} = parked = reload(run)
+      assert length(ScriptedModel.requests()) == 1
+
+      # The control: a person extends it, and the run finishes.
+      Domain.extend_run_envelope!(parked, %{tool_calls: 1}, actor: nurse)
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "a spent prompt-tokens meter parks the run, with no further model call",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, "many"}, {:text, ~s({"missing": 0})}])
+
+      run =
+        published!() |> mission!(%{max_prompt_tokens: 40}) |> approved!(nurse) |> start!(nurse)
+
+      # The answer does not cast: a repair turn, after a call that used the 40 there were.
+      assert {:ok, :queued} = step(run)
+      assert %{prompt_tokens_used: 40} = reload(run)
+
+      assert {:ok, :waiting} = step(run)
+      assert %{blocked_on: :limit, error_code: "envelope_prompt_tokens"} = parked = reload(run)
+      assert length(ScriptedModel.requests()) == 1
+
+      Domain.extend_run_envelope!(parked, %{prompt_tokens: 100}, actor: nurse)
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "a run past its mission's deadline makes no model call and ends as timed out",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      run = published!() |> mission!(%{deadline: 60}) |> approved!(nurse) |> start!(nurse)
+      assert DateTime.diff(run.deadline_at, DateTime.utc_now()) in 50..60
+
+      run |> reload() |> Ash.Seed.update!(%{deadline_at: ~U[2026-01-01 00:00:00.000000Z]})
+
+      assert {:ok, :failed} = step(run)
+      assert %{failure_class: :timeout, error_code: "deadline_passed"} = reload(run)
+      assert ScriptedModel.requests() == []
+    end
+
+    test "survives its worker dying mid-step: recovered, it finishes against the same approval",
+         %{nurse: nurse} do
+      on_exit(fn -> Application.delete_env(:ash_agent, :die_reading_in_run) end)
+
+      ScriptedModel.script!([
+        {:tools, [{"r1", "checks_in_run", %{"input" => %{}}}]},
+        {:die, :worker_killed},
+        {:text, ~s({"missing": 0})}
+      ])
+
+      mission = published!() |> mission!() |> approved!(nurse)
+      run = start!(mission, nurse)
+
+      # The worker dies in the read, after the model's turn is journaled.
+      Application.put_env(:ash_agent, :die_reading_in_run, true)
+      assert catch_exit(step(run)) == :worker_killed
+      assert [%{role: :assistant}] = steps(run)
+      restart!(run)
+
+      # And again during the next model call, after the read's result is journaled.
+      {pid, ref} = spawn_monitor(fn -> step(run) end)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :worker_killed}, 5_000
+      restart!(run)
+
+      assert {:ok, :completed} = step(run)
+      done = reload(run)
+
+      assert %{
+               mission_id: mission_id,
+               criteria_lock: "lock-1",
+               output: %{"value" => %{"missing" => 0}}
+             } =
+               done
+
+      assert mission_id == mission.id
+      assert %{"verdict" => "met", "criteria_lock" => "lock-1"} = done.verdict
+      assert done.approval_digest == mission.approval_digest
+      assert [:assistant, :tool, :assistant] = Enum.map(steps(run), & &1.role)
     end
   end
 
