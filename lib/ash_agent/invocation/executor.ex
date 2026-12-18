@@ -269,7 +269,7 @@ defmodule AshAgent.Invocation.Executor do
 
       outcome =
         try do
-          run_outside(target, args, target_opts)
+          watched(claimed, target, fn -> run_outside(target, args, target_opts) end)
         after
           LeaseRenewal.stop(renewal)
         end
@@ -306,6 +306,17 @@ defmodule AshAgent.Invocation.Executor do
           end
       end
     end
+  end
+
+  # The target runs under its write footprint: a write outside it is reported as telemetry
+  # (`AshAgent.Effects.Footprint.watch/4`) and goes ahead.
+  defp watched(claimed, target, fun) do
+    AshAgent.Effects.Footprint.watch(
+      target.resource,
+      target.action.name,
+      Info.footprint_machinery(claimed.__struct__),
+      fun
+    )
   end
 
   # An outside target that raises is recorded like an error once it started: its effect
@@ -362,7 +373,8 @@ defmodule AshAgent.Invocation.Executor do
     [claimed.__struct__, target.resource]
     |> Enum.uniq()
     |> Ash.transact(fn ->
-      with {:ok, value} <- Target.run(target, args, target_opts),
+      with {:ok, value} <-
+             watched(claimed, target, fn -> Target.run(target, args, target_opts) end),
            {action, input, outcome} = completion(value),
            {:ok, _done} <- complete_held(claimed, action, input, opts) do
         outcome

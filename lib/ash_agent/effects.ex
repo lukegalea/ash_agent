@@ -112,6 +112,18 @@ defmodule AshAgent.Effects do
         Inputs of the action that name records whose state must not change between approval and execution.
         """
       ],
+      edits: [
+        type:
+          {:list, {:tuple, [:atom, {:list, {:one_of, AshAgent.Effects.Effect.write_types()}}]}},
+        default: [],
+        doc: """
+        The write footprint beyond what `AshAgent.Effects.Footprint` derives: resources, each with the action
+        types (`:create`, `:update`, `:destroy`) the action may run on it, as in
+        `edits: [{MyClinic.Referral, [:update]}]`. Declare what change modules, hooks and generic action
+        implementations write through other actions. It describes the code; it is never a permission, and a
+        write outside it is reported, never refused.
+        """
+      ],
       result_checks: [
         type: {:list, {:or, [:atom, {:tuple, [:atom, :keyword_list]}]}},
         default: [],
@@ -202,6 +214,7 @@ defmodule AshAgent.Effects do
     * `approval: :four_eyes` names an `approver_role`, `approver_role` and `approval_expires_in` appear only
       with an approval, and `posture_floor?: true` appears only with `approval: :four_eyes`;
     * `reconcile_with` names a `:read` or generic action of the resource;
+    * `edits` names Ash resources that have an action of each type listed, each resource once;
     * `preconditions` name arguments or accepted attributes of the action.
 
   `AshAgent.Effects.Domain` checks, on a domain, that the actions it exposes as tools are declared.

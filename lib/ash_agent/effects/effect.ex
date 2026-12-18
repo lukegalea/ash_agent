@@ -16,6 +16,7 @@ defmodule AshAgent.Effects.Effect do
   @kinds [:read, :edit, :delete, :move, :search, :execute, :think, :fetch, :switch_mode, :other]
   @approvals [:none, :confirm, :four_eyes]
   @intents [:inspect, :propose, :approve, :test, :execute]
+  @write_types [:create, :update, :destroy]
 
   defstruct [
     :name,
@@ -25,6 +26,7 @@ defmodule AshAgent.Effects.Effect do
     :intent,
     :reconcile_with,
     :verify_with,
+    edits: [],
     read_only?: false,
     destructive?: true,
     idempotent?: false,
@@ -65,10 +67,13 @@ defmodule AshAgent.Effects.Effect do
           preconditions: [atom()],
           result_checks: [module() | {module(), keyword()}],
           verify_with: keyword() | nil,
+          edits: [{module(), [:create | :update | :destroy]}],
           __identifier__: term(),
           __spark_metadata__: Spark.Dsl.Entity.spark_meta()
         }
 
+  @doc false
+  def write_types, do: @write_types
   @doc false
   def kinds, do: @kinds
   @doc false
@@ -80,7 +85,7 @@ defmodule AshAgent.Effects.Effect do
   The declaration as a map with string keys and string values, in a fixed shape:
   what a host stores as a snapshot of the declaration or feeds to a digest.
   Absent options are `nil`; `approval_expires_in` becomes a map of unit to count.
-  `result_checks` (each check's name) and `verify_with` (its question, id, version,
+  `edits` (each resource's name with the sorted action types), `result_checks` (each check's name) and `verify_with` (its question, id, version,
   against, on_low and judge) are written only when declared, like `posture_floor`; the
   judge's options and the recorder are the host's wiring and are left out.
   """
@@ -101,6 +106,7 @@ defmodule AshAgent.Effects.Effect do
       "preconditions" => Enum.map(effect.preconditions, &Atom.to_string/1)
     }
     |> floor(effect)
+    |> edits(effect)
     |> result_checks(effect)
     |> verify_with(effect)
   end
@@ -116,6 +122,24 @@ defmodule AshAgent.Effects.Effect do
   # before floors existed, and approvals in flight when a host upgrades still bind.
   defp floor(map, %{posture_floor?: true}), do: Map.put(map, "posture_floor", true)
   defp floor(map, _effect), do: map
+
+  # The declared write footprint, only when declared, so a declaration without one keeps its
+  # digest. Sorted, so the order it is written in does not change the digest.
+  defp edits(map, %{edits: []}), do: map
+
+  defp edits(map, %{edits: edits}) do
+    declared =
+      edits
+      |> Enum.map(fn {resource, types} ->
+        %{
+          "resource" => inspect(resource),
+          "types" => types |> Enum.uniq() |> Enum.sort() |> Enum.map(&Atom.to_string/1)
+        }
+      end)
+      |> Enum.sort_by(& &1["resource"])
+
+    Map.put(map, "edits", declared)
+  end
 
   # Checks and a verifier question change what a model reads of the action's results, so
   # they are part of the digest; like the floor, only when declared.
