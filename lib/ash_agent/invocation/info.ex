@@ -27,6 +27,11 @@ defmodule AshAgent.Invocation.Info do
   @spec run(Ash.Resource.t() | Spark.Dsl.t()) :: Ash.Resource.t() | nil
   def run(resource), do: Spark.Dsl.Extension.get_opt(resource, [:invocation], :run)
 
+  @doc "The resources the host's machinery writes in any action, which a footprint report leaves out."
+  @spec footprint_machinery(Ash.Resource.t() | Spark.Dsl.t()) :: [module()]
+  def footprint_machinery(resource),
+    do: Spark.Dsl.Extension.get_opt(resource, [:invocation], :footprint_machinery, [])
+
   @doc "How many claims a row gets before a transient failure is final."
   @spec max_attempts(Ash.Resource.t() | Spark.Dsl.t()) :: pos_integer()
   def max_attempts(resource),

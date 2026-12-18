@@ -39,6 +39,7 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
       approval(effect),
       posture_floor(effect),
       reconcile_with(effect, dsl),
+      edits(effect),
       preconditions(effect, action)
     ]
     |> List.flatten()
@@ -87,6 +88,37 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
         "declares #{inspect(effect.name)} reconcile_with: #{inspect(name)}, a #{inspect(type)} action. " <>
           "Reconciliation reads, so it must be a :read or generic action."
     end
+  end
+
+  defp edits(%Effect{edits: edits} = effect) do
+    duplicates =
+      for {resource, [_, _ | _]} <- Enum.group_by(edits, &elem(&1, 0)),
+          do: "declares #{inspect(effect.name)} edits for #{inspect(resource)} more than once"
+
+    duplicates ++ Enum.flat_map(edits, &edit(effect, &1))
+  end
+
+  defp edit(effect, {resource, types}) do
+    cond do
+      not resource?(resource) ->
+        [
+          "declares #{inspect(effect.name)} edits for #{inspect(resource)}, which is not an Ash resource"
+        ]
+
+      types == [] ->
+        ["declares #{inspect(effect.name)} edits for #{inspect(resource)} with no action type"]
+
+      true ->
+        for type <- types,
+            not Enum.any?(Ash.Resource.Info.actions(resource), &(&1.type == type)),
+            do:
+              "declares #{inspect(effect.name)} edits #{inspect(type)} on #{inspect(resource)}, " <>
+                "which has no #{inspect(type)} action"
+    end
+  end
+
+  defp resource?(module) do
+    Code.ensure_compiled(module) == {:module, module} and Ash.Resource.Info.resource?(module)
   end
 
   defp preconditions(effect, action) do

@@ -53,6 +53,11 @@ end
   after the checks pass (`question`, `against`, `on_low: :record | :flag | :reject`, `judge`, `judge_opts`,
   `recorder`). Both run on in-loop reads and governed calls alike (`AshAgent.Run.ToolResult`), and both are part of the
   target's digest: changing them is a new tool, as changing its schema is.
+- `edits` lists the resources the action may write through other actions, each with the action types it may run on
+  it: `edits: [{MyClinic.Referral, [:update]}]`. The footprint already holds the action's own resource and type and
+  what its `manage_relationship` changes can write (`AshAgent.Effects.Footprint.derive/2`); declare what change
+  modules, hooks, generic action implementations and inline signal listeners write. It is part of the target's digest
+  only when declared. It describes code: a write outside it is reported, never refused.
 
 ## Rules
 
@@ -70,3 +75,9 @@ end
    default) and `:flag` pass the result.
 6. Spark reports these verifier errors as compile diagnostics, so build with `mix compile --warnings-as-errors` for
    them to fail the build.
+6. Run a governed action under `AshAgent.Effects.Footprint.assert_within!/5` in its test, passing the host's own
+   audit and lineage resources as `machinery:`. The invocation executor emits `[:ash_agent, :footprint, :undeclared]`
+   (measurements `%{count: 1}`; metadata `target`, `resource`, `action_type`, never a value) for a write outside the
+   footprint, and lets it go ahead. List the host's machinery resources once, in the `invocation` section's
+   `footprint_machinery`. Writes made in another process, through a raw `Repo` call or by a database trigger are not
+   seen.

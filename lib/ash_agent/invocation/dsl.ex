@@ -50,6 +50,15 @@ defmodule AshAgent.Invocation.Dsl do
         `fixtures` rather than run. Without it, every row is live.
         """
       ],
+      footprint_machinery: [
+        type: {:list, :atom},
+        default: [],
+        doc: """
+        Resources the host's own machinery writes through Ash during any action (its audit log, its lineage
+        store). A write to one is never reported as outside a target's write footprint
+        (`AshAgent.Effects.Footprint`).
+        """
+      ],
       max_attempts: [
         type: :pos_integer,
         default: 3,

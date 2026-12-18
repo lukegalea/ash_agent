@@ -228,6 +228,24 @@ defmodule AshAgent.InvocationTest do
       assert invoke!(nurse, @record, args(2)).delegation == nil
     end
 
+    test "a target inside its write footprint reports no undeclared write", %{nurse: nurse} do
+      id = {__MODULE__, make_ref()}
+      parent = self()
+
+      :telemetry.attach(
+        id,
+        [:ash_agent, :footprint, :undeclared],
+        fn _event, _measurements, metadata, _config -> send(parent, {:undeclared, metadata}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      row = invoke!(automation(nurse), @record, args(9))
+      assert :succeeded = Domain.execute_invocation!(%{"id" => row.id}, machinery())
+      refute_received {:undeclared, _}
+    end
+
     test "the same key for another person, or another agent, is a conflict, not their row",
          %{nurse: nurse, lead: lead} do
       key = key()
