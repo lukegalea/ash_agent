@@ -15,7 +15,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 Nothing has been released yet.
 
 - Added the `AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint` and `AshAgent.Objection` fragments, and `AshAgent.Roles`: instructions for the planner, coder, reviewer and verifier roles, with their variables.
-- Added `mix ash_agent.install_execution`, an Igniter task that writes those four resources into a host on the host's own base. `igniter` and `sourceror` are now optional dependencies.
+- Added `AshAgent.Install.execution_resources/2`, an Igniter helper a host's own task calls to write those four resources on the host's own base. `igniter` and `sourceror` are now optional dependencies.
 
 Requires Elixir 1.20 or later.
 

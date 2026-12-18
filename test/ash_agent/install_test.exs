@@ -1,19 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Luke Galea
 # SPDX-License-Identifier: MIT
 
-defmodule AshAgent.InstallExecutionTest do
+defmodule AshAgent.InstallTest do
   use ExUnit.Case, async: true
 
   import Igniter.Test
+
+  @opts [domain: Demo.Execution, repo: Demo.Repo, base: Demo.Resource]
+
+  defp install(opts), do: AshAgent.Install.execution_resources(test_project(), opts)
 
   defp content(igniter, path) do
     igniter.rewrite |> Rewrite.source!(path) |> Rewrite.Source.get(:content)
   end
 
-  @args ["--domain", "Demo.Execution", "--repo", "Demo.Repo", "--base", "Demo.Resource"]
-
   test "writes the four resources on the host's base" do
-    igniter = test_project() |> Igniter.compose_task("ash_agent.install_execution", @args)
+    igniter = install(@opts)
 
     for {file, fragment, table} <- [
           {"workspace", "AshAgent.Workspace", "agent_workspaces"},
@@ -30,35 +32,29 @@ defmodule AshAgent.InstallExecutionTest do
   end
 
   test "the table prefix is a choice" do
-    igniter =
-      Igniter.compose_task(
-        test_project(),
-        "ash_agent.install_execution",
-        @args ++ ["--table-prefix", "exec_agent_"]
-      )
+    igniter = install(@opts ++ [table_prefix: "exec_agent_"])
 
     assert content(igniter, "lib/demo/execution/workspace.ex") =~
              ~s[table("exec_agent_workspaces")]
   end
 
   test "without a base the resource is a plain Ash resource" do
-    igniter =
-      Igniter.compose_task(test_project(), "ash_agent.install_execution", [
-        "--domain",
-        "Demo.Execution",
-        "--repo",
-        "Demo.Repo"
-      ])
+    igniter = install(domain: Demo.Execution, repo: Demo.Repo)
 
     assert content(igniter, "lib/demo/execution/objection.ex") =~
              "data_layer: AshPostgres.DataLayer"
   end
 
-  test "the generated source compiles to a resource with the fragment's actions" do
+  test "the package defines no mix task for it" do
+    {:ok, modules} = :application.get_key(:ash_agent, :modules)
+    refute Enum.any?(modules, &String.starts_with?(Atom.to_string(&1), "Elixir.Mix.Tasks."))
+  end
+
+  test "the generated source parses" do
     source =
-      Mix.Tasks.AshAgent.InstallExecution.resource_source(
-        AshAgent.Test.Domain,
-        AshAgent.Test.Repo,
+      AshAgent.Install.resource_source(
+        Demo.Execution,
+        Demo.Repo,
         nil,
         AshAgent.Objection,
         "x_objections"
