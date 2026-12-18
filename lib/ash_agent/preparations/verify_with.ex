@@ -32,10 +32,7 @@ defmodule AshAgent.Preparations.VerifyWith do
 
   use Ash.Resource.Preparation
 
-  require Logger
-
   alias AshAgent.VerifyWith
-  alias AshAgent.VerifyWith.AcceptanceJudge
 
   @impl true
   def supports(_opts), do: [Ash.ActionInput]
@@ -71,7 +68,7 @@ defmodule AshAgent.Preparations.VerifyWith do
     started = System.monotonic_time()
     resource = input.resource
     action = input.action.name
-    criterion = criterion(resource, action, opts)
+    criterion = VerifyWith.criterion(resource, action, opts)
 
     evidence = %{
       "result" => result,
@@ -83,11 +80,11 @@ defmodule AshAgent.Preparations.VerifyWith do
 
     entry =
       criterion
-      |> Map.merge(judge(opts, criterion, evidence))
+      |> Map.merge(VerifyWith.judge(opts[:judge], criterion, evidence, opts[:judge_opts]))
       |> Map.merge(%{
         "resource" => inspect(resource),
         "action" => to_string(action),
-        "subject" => subject_digest(evidence),
+        "subject" => VerifyWith.subject_digest(evidence),
         "lineage" => AshAgent.Lineage.from_context(input.context)
       })
 
@@ -99,62 +96,9 @@ defmodule AshAgent.Preparations.VerifyWith do
       %{entry: entry, resource: resource, action: action}
     )
 
-    record(opts[:recorder] || VerifyWith.config(:recorder), entry, input)
+    VerifyWith.record(opts[:recorder], entry, input)
     result
   end
-
-  defp criterion(resource, action, opts) do
-    %{
-      "id" => opts[:id] || "#{inspect(resource)}.#{action}.verify",
-      "version" => opts[:version],
-      "question" => opts[:question]
-    }
-  end
-
-  # What was judged, as digests of the request the claim was judged against and the result
-  # it judged. A recorder keyed on the criterion alone cannot tell two runs apart; a
-  # recorder keyed on this cannot confuse them.
-  defp subject_digest(evidence) do
-    digest = fn value ->
-      :crypto.hash(:sha256, :erlang.term_to_binary(value)) |> Base.encode16(case: :lower)
-    end
-
-    %{"request" => digest.(evidence["request"]), "result" => digest.(evidence["result"])}
-  end
-
-  defp judge(opts, criterion, evidence) do
-    judge = opts[:judge] || VerifyWith.config(:judge) || AcceptanceJudge
-
-    judge.verify(criterion, evidence, opts[:judge_opts])
-    |> read()
-  rescue
-    error -> insufficient("the judge raised: #{Exception.message(error)}")
-  catch
-    kind, reason -> insufficient("the judge exited: #{inspect({kind, reason})}")
-  end
-
-  defp read({:ok, %{"verdict" => verdict} = v}) when is_binary(verdict) do
-    if verdict in VerifyWith.verdicts() do
-      %{
-        "verdict" => verdict,
-        "low" => VerifyWith.low?(verdict),
-        "reasons" => List.wrap(v["reasons"]),
-        "cited" => List.wrap(v["cited"])
-      }
-    else
-      insufficient("the judge returned an unknown verdict: #{inspect(verdict)}")
-    end
-  end
-
-  defp read({:ok, other}), do: insufficient("the judge returned no verdict: #{inspect(other)}")
-  defp read({:error, reason}), do: insufficient("the judge failed: #{describe(reason)}")
-  defp read(other), do: insufficient("the judge returned #{inspect(other)}")
-
-  defp describe(%{__exception__: true} = error), do: Exception.message(error)
-  defp describe(reason), do: inspect(reason)
-
-  defp insufficient(reason),
-    do: %{"verdict" => "insufficient", "low" => true, "reasons" => [reason], "cited" => []}
 
   defp on_low(_on_low, %{"low" => false} = entry, result, _input, _context), do: {result, entry}
   defp on_low(:record, entry, result, _input, _context), do: {result, entry}
@@ -202,27 +146,12 @@ defmodule AshAgent.Preparations.VerifyWith do
       |> case do
         :ok -> "ok"
         {:ok, _} -> "ok"
-        {:error, error} -> "failed: #{describe(error)}"
+        {:error, error} -> "failed: #{VerifyWith.describe(error)}"
       end
     else
       "failed: #{inspect(input.resource)} has no action #{inspect(action)}"
     end
   rescue
     error -> "failed: #{Exception.message(error)}"
-  end
-
-  defp record(nil, _entry, _input), do: :ok
-
-  defp record(recorder, entry, input) do
-    recorder.record(entry, input)
-    :ok
-  rescue
-    error ->
-      Logger.warning("AshAgent.VerifyWith: the recorder raised: #{Exception.message(error)}")
-      :ok
-  catch
-    kind, reason ->
-      Logger.warning("AshAgent.VerifyWith: the recorder exited: #{inspect({kind, reason})}")
-      :ok
   end
 end

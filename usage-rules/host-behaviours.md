@@ -183,11 +183,13 @@ invocation, or only the run for a direct governed read, and is `nil` outside an 
 
 ```elixir
 @callback verify(criterion, evidence, opts) :: {:ok, %{"verdict" => v, "reasons" => [..], "cited" => [..]}} | {:error, term}
-@callback record(entry, Ash.ActionInput.t()) :: any
+@callback record(entry, source) :: any   # source: the Ash.ActionInput, or %{actor, tenant, context} for a tool result
 ```
 
 1. Declare a verifier on the action with `prepare {AshAgent.Preparations.VerifyWith, question: ..., against: [...]}`,
-   not in the action's `run`: it must see the result after the action succeeded.
+   not in the action's `run`: it must see the result after the action succeeded. To judge a tool's result before an
+   agent run's model reads it, declare `verify_with` in the action's effects declaration instead
+   (`AshAgent.Run.ToolResult`).
 2. A judge answers only with the four verdicts. Never return `met` for an answer you could not check: unknown is
    `insufficient`.
 3. Keep the verifier advisory unless a person or a deterministic check owns the consequence: route low verdicts to a

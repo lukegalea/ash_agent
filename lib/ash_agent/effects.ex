@@ -111,6 +111,50 @@ defmodule AshAgent.Effects do
         doc: """
         Inputs of the action that name records whose state must not change between approval and execution.
         """
+      ],
+      result_checks: [
+        type: {:list, {:or, [:atom, {:tuple, [:atom, :keyword_list]}]}},
+        default: [],
+        doc: """
+        Deterministic checks (`AshAgent.ResultCheck`, a module or `{module, opts}`) every result of this action
+        passes before an agent run's model reads it. A check that refuses, raises or gives no ruling withholds the
+        result, and the model reads why instead (`AshAgent.Run.ToolResult`).
+        """
+      ],
+      verify_with: [
+        type: :keyword_list,
+        keys: [
+          question: [type: :string, required: true, doc: "The claim the result must support."],
+          id: [type: :string, doc: "The criterion id. Default `<resource>.<action>.verify`."],
+          version: [type: :pos_integer, default: 1, doc: "The criterion version."],
+          against: [
+            type: {:list, :atom},
+            default: [],
+            doc: "Inputs of the call the claim is judged against."
+          ],
+          on_low: [
+            type: {:one_of, [:record, :reject, :flag]},
+            default: :record,
+            doc: """
+            What a verdict other than `met` does: `:record` passes the result; `:flag` shows the verdict beside it;
+            `:reject` withholds it.
+            """
+          ],
+          judge: [
+            type: :atom,
+            doc:
+              "An `AshAgent.VerifyWith.Judge`. Default from config, else `AshAgent.VerifyWith.AcceptanceJudge`."
+          ],
+          judge_opts: [type: :keyword_list, default: [], doc: "Passed to the judge."],
+          recorder: [
+            type: :atom,
+            doc: "An `AshAgent.VerifyWith.Recorder`. Default from config, else none."
+          ]
+        ],
+        doc: """
+        A verifier question (`AshAgent.VerifyWith`) judged over every result of this action, after its result checks
+        pass and before an agent run's model reads it (`AshAgent.Run.ToolResult`).
+        """
       ]
     ]
   }

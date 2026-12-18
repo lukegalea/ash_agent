@@ -29,6 +29,11 @@ defmodule AshAgent.Test.CredentialCheck do
       update and a generic action that run only through their own invocation.
     * `:archive` is declared nowhere, so it cannot be invoked.
 
+  `:screened`, `:judged`, `:flagged` and `:recorded` are the same read, and
+  `:board_status` a governed lookup, whose results are checked before a model reads them:
+  by a result check, or by a verifier question that withholds, flags or only records a
+  low verdict.
+
   `:read` is declared read-only and writes nowhere outside, so an agent run reads checks
   inside its tool loop. `:in_run` is the same read, answering only inside a run (the
   run's id in the action context), as a host's read that guards what reaches a model
@@ -69,6 +74,62 @@ defmodule AshAgent.Test.CredentialCheck do
       idempotent?: true,
       open_world?: false,
       intent: :inspect
+
+    action :screened,
+      kind: :read,
+      read_only?: true,
+      destructive?: false,
+      idempotent?: true,
+      open_world?: false,
+      intent: :inspect,
+      result_checks: [AshAgent.Test.ResultChecks.NoWithheld]
+
+    action :judged,
+      kind: :read,
+      read_only?: true,
+      destructive?: false,
+      idempotent?: true,
+      open_world?: false,
+      intent: :inspect,
+      verify_with: [
+        question: "Every check listed is about the clinician asked about.",
+        against: [:about],
+        on_low: :reject,
+        judge: AshAgent.Test.ResultChecks.Judge
+      ]
+
+    action :flagged,
+      kind: :read,
+      read_only?: true,
+      destructive?: false,
+      idempotent?: true,
+      open_world?: false,
+      intent: :inspect,
+      verify_with: [
+        question: "The checks listed are current.",
+        on_low: :flag,
+        judge: AshAgent.Test.ResultChecks.Judge
+      ]
+
+    action :recorded,
+      kind: :read,
+      read_only?: true,
+      destructive?: false,
+      idempotent?: true,
+      open_world?: false,
+      intent: :inspect,
+      verify_with: [
+        question: "The checks listed are current.",
+        judge: AshAgent.Test.ResultChecks.Judge,
+        recorder: AshAgent.Test.ResultChecks.Recorder
+      ]
+
+    action :board_status,
+      kind: :fetch,
+      destructive?: false,
+      idempotent?: true,
+      intent: :inspect,
+      result_checks: [AshAgent.Test.ResultChecks.NoWithheld]
 
     action :record,
       kind: :edit,
@@ -159,6 +220,37 @@ defmodule AshAgent.Test.CredentialCheck do
           _outside_a_run ->
             Ash.Query.add_error(query, "checks are read here only inside an agent run")
         end
+      end
+    end
+
+    # Reads whose results are checked before the model reads them (the effects above).
+    # Set `config :ash_agent, :die_reading_screened, true` and the next `:screened` read
+    # exits the process reading, as `:in_run` does.
+    read :screened do
+      prepare fn query, _context ->
+        # Only a read with a run in its context: offering the tool asks `Ash.can?` first.
+        if match?(%{ash_agent: %{run_id: _}}, query.context) and
+             Application.get_env(:ash_agent, :die_reading_screened) do
+          Application.delete_env(:ash_agent, :die_reading_screened)
+          exit(:worker_killed)
+        end
+
+        query
+      end
+    end
+
+    read :judged do
+      argument :about, :string
+    end
+
+    read :flagged
+    read :recorded
+
+    action :board_status, :map do
+      argument :licence_number, :string, allow_nil?: false
+
+      run fn input, _context ->
+        {:ok, %{"licence_number" => input.arguments.licence_number, "status" => "listed"}}
       end
     end
 
