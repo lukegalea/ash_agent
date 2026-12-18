@@ -124,6 +124,15 @@ Requires Elixir 1.20 or later.
 
 ### Additions:
 
+- A tool's result is checked before a run's model reads it, as its target's effects declaration says:
+  `result_checks` (deterministic `AshAgent.ResultCheck`s) and `verify_with` (a verifier question, with
+  `on_low: :record | :flag | :reject`). A check that refuses, raises or gives no ruling withholds the result, and the
+  model reads that it was withheld, by which check and why; a judge that fails is `insufficient` and never passes. It
+  applies to in-loop reads and governed calls alike (`AshAgent.Run.ToolResult`). The checked result is what the run
+  journals, so a replayed conversation reads it and does not check it again, and a read run again after its worker died
+  is checked like the first. Both options are part of the target's digest when declared; a declaration without them
+  hashes as before. `AshAgent.VerifyWith.Recorder.record/2` may now receive the run's tool context in place of an
+  action input. No migration.
 - A person's review of one criterion of a mission: `AshAgent.Mission.CriterionReview`, a fragment for the record, and
   `AshAgent.Mission.Review`, its rules as pure functions. A criterion is accepted, or waived with a written reason. Accept
   only a `met` criterion or one that waits for a person (`review`), which then counts as met; waive only one that is not
