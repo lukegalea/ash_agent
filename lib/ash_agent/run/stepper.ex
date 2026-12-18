@@ -25,7 +25,8 @@ defmodule AshAgent.Run.Stepper do
        can act on; an open one makes the run wait; a missing one (the worker died
        before it was requested) is requested now, and the run waits. An in-loop read is
        run again, as the executing actor and with the context the loop gives its tools.
-       Results are recorded as steps under the fence.
+       Results are recorded as steps under the fence, each checked first against its
+       target's declaration (`AshAgent.Run.ToolResult`).
     4. **Model call**, with no transaction open. What is left of the token budget is
        held for it first (`AshAgent.Run.Budget.reserve/2`); when nothing is, the run
        waits on its budget (`"token_budget"`) and no call is made. Then
@@ -86,7 +87,7 @@ defmodule AshAgent.Run.Stepper do
   alias AshAgent.Delegation.{Child, Report}
   alias AshAgent.Invocation.Failure
   alias AshAgent.Mission.{Authority, Scope, Verdict}
-  alias AshAgent.Run.{Budget, Info, Journal, Output, Toolset}
+  alias AshAgent.Run.{Budget, Info, Journal, Output, ToolResult, Toolset}
 
   @outcomes [
     :completed,
@@ -297,7 +298,8 @@ defmodule AshAgent.Run.Stepper do
           %{status: status} = row when status in @final_invocation ->
             case Child.outcome(run, row, opts) do
               nil ->
-                acc |> add_result(id, content(row, opts)) |> taint(row)
+                content = content(row, tool, tool_context(run, actor, opts), opts)
+                acc |> add_result(id, content) |> taint(row)
 
               {envelope, tainted?} ->
                 acc = add_result(acc, id, Jason.encode!(envelope))
@@ -367,8 +369,18 @@ defmodule AshAgent.Run.Stepper do
   # (its own pre-check, or a business rule of its target) says what would fix it — its code
   # and each error — read as the host seals it (`Journal.value/3`), like a result. Every other
   # refusal keeps its one-line reason.
-  defp content(%{status: :succeeded} = row, opts),
-    do: Jason.encode!(Journal.value(row, :result, opts) || %{})
+  # A result is checked against the target's declaration (`AshAgent.Run.ToolResult`) as it is
+  # answered; the answer is what the step journals, so it is checked once.
+  defp content(%{status: :succeeded} = row, tool, context, opts) do
+    content = Jason.encode!(Journal.value(row, :result, opts) || %{})
+
+    case ToolResult.screen(tool, Journal.value(row, :args, opts), content, context) do
+      {:ok, content} -> content
+      {:error, withheld} -> withheld
+    end
+  end
+
+  defp content(row, _tool, _context, opts), do: content(row, opts)
 
   defp content(%{status: status} = row, opts) when status in [:rejected, :failed] do
     case Journal.value(row, :rejection_details, opts) do
