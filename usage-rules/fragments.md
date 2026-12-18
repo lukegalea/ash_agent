@@ -573,3 +573,27 @@ end
 | Tenancy and ownership | A mission is its tenant's; its runs read it as their starter |
 | Policies | Who may define, approve (people only, and which people), revise, retire (`count_run` is the package's own write and needs no one's access); who may `decide` a run under review and `extend_envelope` |
 | A done-condition | Evidence the rows do not hold (code checks, the files changed), the journeys a change touches, a judge, and the self-check prompt |
+
+## `AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint` and `AshAgent.Objection`
+
+Four fragments for work an agent does in an isolated checkout. Each goes on a resource built from your own base, like
+the others, with its own table and `postgres` block.
+
+```elixir
+use Ash.Resource, domain: MyClinic.Execution, data_layer: AshPostgres.DataLayer, fragments: [AshAgent.Workspace]
+```
+
+1. `Workspace` records a checkout and its lease: `provision`, `mark_ready`, `mark_failed`, `tear_down`. It does not make
+   or remove the checkout; your code does, and calls the action to say so. A torn-down workspace never becomes ready
+   again.
+2. `ToolCall` is the journal of a run's tool calls, one row per call, numbered by `seq`, append-only. `args` and
+   `result` are sensitive; seal them if you encrypt at rest. It sits beside `AshAgent.Step`, which holds the
+   conversation.
+3. `Checkpoint` is a numbered, append-only row with a `kind` (`:progress`, `:restart`, `:resume`, `:completion`) and
+   seven free-form fields that say where a run stood. A restart is a `:restart` checkpoint, so count those.
+4. `Objection` is what a gate raised: `:nudge` (go on) or `:block`. `heed` and `override` resolve it, once; an override
+   needs `resolution_note`. Who may override is your policy.
+5. None of the four declares tenancy, ownership, policies or relationships.
+
+`AshAgent.Roles.instructions/1` gives plain-text instructions for the roles `:planner`, `:coder`, `:reviewer` and
+`:verifier`, with `{{variable}}` placeholders; `AshAgent.Roles.variables/1` lists what a run must supply.

@@ -14,6 +14,8 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Nothing has been released yet.
 
+- Added the `AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint` and `AshAgent.Objection` fragments, and `AshAgent.Roles`: instructions for the planner, coder, reviewer and verifier roles, with their variables.
+
 Requires Elixir 1.20 or later.
 
 ### Breaking changes:

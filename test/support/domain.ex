@@ -93,6 +93,31 @@ defmodule AshAgent.Test.Domain do
       define :list_criterion_reviews, action: :read
     end
 
+    resource AshAgent.Test.Workspace do
+      define :provision_workspace, action: :provision
+      define :ready_workspace, action: :mark_ready
+      define :fail_workspace, action: :mark_failed
+      define :tear_down_workspace, action: :tear_down
+      define :list_workspaces, action: :read
+    end
+
+    resource AshAgent.Test.ToolCall do
+      define :record_tool_call, action: :record
+      define :list_tool_calls, action: :read
+    end
+
+    resource AshAgent.Test.Checkpoint do
+      define :record_checkpoint, action: :record
+      define :list_checkpoints, action: :read
+    end
+
+    resource AshAgent.Test.Objection do
+      define :raise_objection, action: :raise_objection
+      define :heed_objection, action: :heed
+      define :override_objection, action: :override
+      define :list_objections, action: :read
+    end
+
     resource AshAgent.Test.Step do
       define :list_steps, action: :read
     end
