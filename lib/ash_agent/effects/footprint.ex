@@ -171,7 +171,12 @@ defmodule AshAgent.Effects.Footprint do
       resource = metadata[:resource] || resolve(config.resources, domain, metadata)
 
       if resource do
-        write = %{resource: resource, action: metadata[:action], type: type(event)}
+        write = %{
+          resource: resource,
+          action: metadata[:action],
+          type: type(resource, metadata[:action], event)
+        }
+
         send(config.owner, {config.ref, write})
       end
     end
@@ -232,6 +237,15 @@ defmodule AshAgent.Effects.Footprint do
 
   defp resolve(resources, domain, metadata),
     do: Map.get(resources, {domain, metadata[:resource_short_name]})
+
+  # The action's own type when it can be read: a soft-deleting destroy that runs as a bulk
+  # update emits an update event, and it is still a destroy.
+  defp type(resource, action_name, event) do
+    case action_name && Ash.Resource.Info.action(resource, action_name) do
+      %{type: type} when type in [:create, :update, :destroy] -> type
+      _other -> type(event)
+    end
+  end
 
   defp type(event) when event in [:create, :bulk_create], do: :create
   defp type(event) when event in [:update, :bulk_update], do: :update
