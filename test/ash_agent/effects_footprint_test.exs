@@ -172,15 +172,18 @@ defmodule AshAgent.EffectsFootprintTest do
     end
 
     test "a function that raises still detaches, and its error is raised on" do
+      before = footprint_handler_ids()
+
       assert_raise RuntimeError, "boom", fn ->
         Footprint.observe(@domains, fn -> raise "boom" end)
       end
 
-      assert Enum.all?(
-               :telemetry.list_handlers([:ash]),
-               &(not match?({Footprint, _}, &1.id))
-             )
+      assert footprint_handler_ids() -- before == []
     end
+  end
+
+  defp footprint_handler_ids do
+    for %{id: {Footprint, _} = id} <- :telemetry.list_handlers([:ash]), do: id
   end
 
   describe "checking a footprint" do
