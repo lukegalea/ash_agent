@@ -157,6 +157,20 @@ defmodule AshAgent.EffectsFootprintTest do
       assert {Order, :update} in Enum.map(writes, &{&1.resource, &1.type})
     end
 
+    test "a destroy that runs as a bulk update is still listed as a destroy" do
+      ref = make_ref()
+      config = %{owner: self(), ref: ref, resources: %{}}
+
+      Footprint.handle_event(
+        [:ash, :ash_agent_test_footprint, :bulk_update, :start],
+        %{},
+        %{resource: Line, action: :destroy},
+        config
+      )
+
+      assert_received {^ref, %{resource: Line, action: :destroy, type: :destroy}}
+    end
+
     test "a function that raises still detaches, and its error is raised on" do
       assert_raise RuntimeError, "boom", fn ->
         Footprint.observe(@domains, fn -> raise "boom" end)
