@@ -87,6 +87,12 @@ CI runs `mix format --check-formatted`, `mix credo --strict`, `mix compile --war
 Postgres 16, `mix ash.codegen --check`, `mix dialyzer`, `mix docs`, the boundary check and its self-test, the
 dependency audits and a REUSE check.
 
+Run `bin/install-hooks` once per clone. Git then runs `.githooks/pre-push` before every push: it
+runs `scripts/pre-ci --only push`, the static checks CI runs (compile with warnings as errors in
+test and dev, format, Credo, unused dependencies, `mix ash.codegen --check` and the boundary check),
+inside the project's devenv shell when devenv is installed. CI runs each static job from the same
+script, so the hook and CI check the same list.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
