@@ -27,6 +27,8 @@ defmodule AshAgent.Test.CredentialCheck do
       approves, within a day: an approval bound to a subject.
     * `:restrict` and `:page_board` are governed (`AshAgent.Validations.Governed`): an
       update and a generic action that run only through their own invocation.
+    * `:grant_access` changes who may do what (`changes_access?: true`), and `:rebuild_index`
+      is a migration (`migration?: true`, confirmed by a person).
     * `:archive` is declared nowhere, so it cannot be invoked.
 
   `:screened`, `:judged`, `:flagged` and `:recorded` are the same read, and
@@ -191,6 +193,21 @@ defmodule AshAgent.Test.CredentialCheck do
 
     action :page_board, kind: :execute, destructive?: false, intent: :execute
 
+    action :grant_access,
+      kind: :edit,
+      destructive?: false,
+      open_world?: false,
+      changes_access?: true,
+      intent: :execute
+
+    action :rebuild_index,
+      kind: :execute,
+      destructive?: false,
+      open_world?: false,
+      migration?: true,
+      approval: :confirm,
+      intent: :execute
+
     action :suspend,
       kind: :edit,
       destructive?: false,
@@ -292,6 +309,16 @@ defmodule AshAgent.Test.CredentialCheck do
     update :restrict do
       accept [:restricted_to]
       validate {AshAgent.Validations.Governed, invocation: AshAgent.Test.Invocation}
+    end
+
+    action :grant_access, :boolean do
+      argument :licence_number, :string, allow_nil?: false
+      run fn _input, _context -> {:ok, true} end
+    end
+
+    action :rebuild_index, :boolean do
+      argument :licence_number, :string, allow_nil?: false
+      run fn _input, _context -> {:ok, true} end
     end
 
     action :page_board, :boolean do

@@ -38,6 +38,8 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
       read_only(effect, action),
       approval(effect),
       posture_floor(effect),
+      migration(effect),
+      changes_access(effect),
       reconcile_with(effect, dsl),
       edits(effect),
       preconditions(effect, action)
@@ -73,6 +75,18 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
       "declares #{inspect(effect.name)} posture_floor?: true, which is accepted only with approval: :four_eyes"
 
   defp posture_floor(_effect), do: []
+
+  defp migration(%Effect{migration?: true, approval: :none} = effect),
+    do:
+      "declares #{inspect(effect.name)} migration?: true with approval: :none. " <>
+        "A migration needs a person: declare approval: :confirm or :four_eyes."
+
+  defp migration(_effect), do: []
+
+  defp changes_access(%Effect{changes_access?: true, read_only?: true} = effect),
+    do: "declares #{inspect(effect.name)} changes_access?: true with read_only?: true"
+
+  defp changes_access(_effect), do: []
 
   defp reconcile_with(%Effect{reconcile_with: nil}, _dsl), do: []
 

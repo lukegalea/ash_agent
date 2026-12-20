@@ -14,6 +14,12 @@ defmodule AshAgent.Mission.Scope do
       `mission` section). A host that names none cannot define or approve a mission with
       paths: a person would be approving a limit that nothing holds.
 
+  An action declared `changes_access?: true` (`AshAgent.Effects`) is never inside a scope:
+  a scope that names one is refused when the mission is defined or approved, and a call to
+  one under a mission is `rejected` as outside the scope, so a scope written before the
+  declaration existed is still held. `migrations/1` lists the actions of a scope declared
+  `migration?: true`, which always ask a person.
+
   Two calls need no scope: a read answered inside the tool loop
   (`AshAgent.Run.Toolset.in_loop?/1`), and `delegate`, because the child it starts is held to
   the scope itself. Every other call is named or refused. A call that only reads but reaches
@@ -35,7 +41,9 @@ defmodule AshAgent.Mission.Scope do
 
   def allows?(scope, run_resource, target) do
     name = Target.name(target.resource, target.action.name)
-    Toolset.in_loop?(target) or name == Child.target(run_resource) or name in actions(scope)
+
+    Toolset.in_loop?(target) or name == Child.target(run_resource) or
+      (name in actions(scope) and not target.effect.changes_access?)
   end
 
   @doc """
@@ -53,6 +61,10 @@ defmodule AshAgent.Mission.Scope do
       key = Enum.find(@keys, &(not names?(Map.get(scope, &1, [])))) ->
         "#{inspect(key)} must be a list of strings"
 
+      name = Enum.find(actions(scope), &Target.changes_access?/1) ->
+        "names #{inspect(name)}, which changes who may do what: a mission is never approved to " <>
+          "run it, so it cannot be part of a write scope"
+
       Map.get(scope, "paths", []) != [] and is_nil(path_enforcer) ->
         "holds \"paths\", which nothing enforces: name what does as `path_enforcer` in the " <>
           "mission resource's `mission` section"
@@ -63,6 +75,10 @@ defmodule AshAgent.Mission.Scope do
   end
 
   def problem(_scope, _path_enforcer), do: "must be a map"
+
+  @doc "The actions `scope` names that are migrations: each needs a person's approval when it is called."
+  @spec migrations(t()) :: [String.t()]
+  def migrations(scope), do: Enum.filter(actions(scope), &Target.migration?/1)
 
   defp actions(%{"actions" => actions}) when is_list(actions), do: actions
   defp actions(_none), do: []
