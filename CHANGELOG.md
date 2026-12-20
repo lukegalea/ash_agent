@@ -475,3 +475,4 @@ Requires Elixir 1.20 or later.
 - The boundary check, `scripts/check-boundary.sh`, and its self-test. CI fails on a reference to a `Phoenix*`,
   `AshEnterprise*` or `AshBpmn*` module and on a Phoenix package reaching the dependency tree by any path other than
   `ash_ai -> ash_json_api -> phoenix`.
+- Added `code_revision`, `policy_version` and `evaluator_suite` to the mission fragment, and the `AshAgent.Mission.Pins` behaviour a host names as `pins` in its `mission` section. `approve` records what the host answers and the approval binds it (`AshAgent.Mission.Approval.shown_digest/1` is the digest to show a person); a mission whose host now answers other pins no longer holds. A host with no `pins` keeps its digests and records `nil`. A host that already installed the fragment regenerates its migration.

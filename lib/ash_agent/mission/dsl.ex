@@ -31,6 +31,14 @@ defmodule AshAgent.Mission.Dsl do
         is the host's word that something does. Without one, a mission with paths is refused
         (`AshAgent.Mission.Scope`).
         """
+      ],
+      pins: [
+        type: {:behaviour, AshAgent.Mission.Pins},
+        doc: """
+        The module implementing `AshAgent.Mission.Pins`: it says which code revision, policy version
+        and evaluator suite version are current. `approve` records them and the approval binds them.
+        Without one, a mission records none and nothing is compared.
+        """
       ]
     ]
   }

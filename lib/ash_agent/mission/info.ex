@@ -13,4 +13,8 @@ defmodule AshAgent.Mission.Info do
   @spec path_enforcer(Ash.Resource.t() | Spark.Dsl.t()) :: module() | nil
   def path_enforcer(resource),
     do: Spark.Dsl.Extension.get_opt(resource, [:mission], :path_enforcer)
+
+  @doc "The host's `AshAgent.Mission.Pins` implementation for `resource`; nil when it names none."
+  @spec pins(Ash.Resource.t() | Spark.Dsl.t()) :: module() | nil
+  def pins(resource), do: Spark.Dsl.Extension.get_opt(resource, [:mission], :pins)
 end

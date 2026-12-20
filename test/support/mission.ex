@@ -20,6 +20,7 @@ defmodule AshAgent.Test.Mission do
 
   mission do
     execution_identity(AshAgent.Test.ExecutionIdentity)
+    pins(AshAgent.Test.Pins)
   end
 
   changes do
