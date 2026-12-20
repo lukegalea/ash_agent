@@ -22,6 +22,12 @@ defmodule AshAgent.Mission.Approval do
         "agent" => %{"key" => agent_key, "version_id" => agent_version_id}
       }
 
+  When the host records pins (`AshAgent.Mission.Pins`), they are bound too, under `"pins"`
+  (`code_revision`, `policy_version`, `evaluator_suite`). The key is written only when one
+  of them is set, so a mission without pins keeps the digest it had before they existed and
+  approvals in flight when a host upgrades still hold. An approval no longer holds either
+  when the host now answers other pins than the ones recorded (`current?/1`).
+
   A change to any of them changes the digest, and an approval over an earlier digest no
   longer holds (`current?/1`). The fragment has no action that changes the write scope or
   the agent version, but a host may add one: binding them here makes such a change stale
@@ -31,6 +37,15 @@ defmodule AshAgent.Mission.Approval do
   @doc "The digest an approval of `mission` binds (see the moduledoc)."
   @spec digest(map()) :: String.t()
   def digest(mission), do: mission |> bound() |> AshAgent.Digest.sha256_hex()
+
+  @doc """
+  The digest `approve` accepts for `mission` now: `digest/1` over the mission with the pins
+  the host answers now (`AshAgent.Mission.Pins.current/1`) in place of those recorded. This
+  is the digest to show a person before they approve.
+  """
+  @spec shown_digest(map()) :: String.t()
+  def shown_digest(mission),
+    do: mission |> struct!(AshAgent.Mission.Pins.current(mission)) |> digest()
 
   @doc "What the digest is computed over, as data (see the moduledoc)."
   @spec bound(map()) :: map()
@@ -46,6 +61,20 @@ defmodule AshAgent.Mission.Approval do
       "write_scope" => mission.write_scope || %{},
       "agent" => %{"key" => mission.agent_key, "version_id" => mission.agent_version_id}
     }
+    |> pins(mission)
+  end
+
+  defp pins(bound, mission) do
+    recorded = AshAgent.Mission.Pins.recorded(mission)
+
+    if Enum.all?(recorded, fn {_key, value} -> is_nil(value) end),
+      do: bound,
+      else:
+        Map.put(
+          bound,
+          "pins",
+          Map.new(recorded, fn {key, value} -> {Atom.to_string(key), value} end)
+        )
   end
 
   @doc "The mission's envelope: its four meters, `nil` where it sets none."
@@ -61,13 +90,17 @@ defmodule AshAgent.Mission.Approval do
 
   @doc """
   Whether `mission` is approved and its approval still holds: it is `:approved`, and the
-  digest its approval bound is the digest of what it holds now.
+  digest its approval bound is the digest of what it holds now, and the host's pins
+  (`AshAgent.Mission.Pins`) are those it recorded.
   """
   @spec current?(map()) :: boolean()
   def current?(%{status: :approved, approval_digest: bound} = mission) when is_binary(bound),
-    do: bound == digest(mission)
+    do: bound == digest(mission) and pins_unmoved?(mission)
 
   def current?(_mission), do: false
+
+  defp pins_unmoved?(mission),
+    do: AshAgent.Mission.Pins.current(mission) == AshAgent.Mission.Pins.recorded(mission)
 
   @doc false
   @spec new_key() :: String.t()

@@ -17,12 +17,14 @@ defmodule AshAgent.Mission.Changes.Approve do
       refused, and they look again.
 
   The mission records `approved_by` (the principal), `approved_at` and `approval_digest`,
-  and becomes `:approved`.
+  and becomes `:approved`. It also records the host's pins (`AshAgent.Mission.Pins`), and
+  the digest a person is shown is the one over the mission with those pins:
+  `AshAgent.Mission.Approval.digest/2`.
   """
 
   use Ash.Resource.Change
 
-  alias AshAgent.Mission.{Approval, Info, Person}
+  alias AshAgent.Mission.{Approval, Info, Person, Pins}
 
   @impl true
   def change(changeset, _opts, context) do
@@ -34,7 +36,8 @@ defmodule AshAgent.Mission.Changes.Approve do
 
     Person.require(changeset, identity, context, "approve a mission", fn changeset, principal ->
       shown = Ash.Changeset.get_argument(changeset, :digest)
-      current = Approval.digest(changeset.data)
+      pins = Pins.current(changeset.data)
+      current = changeset.data |> struct!(pins) |> Approval.digest()
 
       if shown == current do
         Ash.Changeset.force_change_attributes(changeset, %{
@@ -43,6 +46,7 @@ defmodule AshAgent.Mission.Changes.Approve do
           approved_at: DateTime.utc_now(),
           approval_digest: current
         })
+        |> Ash.Changeset.force_change_attributes(pins)
       else
         Ash.Changeset.add_error(changeset,
           field: :digest,

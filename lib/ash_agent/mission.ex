@@ -36,6 +36,7 @@ defmodule AshAgent.Mission do
   | write scope | `write_scope`: what a run of the mission may call or change, `%{"actions" => [...], "paths" => [...]}` (`AshAgent.Mission.Scope`). One that names no action allows none |
   | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |
   | subject | `subject_type` and `subject_id`: the record the mission is about, as a run's |
+  | pins | `code_revision`, `policy_version` and `evaluator_suite`, recorded by `approve` from the host's `pins` module (`AshAgent.Mission.Pins`) |
   | approval | `approved_by`, `approved_at` and `approval_digest` (`AshAgent.Mission.Approval`) |
 
   A criterion is a map with string keys and at least an `"id"`. One with an `"observe"`
@@ -279,6 +280,27 @@ defmodule AshAgent.Mission do
       default 0
       writable? false
       description "How many runs drew on the mission's envelope (`AshAgent.Mission.Account`)."
+    end
+
+    attribute :code_revision, :string do
+      public? true
+      constraints max_length: 256
+
+      description "The code revision the approval was given over, as the host's `pins` module said. `nil` when it did not say."
+    end
+
+    attribute :policy_version, :string do
+      public? true
+      constraints max_length: 256
+
+      description "The version of the policies calls are authorized under, as the host's `pins` module said."
+    end
+
+    attribute :evaluator_suite, :string do
+      public? true
+      constraints max_length: 256
+
+      description "The version of the evaluator suite the criteria are checked with, as the host's `pins` module said."
     end
 
     attribute :approved_by, :map do

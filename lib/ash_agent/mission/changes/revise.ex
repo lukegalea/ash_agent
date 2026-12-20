@@ -5,7 +5,7 @@ defmodule AshAgent.Mission.Changes.Revise do
   @moduledoc """
   The `revise` action's work: a change to the goal, the criteria lock or the envelope that
   changes the digest an approval binds (`AshAgent.Mission.Approval.digest/1`) returns the
-  mission to `:draft` and clears its approval, so it needs approving again. A revision
+  mission to `:draft` and clears its approval and the pins it recorded, so it needs approving again. A revision
   that leaves the digest as it was keeps the approval.
   """
 
@@ -39,7 +39,10 @@ defmodule AshAgent.Mission.Changes.Revise do
           status: :draft,
           approved_by: nil,
           approved_at: nil,
-          approval_digest: nil
+          approval_digest: nil,
+          code_revision: nil,
+          policy_version: nil,
+          evaluator_suite: nil
         })
       end
     end)
