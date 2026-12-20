@@ -25,7 +25,8 @@ defmodule AshAgent.ToolCall do
   `tool`, `args` and `result` (both `sensitive?`), `status` (`:ok`, `:error` or
   `:refused`: a call a gate or a scope turned away), `exit_code`, `duration_ms` and `paths`
   (the files the call read or wrote, as the host reports them, for a reader that shows what
-  changed).
+  changed), and `digest_before` and `digest_after` (what the call changed, digested by the
+  host before and after it ran, so a later edit can be checked against what this one left).
 
   ## Actions
 
@@ -57,7 +58,9 @@ defmodule AshAgent.ToolCall do
         :status,
         :exit_code,
         :duration_ms,
-        :paths
+        :paths,
+        :digest_before,
+        :digest_after
       ]
     end
   end
@@ -111,6 +114,22 @@ defmodule AshAgent.ToolCall do
       allow_nil? false
       public? true
       default []
+    end
+
+    attribute :digest_before, :string do
+      public? true
+      constraints max_length: 128
+
+      description """
+      The digest of what the call read or changed before it ran, as the host takes it. Absent
+      for a call that touched nothing. The package does not say how it is computed.
+      """
+    end
+
+    attribute :digest_after, :string do
+      public? true
+      constraints max_length: 128
+      description "The digest of the same thing after the call ran."
     end
 
     create_timestamp :recorded_at, public?: true
