@@ -234,6 +234,48 @@ defmodule AshAgent.EffectsTest do
                "posture_floor?: true, which is accepted only with approval: :four_eyes"
     end
 
+    test "a migration without an approval, or an access change that only reads, fails compilation" do
+      errors =
+        dsl_errors do
+          defmodule Elixir.AshAgent.EffectsTest.WeakMigration do
+            use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+            effects do
+              action :rebuild, kind: :execute, migration?: true
+              action :list, kind: :read, read_only?: true, changes_access?: true
+            end
+
+            actions do
+              action :rebuild, :boolean do
+                run fn _input, _context -> {:ok, true} end
+              end
+
+              read :list
+            end
+
+            attributes do
+              uuid_primary_key :id
+            end
+          end
+        end
+
+      assert [{AshAgent.EffectsTest.WeakMigration, [first, second]}] = errors
+      assert first.message =~ "migration?: true with approval: :none"
+      assert second.message =~ "changes_access?: true with read_only?: true"
+    end
+
+    test "Info and to_map report both flags, written only when set" do
+      assert Info.changes_access?(AshAgent.Test.CredentialCheck, :grant_access)
+      refute Info.changes_access?(AshAgent.Test.CredentialCheck, :record)
+      assert Info.migration?(AshAgent.Test.CredentialCheck, :rebuild_index)
+      refute Info.migration?(AshAgent.Test.CredentialCheck, :grant_access)
+
+      grant = Info.effect(AshAgent.Test.CredentialCheck, :grant_access)
+      assert Effect.to_map(grant)["changes_access"] == true
+      refute Map.has_key?(Effect.to_map(grant), "migration")
+      refute Map.has_key?(Effect.to_map(Info.effect(Credential, :activate)), "changes_access")
+    end
+
     test "an approver role or expiry without an approval fails compilation" do
       errors =
         dsl_errors do

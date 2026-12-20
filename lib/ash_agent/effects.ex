@@ -85,6 +85,23 @@ defmodule AshAgent.Effects do
         `approval: :four_eyes`.
         """
       ],
+      changes_access?: [
+        type: :boolean,
+        default: false,
+        doc: """
+        The action changes who may do what: a grant, a role or a privilege. A mission cannot be approved
+        with it in its write scope, and a call to it under a mission is refused as outside the scope
+        (`AshAgent.Mission.Scope`), whatever the scope says. Not accepted on a read-only action.
+        """
+      ],
+      migration?: [
+        type: :boolean,
+        default: false,
+        doc: """
+        The action changes a schema or moves data in bulk. It must declare an `approval` other than
+        `:none`, so a person is asked for each call, under a mission or not.
+        """
+      ],
       approval_expires_in: [
         type: :keyword_list,
         keys: [
@@ -213,6 +230,8 @@ defmodule AshAgent.Effects do
       type, not a hint someone may get wrong;
     * `approval: :four_eyes` names an `approver_role`, `approver_role` and `approval_expires_in` appear only
       with an approval, and `posture_floor?: true` appears only with `approval: :four_eyes`;
+    * `migration?: true` needs an `approval` other than `:none`, and `changes_access?: true` is not accepted
+      with `read_only?: true`;
     * `reconcile_with` names a `:read` or generic action of the resource;
     * `edits` names Ash resources that have an action of each type listed, each resource once;
     * `preconditions` name arguments or accepted attributes of the action.

@@ -79,6 +79,21 @@ defmodule AshAgent.Invocation.Target do
     end
   end
 
+  @doc "Whether the target `name` names is declared `changes_access?: true`: false when it does not resolve."
+  @spec changes_access?(String.t()) :: boolean()
+  def changes_access?(name), do: flagged?(name, :changes_access?)
+
+  @doc "Whether the target `name` names is declared `migration?: true`: false when it does not resolve."
+  @spec migration?(String.t()) :: boolean()
+  def migration?(name), do: flagged?(name, :migration?)
+
+  defp flagged?(name, flag) do
+    case resolve(name) do
+      {:ok, %{effect: effect}} -> Map.fetch!(effect, flag)
+      {:error, _unresolvable} -> false
+    end
+  end
+
   @doc "The target name of `action` on `resource`."
   @spec name(Ash.Resource.t(), atom()) :: String.t()
   def name(resource, action), do: "#{inspect(resource)}.#{action}"

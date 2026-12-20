@@ -31,6 +31,16 @@ defmodule AshAgent.Effects.Info do
   @spec declared?(Ash.Resource.t() | Spark.Dsl.t(), atom() | struct()) :: boolean()
   def declared?(resource_or_dsl, action), do: not is_nil(effect(resource_or_dsl, action))
 
+  @doc "Whether `action` on `resource` is declared `changes_access?: true`."
+  @spec changes_access?(Ash.Resource.t() | Spark.Dsl.t(), atom() | struct()) :: boolean()
+  def changes_access?(resource_or_dsl, action),
+    do: match?(%Effect{changes_access?: true}, effect(resource_or_dsl, action))
+
+  @doc "Whether `action` on `resource` is declared `migration?: true`."
+  @spec migration?(Ash.Resource.t() | Spark.Dsl.t(), atom() | struct()) :: boolean()
+  def migration?(resource_or_dsl, action),
+    do: match?(%Effect{migration?: true}, effect(resource_or_dsl, action))
+
   @doc "Whether `resource` uses the `AshAgent.Effects` extension at all."
   @spec uses_effects?(Ash.Resource.t() | Spark.Dsl.t()) :: boolean()
   def uses_effects?(resource_or_dsl) when is_map(resource_or_dsl),

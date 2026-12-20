@@ -33,6 +33,8 @@ defmodule AshAgent.Effects.Effect do
     open_world?: true,
     approval: :none,
     posture_floor?: false,
+    changes_access?: false,
+    migration?: false,
     preconditions: [],
     result_checks: [],
     __identifier__: nil,
@@ -60,6 +62,8 @@ defmodule AshAgent.Effects.Effect do
           open_world?: boolean(),
           approval: :none | :confirm | :four_eyes,
           posture_floor?: boolean(),
+          changes_access?: boolean(),
+          migration?: boolean(),
           approver_role: atom() | nil,
           approval_expires_in: keyword() | nil,
           intent: :inspect | :propose | :approve | :test | :execute | nil,
@@ -85,7 +89,7 @@ defmodule AshAgent.Effects.Effect do
   The declaration as a map with string keys and string values, in a fixed shape:
   what a host stores as a snapshot of the declaration or feeds to a digest.
   Absent options are `nil`; `approval_expires_in` becomes a map of unit to count.
-  `edits` (each resource's name with the sorted action types), `result_checks` (each check's name) and `verify_with` (its question, id, version,
+  `changes_access` and `migration` are written only when true. `edits` (each resource's name with the sorted action types), `result_checks` (each check's name) and `verify_with` (its question, id, version,
   against, on_low and judge) are written only when declared, like `posture_floor`; the
   judge's options and the recorder are the host's wiring and are left out.
   """
@@ -106,6 +110,8 @@ defmodule AshAgent.Effects.Effect do
       "preconditions" => Enum.map(effect.preconditions, &Atom.to_string/1)
     }
     |> floor(effect)
+    |> flag("changes_access", effect.changes_access?)
+    |> flag("migration", effect.migration?)
     |> edits(effect)
     |> result_checks(effect)
     |> verify_with(effect)
@@ -122,6 +128,10 @@ defmodule AshAgent.Effects.Effect do
   # before floors existed, and approvals in flight when a host upgrades still bind.
   defp floor(map, %{posture_floor?: true}), do: Map.put(map, "posture_floor", true)
   defp floor(map, _effect), do: map
+
+  # Written only when set, for the same reason as the floor.
+  defp flag(map, key, true), do: Map.put(map, key, true)
+  defp flag(map, _key, false), do: map
 
   # The declared write footprint, only when declared, so a declaration without one keeps its
   # digest. Sorted, so the order it is written in does not change the digest.
