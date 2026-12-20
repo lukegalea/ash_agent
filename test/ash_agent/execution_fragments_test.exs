@@ -61,7 +61,14 @@ defmodule AshAgent.ExecutionFragmentsTest do
     end
 
     test "keeps the digests a call is given, and none for a call that gives none" do
-      with = %{run_id: @run_id, seq: 7, tool: "edit_file", digest_before: "aa", digest_after: "bb"}
+      with = %{
+        run_id: @run_id,
+        seq: 7,
+        tool: "edit_file",
+        digest_before: "aa",
+        digest_after: "bb"
+      }
+
       row = Domain.record_tool_call!(with)
       assert {row.digest_before, row.digest_after} == {"aa", "bb"}
 
