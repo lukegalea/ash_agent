@@ -4,6 +4,9 @@
 # The checks ash-project's shared `ash-ci.yml` runs, written out here instead of
 # called, plus this package's boundary check. Keep in step with upstream when
 # adopting new checks.
+#
+# The static jobs run their steps from scripts/pre-ci, the list the pre-push
+# hook runs.
 
 name: Elixir CI
 
@@ -78,7 +81,7 @@ jobs:
       # itself, so there is no setup task here.
       - run: mix test
       - name: mix ash.codegen --check
-        run: mix ash.codegen --check
+        run: scripts/pre-ci codegen
 
   boundary:
     name: boundary check and self-test
@@ -88,9 +91,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-elixir
-      - run: scripts/check-boundary.sh
-      # The check must fail on a deliberate Phoenix reference; this proves it does.
-      - run: scripts/check-boundary-self-test.sh
+      # The check, then the proof that it fails on a deliberate Phoenix reference.
+      - run: scripts/pre-ci boundary boundary-self-test
 
   compile-test:
     name: MIX_ENV=test mix compile --warnings-as-errors
@@ -100,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-elixir
-      - run: mix compile --force --warnings-as-errors
+      - run: scripts/pre-ci compile
 
   compile-dev:
     name: MIX_ENV=dev mix compile --warnings-as-errors
@@ -114,7 +116,7 @@ jobs:
       - uses: ./.github/actions/setup-elixir
         with:
           mix-env: dev
-      - run: mix compile --force --warnings-as-errors
+      - run: scripts/pre-ci compile-dev
 
   format:
     name: mix format --check-formatted
@@ -124,7 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-elixir
-      - run: mix format --check-formatted
+      - run: scripts/pre-ci format
 
   credo:
     name: mix credo --strict
@@ -134,7 +136,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-elixir
-      - run: mix credo --strict
+      - run: scripts/pre-ci credo
 
   dialyzer:
     name: mix dialyzer
@@ -175,7 +177,7 @@ jobs:
       - uses: ./.github/actions/setup-elixir
         with:
           mix-env: dev
-      - run: mix docs
+      - run: scripts/pre-ci docs
 
   unused-deps:
     name: mix deps.unlock --check-unused
@@ -185,7 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-elixir
-      - run: mix deps.unlock --check-unused
+      - run: scripts/pre-ci unused-deps
 
   audit:
     name: mix deps.audit
@@ -195,7 +197,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-elixir
-      - run: mix deps.audit
+      - run: scripts/pre-ci deps.audit
 
   # mix deps.audit reads its own advisory database; mix hex.audit checks the
   # lock against Hex's retirements and advisories. Both gates run.
@@ -207,7 +209,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-elixir
-      - run: mix hex.audit
+      - run: scripts/pre-ci hex.audit
 
   reuse:
     name: REUSE compliance
