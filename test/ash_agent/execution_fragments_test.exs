@@ -60,6 +60,22 @@ defmodule AshAgent.ExecutionFragmentsTest do
       assert {:ok, _} = Domain.record_tool_call(%{call | seq: 2, tool: "run_tests"})
     end
 
+    test "keeps the digests a call is given, and none for a call that gives none" do
+      with = %{
+        run_id: @run_id,
+        seq: 7,
+        tool: "edit_file",
+        digest_before: "aa",
+        digest_after: "bb"
+      }
+
+      row = Domain.record_tool_call!(with)
+      assert {row.digest_before, row.digest_after} == {"aa", "bb"}
+
+      none = Domain.record_tool_call!(%{run_id: @run_id, seq: 8, tool: "read_file"})
+      assert {none.digest_before, none.digest_after} == {nil, nil}
+    end
+
     test "has no update or destroy action" do
       actions = AshAgent.Test.ToolCall |> Ash.Resource.Info.actions() |> Enum.map(& &1.type)
       assert Enum.sort(Enum.uniq(actions)) == [:create, :read]

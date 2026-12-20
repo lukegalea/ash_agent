@@ -17,6 +17,7 @@ Nothing has been released yet.
 - Added the `AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint` and `AshAgent.Objection` fragments, and `AshAgent.Roles`: instructions for the planner, coder, reviewer and verifier roles, with their variables.
 - Added `edits` to the effects declaration: the resources an action may write through other actions. `AshAgent.Effects.Footprint` derives an action's write footprint (own resource, `manage_relationship` destinations, declared edits), observes the writes a function makes through Ash actions, and checks them (`assert_within!/5`). The invocation executor emits `[:ash_agent, :footprint, :undeclared]` telemetry for a write outside the footprint and never refuses it; the `invocation` section gains `footprint_machinery`. A declaration without `edits` keeps its digest. A write is listed with its action's own type, so a soft-deleting destroy that runs as a bulk update reads as a destroy.
 - Added `AshAgent.Install.execution_resources/2`, an Igniter helper a host's own task calls to write those four resources on the host's own base. `igniter` and `sourceror` are now optional dependencies.
+- Added `digest_before` and `digest_after` to `AshAgent.ToolCall`: what a call changed, digested by the host before and after it ran. A host that already installed the fragment regenerates its migration.
 
 Requires Elixir 1.20 or later.
 
