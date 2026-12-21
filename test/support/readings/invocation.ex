@@ -41,6 +41,10 @@ defmodule AshAgent.Test.Readings.Invocation do
     authority(AshAgent.Test.Authority)
   end
 
+  changes do
+    change {AshAgent.Run.Changes.Wake, run: AshAgent.Test.Readings.Run}, on: [:update]
+  end
+
   policies do
     policy action_type(:read) do
       authorize_if actor_attribute_equals(:role, :admin)
