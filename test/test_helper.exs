@@ -11,4 +11,5 @@ Ecto.Migrator.run(AshAgent.Test.Repo, Path.expand("priv/repo/migrations"), :up, 
 
 Ecto.Adapters.SQL.Sandbox.mode(AshAgent.Test.Repo, :manual)
 
+ScopedEnv.Test.start!()
 ExUnit.start()

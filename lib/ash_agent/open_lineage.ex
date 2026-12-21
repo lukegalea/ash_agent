@@ -126,11 +126,11 @@ defmodule AshAgent.OpenLineage do
 
   @doc "The host's configured emitter, or nil when it named none."
   @spec emitter() :: emitter() | nil
-  def emitter, do: Application.get_env(:ash_agent, :open_lineage)
+  def emitter, do: ScopedEnv.get_env(:ash_agent, :open_lineage)
 
   @doc "The host's configured facets provider, or nil when it named none."
   @spec facets_provider() :: facets_provider() | nil
-  def facets_provider, do: Application.get_env(:ash_agent, :open_lineage_run_facets)
+  def facets_provider, do: ScopedEnv.get_env(:ash_agent, :open_lineage_run_facets)
 
   @doc """
   Hands `event` to the configured emitter. `:none` when no emitter is configured;
