@@ -21,3 +21,7 @@ config :ash_agent, AshAgent.Test.Repo,
 config :ash, disable_async?: true
 
 config :logger, level: :warning
+
+# A test changes an :ash_agent setting for its own process tree with
+# `ScopedEnv.Test.put_env/3`, not `Application.put_env/3`, and can then run async.
+config :scoped_env, process_overrides?: true

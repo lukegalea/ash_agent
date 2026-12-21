@@ -87,7 +87,7 @@ defmodule AshAgent.VerifyWith do
 
   @doc false
   @spec config(atom()) :: term()
-  def config(key), do: Application.get_env(:ash_agent, __MODULE__, []) |> Keyword.get(key)
+  def config(key), do: ScopedEnv.get_env(:ash_agent, __MODULE__, []) |> Keyword.get(key)
 
   # What the preparation and a tool result's check (`AshAgent.Run.ToolResult`) share.
 
