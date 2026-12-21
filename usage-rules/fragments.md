@@ -597,6 +597,12 @@ use Ash.Resource, domain: MyClinic.Execution, data_layer: AshPostgres.DataLayer,
 
 `AshAgent.Roles.instructions/1` gives plain-text instructions for the roles `:planner`, `:coder`, `:reviewer` and
 `:verifier`, with `{{variable}}` placeholders; `AshAgent.Roles.variables/1` lists what a run must supply.
+`use AshAgent.Roles.Agent, role: :coder, key: "...", model_profile: "..."` declares a role as an agent in code, with
+`AshAgent.Roles.limits/1` as its bound and no tools; a child is started with `delegate`.
+
+`AshAgent.ReviewPacket` holds the pure rules of what an approver is shown (`currency/2`, `evidence/3`, `decisions/2`,
+`arguments/3`, `AshAgent.ReviewPacket.EditSet`, `AshAgent.ReviewPacket.Escalation`). Read as the viewer in the host, then
+call it; a section that could not be read is incomplete or unknown, never empty or current.
 
 `AshAgent.Install.execution_resources(igniter, domain: ..., repo: ..., base: ..., table_prefix: ...)` writes the four resources
 into a host. The package has no mix task (the `mix ash_agent.*` names are another tool's), so the host calls it from its own
