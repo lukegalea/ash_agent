@@ -7,10 +7,20 @@ SPDX-License-Identifier: MIT
 
 Governed invocations and durable agent runs for [Ash Framework](https://ash-hq.org) hosts.
 
-> **Status: early.** The effects declaration (`AshAgent.Effects`) and the invocation fragment (`AshAgent.Invocation`)
-> with its two host behaviours, typed failure and reconciliation are built, and so are agent versions
-> (`AshAgent.AgentVersion`, declared in code with `AshAgent.Agent`) and durable agent runs (`AshAgent.Run` and
-> `AshAgent.Step`). [`usage-rules.md`](usage-rules.md) says which parts have landed.
+> **Status: early.** Built: the effects declaration (`AshAgent.Effects`, with declared `edits` and the derived write
+> footprint), the invocation fragment (`AshAgent.Invocation`) with its execution paths, typed failure, argument
+> digests and reconciliation of outside work, and the `Governed` validation; agent versions (`AshAgent.AgentVersion`,
+> declared in code with `AshAgent.Agent`); durable agent runs (`AshAgent.Run` and `AshAgent.Step`) — the step cycle
+> with leases and budgets, and steps journaled in the run's own transaction; missions (`AshAgent.Mission`: goal,
+> envelope, write scope, a person's approval, and the done-condition behaviour) with bounded delegation
+> (`AshAgent.Delegation`); the supporting fragments (`AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint`,
+> `AshAgent.Objection`) and the role instructions (`AshAgent.Roles`); tool programs (`AshAgent.Program`: the JSON
+> document a model writes, validated, then compiled to a module-backed Reactor with FEEL value expressions, checked
+> in full before any of it runs, and resumed after a crash from its step journal); declared verification
+> (`AshAgent.VerifyWith`: a judge rules on a prompt-backed action's result after it succeeds, and the host's recorder
+> keeps the verdict); and OpenLineage run events (`AshAgent.OpenLineage`: START, COMPLETE and FAIL, a parent facet,
+> datasets from the run's recorded effects, and host run facets — with no OpenLineage dependency: the host names the
+> emitter). [`usage-rules.md`](usage-rules.md) says which parts have landed.
 
 ## What it is for
 
@@ -19,7 +29,7 @@ message, changing a record or calling an outside service, the application needs 
 asked, with which arguments, on whose authority, whether someone approved it, and what came back. With that record, a
 request can be retried without doing the work twice, and someone can read afterwards what an agent did.
 
-This package will provide the reusable parts of that record for Ash applications:
+AshAgent provides the reusable parts of that record for Ash applications:
 
 - **Invocations.** One row per request for an effect, with its arguments, the principal it executes as, the approval it
   waited for and its result.
@@ -64,7 +74,8 @@ time.
 ## Dependencies and boundary
 
 The package depends on `ash`, `spark`, `ash_ai`, `req_llm` (the model client ash_ai's tool loop drives),
-`ash_state_machine` and `ash_oban`. It never references Phoenix, and
+`ash_state_machine`, `ash_oban` and `scoped_env` (how its configuration is read). `igniter` and `sourceror` are
+optional dependencies (the install helper `AshAgent.Install` uses them). It never references Phoenix, and
 CI fails if any code in `lib/` does, or if a Phoenix package reaches the dependency tree by a path other than the one
 `ash_ai` brings in. See [The boundary](documentation/topics/the-boundary.md).
 
