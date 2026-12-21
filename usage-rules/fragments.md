@@ -415,6 +415,10 @@ AshAgent.Run.Reading.read(facts, DateTime.utc_now(), recent: 120, pickup: 180, r
 ```
 
 It is a pure function: you read the rows as the person asking, and hand it their facts (the moduledoc lists them).
+`AshAgent.Run.Readings.read(ids, run: Run, step: Step, invocation: Invocation, actor: actor, tenant: tenant)` gathers
+them for you, as that actor, in a fixed number of queries, and returns the readings by run id. It is the only gatherer to
+write: name your resources and the limits, and say how a call's wait on a task is read (`tasks:`) or what your base calls
+its timestamps (`fields:`) when they differ from the defaults. A run resource without `AshAgent.Delegation` is read alone.
 
 1. Say what you could not read. A fact that is missing, not loaded or forbidden makes the reading `:not_known`; never
    put `nil`, `[]` or a default in its place. `nil` means there is none.
@@ -425,6 +429,18 @@ It is a pure function: you read the rows as the person asking, and hand it their
 4. Do not call a run stalled because it has been silent. Show `silent_for` beside the reading.
 5. Show an approved call by its `state` in `open_calls`. `:approved_not_run` is not a finished step; only `:done` is.
 6. Read the whole tree in a fixed number of queries (`root_run_id`), never one per run.
+
+## `AshAgent.Evidence` and `AshAgent.Span`
+
+Two more append-only fragments, each on a resource of its own with its own table and `postgres` block.
+
+1. `Evidence` is what a run's done-condition read, one row each time it gathered it: `checks` (maps your code stamped),
+   `tree` (the code tree they ran on, nil when no tree names it) and `recorded_at`. Write it where you gather the checks,
+   so a reader can point at a row, and it survives a restart. `latest_for_run` gives the one the run was decided on.
+2. `Span` is a finished span in OpenTelemetry's shape (`trace_id`, `span_id`, `name`, `start_us`, `end_us`, `attributes`).
+   `record` writes it; `for_trace` reads a trace in order. Put it in a domain no capture attaches to, so a capture never
+   records its own writes. The fragment is the store only; what fills it is yours.
+3. Neither declares tenancy, ownership, policies or relationships.
 
 ## `AshAgent.Delegation`
 

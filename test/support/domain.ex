@@ -111,6 +111,16 @@ defmodule AshAgent.Test.Domain do
       define :list_checkpoints, action: :read
     end
 
+    resource AshAgent.Test.Span do
+      define :record_span, action: :record
+      define :list_spans_of_trace, action: :for_trace, args: [:trace_id]
+    end
+
+    resource AshAgent.Test.Evidence do
+      define :record_evidence, action: :record
+      define :latest_evidence, action: :latest_for_run, args: [:run_id]
+    end
+
     resource AshAgent.Test.Objection do
       define :raise_objection, action: :raise_objection
       define :heed_objection, action: :heed
@@ -131,6 +141,10 @@ defmodule AshAgent.Test.Domain do
     end
 
     resource AshAgent.Test.Delegating.Step
+    resource AshAgent.Test.Readings.Run
+    resource AshAgent.Test.Readings.Step
+    resource AshAgent.Test.Readings.Invocation
+    resource AshAgent.Test.Readings.Task
     resource AshAgent.Test.Delegating.Invocation
 
     resource AshAgent.Test.Tenant do
