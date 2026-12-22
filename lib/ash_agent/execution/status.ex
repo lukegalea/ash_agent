@@ -90,13 +90,17 @@ defmodule AshAgent.Execution.Status do
 
   @doc """
   An agent run's status, from its row or its `status`: `queued` is `:waiting` on
-  `:queue`, `waiting` is `:waiting` on the row's `blocked_on`, `running` is `:running`,
+  `:queue`, `waiting` is `:waiting` on the row's `blocked_on` (a parked run's park reason
+  included), `running` is `:running`,
   `completed` is `:succeeded`, `failed` and `cancelled` are themselves, and anything
   else is `:uncertain`. A row a person paused (`paused_at`) that is queued or waiting is
   `:waiting` on `:pause`, whatever else it waits on: nothing moves it until it is resumed.
 
       iex> AshAgent.Execution.Status.run(%{status: :waiting, blocked_on: :tools})
       {:waiting, :tools}
+
+      iex> AshAgent.Execution.Status.run(%{status: :waiting, blocked_on: :stuck})
+      {:waiting, :stuck}
 
       iex> AshAgent.Execution.Status.run(%{status: :queued, paused_at: ~U[2026-01-15 09:00:00Z]})
       {:waiting, :pause}

@@ -99,7 +99,7 @@ defmodule AshAgent.Run.Reading do
   | `:queued`, `:call_ready` | it waits for a worker since `since`, or the call is tried again at `until` |
   | `:claimed_without_turn` | it was claimed `attempts` times since its last turn |
   | `:calls_ended` | its calls have all ended, and it has to read them |
-  | `:needs_approval`, `:needs_answer`, `:needs_resolution`, `:needs_decision` | a person has to: approve the call, answer, settle what came of it, or act on `waits_on` (`:budget`, `:limit`, `:review`) |
+  | `:needs_approval`, `:needs_answer`, `:needs_resolution`, `:needs_decision` | a person has to: approve the call, answer, settle what came of it, or act on `waits_on` (`:budget`, `:limit`, `:review`, `:stuck`) |
   | `:decided_not_applied` | a person did, or their time ran out, and the call has not moved on |
   | `:approved_not_run` | the call was approved, and has not run: it waits as `:call_ready` does |
   | `:handed_on`, `:deadline_passed` | the call is done elsewhere until `until`; it was due at `since` |
@@ -342,9 +342,14 @@ defmodule AshAgent.Run.Reading do
 
   defp at_work(:waiting, facts, at) do
     case fact(facts, :blocked_on, &atom/1) do
-      on when on in [:tools, :human] -> waits_on_calls(facts, at)
-      on when on in [:budget, :limit, :review] -> [person(:needs_decision, %{waits_on: on})]
-      _not_known -> [unknown(:blocked_on)]
+      on when on in [:tools, :human] ->
+        waits_on_calls(facts, at)
+
+      on when on in [:budget, :limit, :review, :stuck] ->
+        [person(:needs_decision, %{waits_on: on})]
+
+      _not_known ->
+        [unknown(:blocked_on)]
     end
   end
 

@@ -100,7 +100,11 @@ defmodule AshAgent.Run.PrepareMessagesTest do
         {"an empty conversation", {:ok, []}},
         {"messages that are not messages", {:ok, [%{role: :user, content: "x"}]}},
         {"a conversation that is not a list", {:ok, :messages}},
-        {"a failure with no code", {:fail, :permanent, nil, "why"}}
+        {"a failure with no code", {:fail, :permanent, nil, "why"}},
+        {"a park on what is not a park reason", {:park, :lunch, "SYNTHETIC: away"}},
+        {"a park on a reason only the package sets", {:park, :review, "SYNTHETIC: look"}},
+        {"a park with no reason", {:park, :stuck, nil}},
+        {"a park with no blocked_on", {:park, "SYNTHETIC: stuck"}}
       ] do
     test "#{name} fails the run closed: the model is not called", %{run: run} do
       answer = unquote(Macro.escape(answer))
