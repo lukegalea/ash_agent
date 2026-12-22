@@ -50,7 +50,9 @@ defmodule AshAgent.Run.Reading do
   Each run is read alone, from its own facts, and its children are read the same way beside it
   (`children`). What a parent waits for is its own business, though: one that waits on a child
   that is stalled is stalled, and says which child. `stuck` names every stalled run below, however
-  well the parent itself does.
+  well the parent itself does. A run its host parked for a person (`blocked_on: :needs_person`,
+  `AshAgent.Run.park_reasons/0`) is not stalled: it reads as `:waiting_on_person`, and is not in
+  `stuck`.
 
   ## An approved call is not a finished one
 
@@ -99,7 +101,7 @@ defmodule AshAgent.Run.Reading do
   | `:queued`, `:call_ready` | it waits for a worker since `since`, or the call is tried again at `until` |
   | `:claimed_without_turn` | it was claimed `attempts` times since its last turn |
   | `:calls_ended` | its calls have all ended, and it has to read them |
-  | `:needs_approval`, `:needs_answer`, `:needs_resolution`, `:needs_decision` | a person has to: approve the call, answer, settle what came of it, or act on `waits_on` (`:budget`, `:limit`, `:review`, `:stuck`) |
+  | `:needs_approval`, `:needs_answer`, `:needs_resolution`, `:needs_decision` | a person has to: approve the call, answer, settle what came of it, or act on `waits_on` (`:budget`, `:limit`, `:review`, `:needs_person`) |
   | `:decided_not_applied` | a person did, or their time ran out, and the call has not moved on |
   | `:approved_not_run` | the call was approved, and has not run: it waits as `:call_ready` does |
   | `:handed_on`, `:deadline_passed` | the call is done elsewhere until `until`; it was due at `since` |
@@ -345,7 +347,7 @@ defmodule AshAgent.Run.Reading do
       on when on in [:tools, :human] ->
         waits_on_calls(facts, at)
 
-      on when on in [:budget, :limit, :review, :stuck] ->
+      on when on in [:budget, :limit, :review, :needs_person] ->
         [person(:needs_decision, %{waits_on: on})]
 
       _not_known ->

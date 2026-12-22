@@ -392,14 +392,16 @@ end
     step already claimed is finished and recorded, the run's tool calls are not held, and its deadline keeps running.
     Pausing twice, resuming a run that is neither paused nor parked, and either on a finished run are refused and
     change nothing. Who may is your policy. Hosts generate a migration for the column.
-15. Your runtime's `prepare_messages/2` may park a run for a person (`{:park, :stuck, reason}`): before any model
-    call, the run goes `waiting` on `:stuck` with `blocked_reason`, `parked_at` and `park_count`, its lease released.
+15. Your runtime's `prepare_messages/2` may park a run for a person (`{:park, :needs_person, reason}`): before any model
+    call, the run goes `waiting` on `:needs_person` with `blocked_reason`, `parked_at` and `park_count`, its lease released.
     Nothing claims it until a person calls `resume`, which queues it again and moves its `deadline_at` on by the time
     it spent parked. `resume` takes an optional `note`, appended as the next user turn as `decide :repair` appends a
-    reviewer's; a note is refused on a `running` run and on one waiting on its tool calls. The `run` section's
-    `max_parks` (default 3) caps parks: past it the run fails as `:permanent`, `"park_limit"`. A sweep of your own that
-    fails waiting runs past their deadline must leave alone `AshAgent.Run.person_held/0` (`:review`, `:stuck`). Hosts
-    generate a migration for the columns.
+    reviewer's; a note is refused on a `running` run, on one waiting on its tool calls, and on one waiting on `:review`
+    (send a reviewer's note through `decide :repair`). A resume read before a later park is refused as stale. The `run`
+    section's `max_parks` (default 3) caps parks: past it the run fails as `:permanent`, `"park_limit"`. A sweep of your
+    own that fails waiting runs past their deadline must leave alone `AshAgent.Run.person_held/0` (`:review`,
+    `:needs_person`); one that ends a parked run clears `blocked_reason` and `parked_at` with `blocked_on`, as
+    `request_cancel` does. Hosts generate a migration for the columns.
 
 ### What you add on the resources
 

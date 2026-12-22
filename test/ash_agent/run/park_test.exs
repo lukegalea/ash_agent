@@ -45,7 +45,7 @@ defmodule AshAgent.Run.ParkTest do
   defp reload(run), do: Domain.get_run!(run.id)
   defp needs_step?(run), do: Ash.load!(reload(run), :needs_step).needs_step
   defp prepare(fun), do: Application.put_env(:ash_agent, :test_prepare, fun)
-  defp park_always, do: prepare(fn _run, _messages -> {:park, :stuck, @reason} end)
+  defp park_always, do: prepare(fn _run, _messages -> {:park, :needs_person, @reason} end)
   defp go_on, do: Application.delete_env(:ash_agent, :test_prepare)
 
   defp parked!(run) do
@@ -77,7 +77,7 @@ defmodule AshAgent.Run.ParkTest do
 
       assert %{
                status: :waiting,
-               blocked_on: :stuck,
+               blocked_on: :needs_person,
                blocked_reason: @reason,
                parked_at: %DateTime{},
                park_count: 1,
@@ -86,7 +86,7 @@ defmodule AshAgent.Run.ParkTest do
                budget_reserved: 0
              } = parked
 
-      assert Status.run(parked) == {:waiting, :stuck}
+      assert Status.run(parked) == {:waiting, :needs_person}
       assert AshAgent.Run.person_held?(parked)
     end
 
@@ -101,7 +101,7 @@ defmodule AshAgent.Run.ParkTest do
       assert Exception.message(error) =~ "only a person resuming it lifts that"
 
       assert ScriptedModel.requests() == []
-      assert %{status: :waiting, blocked_on: :stuck, lease_epoch: 1} = reload(run)
+      assert %{status: :waiting, blocked_on: :needs_person, lease_epoch: 1} = reload(run)
     end
 
     test "on a run already at the cap fails it for good", %{run: run} do
@@ -130,7 +130,7 @@ defmodule AshAgent.Run.ParkTest do
       parked!(run)
 
       assert_received {[:ash_agent, :run, :park], ^ref, %{count: 1},
-                       %{blocked_on: :stuck, reason: @reason, parks: 0, max_parks: 3}}
+                       %{blocked_on: :needs_person, reason: @reason, parks: 0, max_parks: 3}}
     end
   end
 
@@ -194,7 +194,7 @@ defmodule AshAgent.Run.ParkTest do
 
       for count <- 2..3 do
         assert {:ok, _} = resume(run, nurse)
-        assert %{park_count: ^count, blocked_on: :stuck} = parked!(run)
+        assert %{park_count: ^count, blocked_on: :needs_person} = parked!(run)
       end
 
       assert {:ok, _} = resume(run, nurse)
@@ -214,7 +214,7 @@ defmodule AshAgent.Run.ParkTest do
                  Domain.resume_run(reload(run), %{note: "SYNTHETIC"}, opts)
       end
 
-      assert %{status: :waiting, blocked_on: :stuck, step_seq: 0} = reload(run)
+      assert %{status: :waiting, blocked_on: :needs_person, step_seq: 0} = reload(run)
       assert journal(run) == []
     end
 
@@ -283,6 +283,77 @@ defmodule AshAgent.Run.ParkTest do
       assert {:error, %Ash.Error.Invalid{} = error} = resume(run, nurse)
       assert Exception.message(error) =~ "the run is not paused"
       assert %{status: :waiting, blocked_on: :limit} = reload(run)
+    end
+  end
+
+  describe "what a park leaves for the acts that follow" do
+    test "a resume read before a later park is refused, with or without a note", %{
+      nurse: nurse,
+      run: run
+    } do
+      parked!(run)
+      stale = reload(run)
+      assert {:ok, _} = resume(run, nurse)
+      park_always()
+      assert {:ok, :waiting} = step(run)
+      go_on()
+      again = reload(run)
+      assert %{park_count: 2, blocked_on: :needs_person, step_seq: 0} = again
+
+      # A host without a lock on every write: only the package's own guard stands.
+      stale = %{stale | revision: again.revision}
+
+      for input <- [%{}, %{note: "SYNTHETIC: written for the first park"}] do
+        assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+                 Domain.resume_run(stale, input, actor: nurse)
+      end
+
+      assert %{status: :waiting, blocked_on: :needs_person, park_count: 2, step_seq: 0} =
+               reload(run)
+
+      assert journal(run) == []
+    end
+
+    test "parks and resumes are not claims that died", %{nurse: nurse, run: run} do
+      for _round <- 1..3 do
+        assert %{claims_since_turn: 0} = parked!(run)
+        assert {:ok, _} = resume(run, nurse)
+      end
+
+      assert %{status: :queued, park_count: 3, claims_since_turn: 0} = reload(run)
+      {:ok, claimed} = Stepper.claim(reload(run), machinery())
+      assert claimed.claims_since_turn == 1
+    end
+
+    test "cancelling a parked run clears the park", %{nurse: nurse, run: run} do
+      parked!(run)
+      Domain.request_run_cancel!(reload(run), actor: nurse)
+
+      assert %{status: :cancelled, blocked_on: nil, blocked_reason: nil, parked_at: nil} =
+               reload(run)
+    end
+  end
+
+  describe "a note on a run under review" do
+    test "is refused: the reviewer's note goes through decide :repair", %{
+      nurse: nurse,
+      run: run
+    } do
+      set!(run, status: "waiting", blocked_on: "review")
+      Domain.pause_run!(reload(run), actor: nurse)
+
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               resume(run, %{note: "SYNTHETIC: change the answer"}, nurse)
+
+      assert Exception.message(error) =~ "decide"
+
+      assert %{status: :waiting, blocked_on: :review, paused_at: %DateTime{}, step_seq: 0} =
+               reload(run)
+
+      assert journal(run) == []
+
+      # Without a note it is the pause it always was.
+      assert {:ok, %{status: :waiting, blocked_on: :review, paused_at: nil}} = resume(run, nurse)
     end
   end
 end

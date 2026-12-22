@@ -99,8 +99,8 @@ defmodule AshAgent.Execution.Status do
       iex> AshAgent.Execution.Status.run(%{status: :waiting, blocked_on: :tools})
       {:waiting, :tools}
 
-      iex> AshAgent.Execution.Status.run(%{status: :waiting, blocked_on: :stuck})
-      {:waiting, :stuck}
+      iex> AshAgent.Execution.Status.run(%{status: :waiting, blocked_on: :needs_person})
+      {:waiting, :needs_person}
 
       iex> AshAgent.Execution.Status.run(%{status: :queued, paused_at: ~U[2026-01-15 09:00:00Z]})
       {:waiting, :pause}

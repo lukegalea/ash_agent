@@ -165,7 +165,7 @@ defmodule AshAgent.Run.ReadingTest do
 
   describe "a run that waits on a person" do
     test "says what for" do
-      for on <- [:budget, :limit, :review, :stuck] do
+      for on <- [:budget, :limit, :review, :needs_person] do
         assert %{reading: :waiting_on_person, reasons: [%{code: :needs_decision, waits_on: ^on}]} =
                  read(waiting([], blocked_on: on))
       end

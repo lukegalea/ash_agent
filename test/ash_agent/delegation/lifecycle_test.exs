@@ -723,7 +723,7 @@ defmodule AshAgent.Delegation.LifecycleTest do
       {call, child} = child!(run, [])
 
       Application.put_env(:ash_agent, :test_prepare, fn
-        %{id: id}, _messages when id == child.id -> {:park, :stuck, "SYNTHETIC: stuck"}
+        %{id: id}, _messages when id == child.id -> {:park, :needs_person, "SYNTHETIC: stuck"}
         _run, messages -> {:ok, messages}
       end)
 

@@ -45,7 +45,7 @@ defmodule AshAgent.Run do
   `blocked_on`: `:tools` (its tool calls' invocations), `:budget` (its token budget is
   spent), `:limit` (its step or tool-call limit, or a meter of its mission's envelope, is
   reached), `:review` (a person decides its answer: see "A run under a mission") or
-  `:stuck` (its host parked it for a person: see "A parked run"). A run waiting on its
+  `:needs_person` (its host parked it for a person: see "A parked run"). A run waiting on its
   budget stays until its host extends it (`extend`); one waiting on a limit stays until
   its host lifts it.
 
@@ -161,8 +161,14 @@ defmodule AshAgent.Run do
       them alone.
 
   `resume` with a note is refused on a run that is under way (`running`), or that waits on its
-  tool calls, where the note would come between a call and its result. A note on a paused run
-  that waits on anything else is appended and leaves it waiting.
+  tool calls, where the note would come between a call and its result, or on review, where a
+  reviewer's note goes through `decide :repair`. A note on a paused run that waits on anything
+  else is appended and leaves it waiting. A resume read before a later park is refused as a
+  stale record: it is filtered on the `park_count` it read.
+
+  `request_cancel` clears `blocked_reason` and `parked_at` with `blocked_on`. A host action of
+  its own that ends a parked run (a deadline sweep, say) clears them too, or the row still
+  describes a park.
 
   ## How a run is doing
 
@@ -221,13 +227,13 @@ defmodule AshAgent.Run do
 
   @failure_classes AshAgent.Invocation.failure_classes()
 
-  @park_reasons [:stuck]
+  @park_reasons [:needs_person]
   @person_held [:review | @park_reasons]
   @blocked_on [:tools, :human, :budget, :limit, :review | @park_reasons]
 
   @doc """
   What a host's `c:AshAgent.Runtime.prepare_messages/2` may park a run on
-  (`{:park, blocked_on, reason}`): `:stuck`.
+  (`{:park, blocked_on, reason}`): `:needs_person`.
   """
   @spec park_reasons() :: [atom()]
   def park_reasons, do: @park_reasons
@@ -238,7 +244,7 @@ defmodule AshAgent.Run do
   A paused run is not among them: its deadline keeps running.
 
       iex> AshAgent.Run.person_held()
-      [:review, :stuck]
+      [:review, :needs_person]
   """
   @spec person_held() :: [atom()]
   def person_held, do: @person_held
@@ -247,7 +253,7 @@ defmodule AshAgent.Run do
   Whether a run, or what it waits on, is held for a person (`person_held/0`): a row is when it
   is `waiting` on one of them.
 
-      iex> AshAgent.Run.person_held?(:stuck)
+      iex> AshAgent.Run.person_held?(:needs_person)
       true
 
       iex> AshAgent.Run.person_held?(%{status: :waiting, blocked_on: :review})
@@ -553,6 +559,8 @@ defmodule AshAgent.Run do
       change transition_state(:cancelled)
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
       change set_attribute(:blocked_on, nil)
+      change set_attribute(:blocked_reason, nil)
+      change set_attribute(:parked_at, nil)
       # Its lease stays: the worker that holds it may be in a model call, which nobody has
       # counted yet (`AshAgent.Mission.Account`). `settle` ends it.
       change AshAgent.Run.Changes.CancelInvocations

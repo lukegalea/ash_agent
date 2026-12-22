@@ -11,13 +11,23 @@ defmodule AshAgent.Run.Changes.Resume do
       the time it spent parked.
     * `note`, when given, is appended as the run's next user turn, as a reviewer's
       `decide :repair` note is. It is refused on a run that is `running` (a step is under way,
-      and its record would land after the note it never saw) and on one that waits on its tool
-      calls (the note would come between a call and its result).
+      and its record would land after the note it never saw), on one that waits on its tool
+      calls (the note would come between a call and its result), and on one that waits on
+      `:review`: the run's answer is a person's to decide, and a reviewer's note goes through
+      `decide :repair`, which sends the answer back with it. A note on that run would leave the
+      answer it asks to change for a later `decide :accept` to complete.
 
   A paused run with no note is left as it was: `resume` only clears its pause.
+
+  The act is filtered on the `park_count` it read, as well as on the conditions the action's
+  filter holds: a resume read before a later park (a second click, a screen left open) matches
+  no row and is refused as a stale record, and neither lifts a park the person never saw nor
+  puts the note written for one park into the conversation after the next.
   """
 
   use Ash.Resource.Change
+
+  require Ash.Expr
 
   alias AshAgent.Run.Changes.PersonTurn
 
@@ -26,6 +36,7 @@ defmodule AshAgent.Run.Changes.Resume do
     data = changeset.data
 
     changeset
+    |> Ash.Changeset.filter(Ash.Expr.expr(park_count == ^data.park_count))
     |> unpark(data)
     |> note(Ash.Changeset.get_argument(changeset, :note), data, context)
   end
@@ -76,6 +87,14 @@ defmodule AshAgent.Run.Changes.Resume do
     Ash.Changeset.add_error(changeset,
       field: :note,
       message: "the run waits on its tool calls; a note would come between a call and its result"
+    )
+  end
+
+  defp note(changeset, _note, %{status: :waiting, blocked_on: :review}, _context) do
+    Ash.Changeset.add_error(changeset,
+      field: :note,
+      message:
+        "the run's answer waits on review; send it back with the note through decide :repair"
     )
   end
 

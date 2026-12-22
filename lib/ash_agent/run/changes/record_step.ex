@@ -27,7 +27,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
   A step that took in a result from outside (`tainted`) marks the run `tainted?`. A step of
   a run under a mission may also record that it gave the run its self-check turn
   (`self_checked`), and its done-condition's `verdict`. A turn of the model among `steps`
-  starts `claims_since_turn` over. What a call used is recorded by `settle`.
+  starts `claims_since_turn` over, and so does a park (`parks`): the claim that parked the run
+  did not die, it recorded what came of it. What a call used is recorded by `settle`.
 
   `outcome` moves the run: `:running` (it carries on: only messages are appended, and
   `lease_for` renews the lease under the same epoch),
@@ -63,7 +64,7 @@ defmodule AshAgent.Run.Changes.RecordStep do
         park_count: data.park_count + arg.(:parks),
         prompt_fingerprint: arg.(:prompt_fingerprint) || data.prompt_fingerprint
       }
-      |> Map.merge(if turn?(steps), do: %{claims_since_turn: 0}, else: %{})
+      |> Map.merge(if turn?(steps) or arg.(:parks) > 0, do: %{claims_since_turn: 0}, else: %{})
       |> Map.merge(if arg.(:self_checked), do: %{self_checked?: true}, else: %{})
       |> Map.merge(if arg.(:verdict), do: %{verdict: arg.(:verdict)}, else: %{})
       |> Map.merge(state_attributes(outcome, changeset))

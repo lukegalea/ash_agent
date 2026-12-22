@@ -103,7 +103,7 @@ defmodule AshAgent.Run.PrepareMessagesTest do
         {"a failure with no code", {:fail, :permanent, nil, "why"}},
         {"a park on what is not a park reason", {:park, :lunch, "SYNTHETIC: away"}},
         {"a park on a reason only the package sets", {:park, :review, "SYNTHETIC: look"}},
-        {"a park with no reason", {:park, :stuck, nil}},
+        {"a park with no reason", {:park, :needs_person, nil}},
         {"a park with no blocked_on", {:park, "SYNTHETIC: stuck"}}
       ] do
     test "#{name} fails the run closed: the model is not called", %{run: run} do
