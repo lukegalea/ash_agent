@@ -8,8 +8,8 @@ defmodule AshAgent.Run.Changes.Continue do
 
   `decide :repair` sends a run waiting on review back with a note. A run its done-condition
   completed, or one that failed, is final, and a person who reads its work and finds a flaw
-  its checks missed continues it instead: the new run is a child of the ended one
-  (`continued_from_id`), and everything recorded about the ended run (its status, answer,
+  its checks missed continues it instead: the continuation names the run it continues in
+  `continued_from_id`, and everything recorded about the ended run (its status, answer,
   verdict, journal, tool calls and lineage events) stands.
 
   ## What is refused
@@ -22,9 +22,10 @@ defmodule AshAgent.Run.Changes.Continue do
       `decide`, a paused one resumed with `resume`); a cancelled one was stopped by a person;
     * another run started it (`AshAgent.Delegation`): its tools and budget were a share of
       that run's, which a continuation would not be held to. Continue the run that delegated;
-    * its repair count would pass its version's `max_repairs`, the bound every repair turn of
-      the run is held to: the continuation is a repair turn too, so its `repair_count` is the
-      ended run's plus one;
+    * it has been continued already. A run is continued once, so a second submit, or two people
+      acting at once, start one run and not two in the same workspace: the run's identity on
+      `continued_from_id` refuses the second of two that race. To carry on again, continue the
+      latest continuation;
     * its conversation can no longer be read (`AshAgent.Run.Journal.messages/2`);
     * the actor is not a person acting as themselves (`AshAgent.Mission.Person`);
     * `start` refuses it: it is started as `start` starts a run, with the actor as the person
@@ -42,22 +43,31 @@ defmodule AshAgent.Run.Changes.Continue do
   Its journal is the ended run's conversation, copied step by step: the ended run's `input`
   first, as a user turn, then each of its steps, then the note as the next user turn. Its own
   `input` is empty, so a host that seals content at rest seals the copy as it seals any step.
-  A tool call the ended run made and never read the result of is answered, before the note,
-  as having no known outcome: whatever it did stands, and the model is told to check before
-  calling it again.
+  A tool call the ended run made and never read the result of is answered before the note.
+  When its invocation has finished (the run failed, say at its deadline, before its next step
+  read the result), the answer is the one a step would have read
+  (`AshAgent.Run.Stepper`: the recorded result, checked by `AshAgent.Run.ToolResult`, or why
+  it did not run), and a result from outside taints the continuation. Otherwise, a call whose
+  invocation is still open or that has none, it is answered as having no known outcome:
+  whatever it did stands, and the model is told to check before calling it again. The journal
+  and the invocations are read, and the results checked, before the continuation's
+  transaction opens.
 
   Its counters, budget, deadline and verdict are its own, as for any run: its version's limits
-  apply afresh, its answer is judged by the same done-condition, and it has its own lineage
-  `START` and, when it delegates, its own children. Its first step is enqueued in the same
-  transaction.
+  apply afresh, `max_repairs` included (its `repair_count` starts at 0, so a run its
+  done-condition failed as `"criteria_not_met"` gets its repair turns again), its answer is
+  judged by the same done-condition, and it has its own lineage `START` and, when it
+  delegates, its own children. Its first step is enqueued in the same transaction.
   """
 
   use Ash.Resource.Change
 
+  require Ash.Query
+
   alias AshAgent.Delegation.Child
   alias AshAgent.Mission.Person
   alias AshAgent.Run.Changes.{RecordStep, Start}
-  alias AshAgent.Run.{Info, Journal}
+  alias AshAgent.Run.{Info, Journal, Stepper, Toolset}
 
   @continuable [:completed, :failed]
 
@@ -68,12 +78,12 @@ defmodule AshAgent.Run.Changes.Continue do
   def change(changeset, opts, context) do
     with {:ok, run} <- ended_run(changeset, context),
          :ok <- continuable(run),
-         {:ok, version} <- version(changeset, run),
-         :ok <- within_repairs(run, version) do
+         :ok <- not_continued(changeset, run),
+         {:ok, version} <- version(changeset, run) do
       changeset
       |> carry(run)
-      |> Ash.Changeset.before_action(&person(&1, context))
-      |> Ash.Changeset.before_action(&journal(&1, run))
+      |> Ash.Changeset.before_transaction(&person(&1, context))
+      |> Ash.Changeset.before_transaction(&journal(&1, run, version))
       |> Ash.Changeset.after_action(&seed(&1, &2, context))
       |> Start.change(opts, context)
     else
@@ -134,21 +144,17 @@ defmodule AshAgent.Run.Changes.Continue do
     end
   end
 
-  defp within_repairs(run, version) do
-    max = max_repairs(version)
-
-    if run.repair_count + 1 > max,
-      do:
-        refuse(
-          "it has had #{run.repair_count} of the #{max} repair turns its version allows " <>
-            "(max_repairs)"
-        ),
-      else: :ok
-  end
-
-  defp max_repairs(version) do
-    limits = Map.new(version.limits || %{}, fn {key, value} -> {to_string(key), value} end)
-    limits["max_repairs"] || 0
+  # A run is continued once. This reads past the actor's policies, so a continuation the actor
+  # cannot read still counts; the identity on `continued_from_id` refuses a second that races.
+  defp not_continued(changeset, run) do
+    changeset.resource
+    |> Ash.Query.filter(continued_from_id == ^run.id)
+    |> Ash.exists(tenant: changeset.tenant, authorize?: false)
+    |> case do
+      {:ok, false} -> :ok
+      {:ok, true} -> refuse("it has been continued already: continue its latest continuation")
+      {:error, error} -> {:error, error}
+    end
   end
 
   # --- the new run ---------------------------------------------------------
@@ -158,7 +164,6 @@ defmodule AshAgent.Run.Changes.Continue do
     |> Ash.Changeset.set_context(%{ash_agent_continue: run})
     |> Ash.Changeset.force_change_attributes(%{
       continued_from_id: run.id,
-      repair_count: run.repair_count + 1,
       mode: run.mode,
       fixtures: run.fixtures,
       variables: Journal.value(run, :variables, tenant: changeset.tenant),
@@ -185,24 +190,31 @@ defmodule AshAgent.Run.Changes.Continue do
     end)
   end
 
-  # The ended run's journal, read in the transaction that writes the continuation. A final run
-  # takes no more steps, so it is the journal the person read.
-  defp journal(%{valid?: false} = changeset, _run), do: changeset
+  # The ended run's journal, read before the transaction that writes the continuation opens: a
+  # final run takes no more steps, so it is the journal the person read, and the results it
+  # never read are checked (`AshAgent.Run.ToolResult`, which may ask a judge) with no
+  # transaction held open.
+  defp journal(%{valid?: false} = changeset, _run, _version), do: changeset
 
-  defp journal(changeset, run) do
+  defp journal(changeset, run, version) do
     opts = [tenant: changeset.tenant]
     note = Ash.Changeset.get_argument(changeset, :note)
     input = Journal.value(run, :input, opts)
 
     with {:ok, steps} <- Journal.steps(run, opts),
          {:ok, messages} <- readable(input, steps) do
+      {answers, tainted?} = unanswered(run, version, messages, steps, opts)
+
       seeded =
         opening(input) ++
           Enum.map(steps, &Map.take(&1, [:role, :parts, :tool_calls, :prompt_fingerprint])) ++
-          unanswered(messages) ++ [Journal.user_step(note)]
+          answers ++ [Journal.user_step(note)]
 
       changeset
       |> Ash.Changeset.force_change_attribute(:step_seq, length(seeded))
+      |> then(
+        &if(tainted?, do: Ash.Changeset.force_change_attribute(&1, :tainted?, true), else: &1)
+      )
       |> Ash.Changeset.put_context(:ash_agent_continue_steps, seeded)
     else
       {:error, error} -> Ash.Changeset.add_error(changeset, error)
@@ -219,12 +231,47 @@ defmodule AshAgent.Run.Changes.Continue do
   defp opening(input) when is_binary(input) and input != "", do: [Journal.user_step(input)]
   defp opening(_none), do: []
 
-  defp unanswered(messages) do
-    for call <- AshAi.ToolLoop.pending_tool_calls(messages) do
-      call.id
-      |> AshAgent.Storable.mark()
-      |> Journal.tool_result(Jason.encode!(%{error: @unknown_outcome}))
-      |> Journal.step(nil)
+  # The calls the ended run made and never read: each is answered as its next step would have
+  # answered it when its invocation has finished, and as having no known outcome otherwise.
+  defp unanswered(run, version, messages, steps, opts) do
+    case AshAi.ToolLoop.pending_tool_calls(messages) do
+      [] ->
+        {[], false}
+
+      calls ->
+        answer = answerer(run, version, steps, opts)
+
+        {answers, tainted} =
+          Enum.map_reduce(calls, false, fn call, tainted? ->
+            id = AshAgent.Storable.mark(call.id)
+            {content, taints?} = answer.(id, call.name)
+            {Journal.step(Journal.tool_result(id, content), nil), tainted? or taints?}
+          end)
+
+        {answers, tainted}
+    end
+  end
+
+  defp answerer(run, version, steps, opts) do
+    unknown = {Jason.encode!(%{error: @unknown_outcome}), false}
+
+    case Info.execution_identity(run.__struct__).actor_for(run) do
+      {:ok, actor} ->
+        toolset = Toolset.build(version, actor, opts[:tenant])
+        seqs = Journal.call_seqs(steps)
+
+        fn id, name ->
+          with %{in_loop?: false} = tool <- Toolset.lookup(toolset, name),
+               row <- Stepper.call_invocation(run, Map.get(seqs, id), id, opts),
+               true <- Stepper.final_invocation?(row) do
+            Stepper.recorded_answer(run, row, tool, actor, opts)
+          else
+            _not_finished -> unknown
+          end
+        end
+
+      {:error, _no_actor} ->
+        fn _id, _name -> unknown end
     end
   end
 

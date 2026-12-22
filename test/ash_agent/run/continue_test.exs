@@ -82,6 +82,7 @@ defmodule AshAgent.Run.ContinueTest do
   defp runs, do: Ash.read!(Run, authorize?: false)
 
   defp text(step), do: Enum.map_join(step.parts, &(&1["text"] || &1[:text] || ""))
+  defp content(step), do: Enum.map_join(step.parts, &(&1["content"] || ""))
 
   defp record_call(id, licence),
     do:
@@ -110,51 +111,51 @@ defmodule AshAgent.Run.ContinueTest do
   describe "a completed run" do
     test "is continued in a new run that carries its conversation and the note",
          %{nurse: nurse} do
-      parent = completed!(nurse)
-      parent_steps = steps(parent)
+      ended = completed!(nurse)
+      ended_steps = steps(ended)
 
-      child = Domain.continue_run!(parent.id, @note, actor: nurse)
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
 
-      assert child.id != parent.id
-      assert child.run_key != parent.run_key
+      assert continuation.id != ended.id
+      assert continuation.run_key != ended.run_key
 
       assert %{
                status: :queued,
                continued_from_id: continued_from,
                agent_key: @agent,
-               repair_count: 1,
+               repair_count: 0,
                step_count: 0,
                output: nil,
                verdict: nil,
                input: nil
-             } = child
+             } = continuation
 
-      assert continued_from == parent.id
-      assert child.agent_version_id == parent.agent_version_id
-      assert child.executing_principal == %{type: :person, id: nurse.id}
-      assert Ash.load!(child, :needs_step).needs_step
+      assert continued_from == ended.id
+      assert continuation.agent_version_id == ended.agent_version_id
+      assert continuation.executing_principal == %{type: :person, id: nurse.id}
+      assert Ash.load!(continuation, :needs_step).needs_step
 
-      # The parent's input, each of its steps, then the note.
-      child_steps = steps(child)
-      assert [opening | rest] = child_steps
+      # The ended run's input, each of its steps, then the note.
+      continuation_steps = steps(continuation)
+      assert [opening | rest] = continuation_steps
       assert %{seq: 1, role: :user} = opening
       assert text(opening) == @input
-      assert {copied, [note]} = Enum.split(rest, length(parent_steps))
+      assert {copied, [note]} = Enum.split(rest, length(ended_steps))
 
       assert Enum.map(copied, &Map.take(&1, [:role, :parts, :tool_calls, :prompt_fingerprint])) ==
                Enum.map(
-                 parent_steps,
+                 ended_steps,
                  &Map.take(&1, [:role, :parts, :tool_calls, :prompt_fingerprint])
                )
 
       assert %{role: :user} = note
       assert text(note) == @note
-      assert Enum.map(child_steps, & &1.seq) == Enum.to_list(1..length(child_steps))
-      assert child.step_seq == length(child_steps)
+      assert Enum.map(continuation_steps, & &1.seq) == Enum.to_list(1..length(continuation_steps))
+      assert continuation.step_seq == length(continuation_steps)
 
       # The model sees the conversation it had, and the note as the latest turn.
       ScriptedModel.script!([{:text, ~s({"missing": 1})}])
-      assert {:ok, :completed} = step(child)
+      assert {:ok, :completed} = step(continuation)
       assert [request] = ScriptedModel.requests()
 
       messages =
@@ -163,8 +164,8 @@ defmodule AshAgent.Run.ContinueTest do
       assert [{:user, @input}, {:assistant, ~s({"missing": 0})}, {:user, @note} | _] =
                Enum.reject(messages, fn {role, _} -> role == :system end)
 
-      assert reload(child).output == %{"value" => %{"missing" => 1}}
-      assert reload(parent).output == %{"value" => %{"missing" => 0}}
+      assert reload(continuation).output == %{"value" => %{"missing" => 1}}
+      assert reload(ended).output == %{"value" => %{"missing" => 0}}
     end
 
     test "leaves the run it continues as it was: row, journal, tool calls and events",
@@ -176,13 +177,13 @@ defmodule AshAgent.Run.ContinueTest do
         {:text, ~s({"missing": 0})}
       ])
 
-      parent = start!(nurse)
-      assert {:ok, :waiting} = step(parent)
-      [row] = invocations(parent)
+      ended = start!(nurse)
+      assert {:ok, :waiting} = step(ended)
+      [row] = invocations(ended)
       {:ok, :succeeded} = AshAgent.Invocation.Executor.execute(Invocation, row.id, machinery())
-      assert {:ok, :completed} = step(parent)
+      assert {:ok, :completed} = step(ended)
 
-      before = recorded(parent)
+      before = recorded(ended)
 
       Application.put_env(:ash_agent, :open_lineage, {__MODULE__, :emit, [self()]})
       handler = "continue-verdict-#{System.unique_integer([:positive])}"
@@ -199,45 +200,50 @@ defmodule AshAgent.Run.ContinueTest do
 
       on_exit(fn -> :telemetry.detach(handler) end)
 
-      child = Domain.continue_run!(parent.id, @note, actor: nurse)
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
 
-      assert recorded(parent) == before
+      assert recorded(ended) == before
 
       # One lineage event: the continuation's own START. Nothing for the run it continues.
-      child_id = to_string(child.id)
-      assert_received {:lineage, %{"eventType" => "START", "run" => %{"runId" => ^child_id}}}
+      continuation_id = to_string(continuation.id)
+
+      assert_received {:lineage,
+                       %{"eventType" => "START", "run" => %{"runId" => ^continuation_id}}}
+
       refute_received {:lineage, _other}
       refute_received {:verdict, _run_id}
 
       # The tool call's result is in the copied journal, and nothing is asked for again.
-      assert [] = invocations(child)
-      assert Enum.count(steps(child), &(&1.role == :tool)) == 1
+      assert [] = invocations(continuation)
+      assert Enum.count(steps(continuation), &(&1.role == :tool)) == 1
     end
 
     test "under a mission, is judged again by the same done-condition", %{nurse: nurse} do
       version = published!()
       mission = version |> mission!([@observed]) |> approved!(nurse)
       ScriptedModel.script!([{:text, ~s({"missing": 0})}])
-      parent = start!(nurse, %{mission_id: mission.id})
-      assert {:ok, :completed} = step(parent)
-      assert %{verdict: %{"verdict" => "met"}} = parent = reload(parent)
+      ended = start!(nurse, %{mission_id: mission.id})
+      assert {:ok, :completed} = step(ended)
+      assert %{verdict: %{"verdict" => "met"}} = ended = reload(ended)
 
-      child = Domain.continue_run!(parent.id, @note, actor: nurse)
-      assert %{mission_id: mission_id, criteria_lock: "lock-1", verdict: nil} = child
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
+      assert %{mission_id: mission_id, criteria_lock: "lock-1", verdict: nil} = continuation
       assert mission_id == mission.id
 
-      # Its answer misses the criterion, and its repair count is already the version's
-      # `max_repairs`, so it fails as any run would.
-      ScriptedModel.script!([{:text, ~s({"missing": 2})}])
-      assert {:ok, :failed} = step(child)
+      # Its answer misses the criterion. Its repair turns are its own, so it gets one, and
+      # then fails as any run would.
+      ScriptedModel.script!([{:text, ~s({"missing": 2})}, {:text, ~s({"missing": 2})}])
+      assert {:ok, :queued} = step(continuation)
+      assert %{repair_count: 1, verdict: %{"verdict" => "not_met"}} = reload(continuation)
+      assert {:ok, :failed} = step(continuation)
 
       assert %{
                failure_class: :rejected,
                error_code: "criteria_not_met",
                verdict: %{"verdict" => "not_met"}
-             } = reload(child)
+             } = reload(continuation)
 
-      assert %{status: :completed, verdict: %{"verdict" => "met"}} = reload(parent)
+      assert %{status: :completed, verdict: %{"verdict" => "met"}} = reload(ended)
     end
 
     test "is continued about the same subject, with the same mode and variables",
@@ -252,22 +258,22 @@ defmodule AshAgent.Run.ContinueTest do
 
       ScriptedModel.script!([{:text, ~s({"missing": 0})}])
       about = %{subject_type: "AshAgent.Test.Clinician", subject_id: clinician.id}
-      parent = start!(nurse, about)
-      assert {:ok, :completed} = step(parent)
+      ended = start!(nurse, about)
+      assert {:ok, :completed} = step(ended)
 
-      parent =
-        Ash.Seed.update!(reload(parent), %{
+      ended =
+        Ash.Seed.update!(reload(ended), %{
           tainted?: true,
           correlation_id: "SYNTHETIC-correlation"
         })
 
-      child = Domain.continue_run!(parent.id, @note, actor: nurse)
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
 
-      assert Map.take(child, [:subject_type, :subject_id, :mode, :variables, :origin]) ==
-               Map.take(parent, [:subject_type, :subject_id, :mode, :variables, :origin])
+      assert Map.take(continuation, [:subject_type, :subject_id, :mode, :variables, :origin]) ==
+               Map.take(ended, [:subject_type, :subject_id, :mode, :variables, :origin])
 
-      assert child.subject_id == clinician.id
-      assert %{tainted?: true, correlation_id: "SYNTHETIC-correlation"} = child
+      assert continuation.subject_id == clinician.id
+      assert %{tainted?: true, correlation_id: "SYNTHETIC-correlation"} = continuation
     end
   end
 
@@ -276,40 +282,106 @@ defmodule AshAgent.Run.ContinueTest do
       version = published!()
       mission = version |> mission!([@judged]) |> approved!(nurse)
       ScriptedModel.script!([{:text, ~s({"missing": 0})}])
-      parent = start!(nurse, %{mission_id: mission.id})
-      assert {:ok, :waiting} = step(parent)
-      parent = Domain.decide_run!(reload(parent), :reject, actor: nurse)
-      assert %{status: :failed, repair_count: 0} = parent
+      ended = start!(nurse, %{mission_id: mission.id})
+      assert {:ok, :waiting} = step(ended)
+      ended = Domain.decide_run!(reload(ended), :reject, actor: nurse)
+      assert %{status: :failed, repair_count: 0} = ended
 
-      child = Domain.continue_run!(parent.id, @note, actor: nurse)
-      assert %{status: :queued, repair_count: 1} = child
-      assert %{status: :failed, error_code: "verdict_rejected"} = reload(parent)
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
+      assert %{status: :queued, repair_count: 0} = continuation
+      assert %{status: :failed, error_code: "verdict_rejected"} = reload(ended)
+    end
+
+    test "a run its done-condition failed is continued, with its repair turns again",
+         %{nurse: nurse} do
+      version = published!()
+      mission = version |> mission!([@observed]) |> approved!(nurse)
+      ScriptedModel.script!([{:text, ~s({"missing": 2})}, {:text, ~s({"missing": 2})}])
+      ended = start!(nurse, %{mission_id: mission.id})
+      assert {:ok, :queued} = step(ended)
+      assert {:ok, :failed} = step(ended)
+      assert %{error_code: "criteria_not_met", repair_count: 1} = reload(ended)
+
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
+      assert %{status: :queued, repair_count: 0} = continuation
+
+      # It misses the criterion once more, and gets a repair turn of its own before it passes.
+      ScriptedModel.script!([{:text, ~s({"missing": 2})}, {:text, ~s({"missing": 0})}])
+      assert {:ok, :queued} = step(continuation)
+      assert {:ok, :completed} = step(continuation)
+
+      assert %{repair_count: 1, verdict: %{"verdict" => "met"}} = reload(continuation)
+      assert %{status: :failed, repair_count: 1} = reload(ended)
+    end
+
+    test "a run that used its repair turn and completed is continued", %{nurse: nurse} do
+      version = published!()
+      mission = version |> mission!([@observed]) |> approved!(nurse)
+      ScriptedModel.script!([{:text, ~s({"missing": 2})}, {:text, ~s({"missing": 0})}])
+      ended = start!(nurse, %{mission_id: mission.id})
+      assert {:ok, :queued} = step(ended)
+      assert {:ok, :completed} = step(ended)
+      assert %{repair_count: 1} = reload(ended)
+
+      assert %{status: :queued, repair_count: 0} =
+               Domain.continue_run!(ended.id, @note, actor: nurse)
+    end
+
+    test "a governed call that finished before the run failed is answered with its result",
+         %{nurse: nurse} do
+      published!()
+      ScriptedModel.script!([{:tools, [record_call("call_a", "RN-1")]}])
+      ended = start!(nurse)
+      assert {:ok, :waiting} = step(ended)
+      [row] = invocations(ended)
+      {:ok, :succeeded} = AshAgent.Invocation.Executor.execute(Invocation, row.id, machinery())
+
+      # The run fails at its deadline before a step reads the call's result.
+      Ash.Seed.update!(reload(ended), %{deadline_at: DateTime.add(DateTime.utc_now(), -60)})
+      assert {:ok, :failed} = step(ended)
+      assert %{error_code: "deadline_passed"} = reload(ended)
+      [row] = invocations(ended)
+      assert %{status: :succeeded, result: %{"id" => record_id}} = row
+
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
+
+      assert [%{role: :user}, %{role: :assistant}, tool, %{role: :user}] = steps(continuation)
+      assert %{role: :tool} = tool
+      refute content(tool) =~ "outcome is not known"
+      assert Jason.decode!(content(tool)) == Jason.decode!(Jason.encode!(row.result))
+      assert content(tool) =~ record_id
+
+      # The model reads the result, and the call is not made again.
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      assert {:ok, :completed} = step(continuation)
+      assert [] = invocations(continuation)
+      assert length(invocations(ended)) == 1
     end
 
     test "a call it made and never read is answered as having no known outcome",
          %{nurse: nurse} do
       published!()
       ScriptedModel.script!([{:tools, [record_call("call_a", "RN-1")]}])
-      parent = start!(nurse)
-      assert {:ok, :waiting} = step(parent)
+      ended = start!(nurse)
+      assert {:ok, :waiting} = step(ended)
 
-      parent =
-        Ash.Seed.update!(reload(parent), %{
+      ended =
+        Ash.Seed.update!(reload(ended), %{
           status: :failed,
           blocked_on: nil,
           failure_class: :timeout,
           error_code: "deadline"
         })
 
-      child = Domain.continue_run!(parent.id, @note, actor: nurse)
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
 
       assert [%{role: :user}, %{role: :assistant}, %{role: :tool}, %{role: :user}] =
-               steps(child)
+               steps(continuation)
 
       # The model is asked with the call answered, and the call is not made again.
       ScriptedModel.script!([{:text, ~s({"missing": 0})}])
-      assert {:ok, :completed} = step(child)
-      assert [] = invocations(child)
+      assert {:ok, :completed} = step(continuation)
+      assert [] = invocations(continuation)
 
       assert [request] = ScriptedModel.requests()
       assert [answered] = for(%{role: :tool} = message <- request.messages, do: message)
@@ -353,23 +425,55 @@ defmodule AshAgent.Run.ContinueTest do
                "this one is cancelled"
     end
 
-    test "past the version's max_repairs", %{nurse: nurse} do
-      parent = completed!(nurse)
-      parent = Ash.Seed.update!(parent, %{repair_count: 1})
-      before = recorded(parent)
+    test "for a run continued already, a second submit included", %{nurse: nurse} do
+      ended = completed!(nurse)
+      first = Domain.continue_run!(ended.id, @note, actor: nurse)
+      before = recorded(ended)
 
-      assert refusal(Domain.continue_run(parent.id, @note, actor: nurse)) =~
-               "it has had 1 of the 1 repair turns its version allows"
+      assert refusal(Domain.continue_run(ended.id, @note, actor: nurse)) =~
+               "it has been continued already: continue its latest continuation"
 
-      assert recorded(parent) == before
-      assert length(runs()) == 1
+      assert refusal(
+               Domain.continue_run(ended.id, @note, %{run_key: "SYNTHETIC-key"}, actor: nurse)
+             ) =~
+               "continued already"
+
+      assert recorded(ended) == before
+      assert length(runs()) == 2
+
+      # Carrying on again is continuing the latest continuation, once it has ended.
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      assert {:ok, :completed} = step(first)
+      assert %{continued_from_id: first_id} = Domain.continue_run!(first.id, @note, actor: nurse)
+      assert first_id == first.id
+    end
+
+    test "for a second continuation that races the first: the identity refuses it",
+         %{nurse: nurse} do
+      ended = completed!(nurse)
+      first = Domain.continue_run!(ended.id, @note, actor: nurse)
+
+      # As a racing create would reach the table, past the check that reads it first.
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          first
+          |> Map.take([:agent_key, :agent_version_id, :executing_principal, :continued_from_id])
+          |> Map.merge(%{
+            run_key: "SYNTHETIC-race",
+            budget_limit: 1,
+            deadline_at: DateTime.utc_now()
+          })
+          |> then(&Ash.Seed.seed!(Run, &1))
+        end
+
+      assert Exception.message(error) =~ "continued already"
     end
 
     test "with an empty note", %{nurse: nurse} do
-      parent = completed!(nurse)
+      ended = completed!(nurse)
 
       for note <- [nil, "", "   "] do
-        assert refusal(Domain.continue_run(parent.id, note, actor: nurse)) =~ "note"
+        assert refusal(Domain.continue_run(ended.id, note, actor: nurse)) =~ "note"
       end
 
       assert length(runs()) == 1
@@ -383,15 +487,15 @@ defmodule AshAgent.Run.ContinueTest do
     end
 
     test "for anyone but a person acting as themselves", %{nurse: nurse} do
-      parent = completed!(nurse)
+      ended = completed!(nurse)
       bot = %{automation: "SYNTHETIC-bot", for: nurse}
 
       assert {:error, %Ash.Error.Forbidden{errors: [%AshAgent.Mission.NotAPerson{}]}} =
-               Domain.continue_run(parent.id, @note, actor: bot)
+               Domain.continue_run(ended.id, @note, actor: bot)
 
       assert {:error, %Ash.Error.Forbidden{errors: [%AshAgent.Mission.NotAPerson{}]}} =
                Run
-               |> Ash.Changeset.for_create(:continue, %{run_id: parent.id, note: @note},
+               |> Ash.Changeset.for_create(:continue, %{run_id: ended.id, note: @note},
                  actor: nurse,
                  context: %{ash_agent: %{run_id: Ash.UUID.generate()}}
                )

@@ -631,7 +631,7 @@
   "custom_indexes": [],
   "custom_statements": [],
   "has_create_action": true,
-  "hash": "80DB4EE8D2E2D573965C78380A31D511129112FDEBC9DEA558D6E2C068F37D02",
+  "hash": "DAF2300F3F97E23F194604FFCD631714F77B3A7B53FB6C3A6600BDBAFA0EF67A",
   "identities": [
     {
       "all_tenants?": false,
@@ -658,6 +658,20 @@
         }
       ],
       "name": "unique_key",
+      "nils_distinct?": true,
+      "where": null
+    },
+    {
+      "all_tenants?": false,
+      "base_filter": null,
+      "index_name": "delegating_runs_continued_once_index",
+      "keys": [
+        {
+          "type": "atom",
+          "value": "continued_from_id"
+        }
+      ],
+      "name": "continued_once",
       "nils_distinct?": true,
       "where": null
     }

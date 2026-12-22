@@ -167,17 +167,22 @@ defmodule AshAgent.Run do
 
   The new run names the one it continues in `continued_from_id`. It is pinned to the same
   version and works under the same mission, about the same subject, with the same variables
-  and mode. Its journal is the ended run's conversation followed by the person's note, and its
-  `repair_count` is the ended run's plus one, which the version's `max_repairs` bounds as it
-  bounds every repair turn. Its answer is judged by the same done-condition as any run's, and
-  it has its own lineage events, verdict and children. The run it continues is not written:
-  its status, answer, verdict, journal and events stand.
+  and mode. Its journal is the ended run's conversation followed by the person's note; a call
+  the ended run made and never read is answered first, with its invocation's result when it has
+  finished. Its counters are its own, as for any run: its `repair_count` starts at 0, so a run
+  its done-condition failed (`"criteria_not_met"`) gets its version's repair turns again. Its
+  answer is judged by the same done-condition as any run's, and it has its own lineage events,
+  verdict and children. The run it continues is not written: its status, answer, verdict,
+  journal and events stand.
 
-  Only a run that `completed` or `failed` is continued, by a person acting as themselves. A run
-  still under way is refused (one waiting on review is decided with `decide`, a paused one
-  resumed), as is a cancelled one, one another run started (`AshAgent.Delegation`: continue the
-  run that started it), and one whose next repair would pass `max_repairs`. Who may continue
-  which run is the host's policy; the run continued is read as the actor.
+  Only a run that `completed` or `failed` is continued, by a person acting as themselves, and
+  only once (identity `continued_once`): a second submit, or two people acting at once, start
+  one run, not two working on the same subject. To carry on again, continue the latest
+  continuation. Each continuation is a person's act, and under a mission it draws on the
+  mission's envelope like any start. A run still under way is refused (one waiting on review is
+  decided with `decide`, a paused one resumed), as is a cancelled one and one another run
+  started (`AshAgent.Delegation`: continue the run that started it). Who may continue which run
+  is the host's policy; the run continued is read as the actor.
 
   ## Runs that cause no effects
 
@@ -872,12 +877,18 @@ defmodule AshAgent.Run do
 
       description """
       The run this one continues (`continue`): one that completed or failed, which a person
-      carried on from with a note.
+      carried on from with a note. A run is continued once (identity `continued_once`).
       """
     end
   end
 
   identities do
     identity :unique_key, [:run_key]
+
+    # A run is continued once (`AshAgent.Run.Changes.Continue`): of two continuations of the
+    # same run that race, the second is refused. Runs that continue none are all nil.
+    identity :continued_once, [:continued_from_id] do
+      message "the run has been continued already: continue its latest continuation"
+    end
   end
 end

@@ -643,7 +643,7 @@
   "custom_indexes": [],
   "custom_statements": [],
   "has_create_action": true,
-  "hash": "ECA32E6E3A1326788CEEEE2D1B1194E5D07A95DE2C31D945A96DD76D7B1FD676",
+  "hash": "59F09D4E68D354D7C8A4CBEDB80916701F76556CFDE185AAB2E11A2366C220AF",
   "identities": [
     {
       "all_tenants?": false,
@@ -670,6 +670,20 @@
         }
       ],
       "name": "unique_key",
+      "nils_distinct?": true,
+      "where": null
+    },
+    {
+      "all_tenants?": false,
+      "base_filter": null,
+      "index_name": "readings_runs_continued_once_index",
+      "keys": [
+        {
+          "type": "atom",
+          "value": "continued_from_id"
+        }
+      ],
+      "name": "continued_once",
       "nils_distinct?": true,
       "where": null
     }

@@ -564,10 +564,12 @@ end
    `continue` (the run's id and a note, both required), which starts a new run and returns it. The new run names the
    ended one in `continued_from_id`, pins its version, works under its mission (which must still be approved for that
    version) about its subject, with its mode and variables, and starts from its conversation with the note as the next
-   user turn. Its `repair_count` is the ended run's plus one, within `max_repairs`, and its answer is judged by the same
-   done-condition. The ended run is not written. A run still under way, a cancelled run and a child run are refused.
-   This holds for a run without a mission too. Write a policy for who may continue which run; the run continued is
-   read as the actor. Hosts generate a migration for the column.
+   user turn (a call it never read is answered with its invocation's result when that has finished). Its counters are
+   its own (`repair_count` starts at 0) and its answer is judged by the same done-condition. The ended run is not
+   written. A run is continued once: continue the latest continuation to carry on again. A run still under way, a
+   cancelled run and a child run are refused. This holds for a run without a mission too. Write a policy for who may
+   continue which run; the run continued is read as the actor. Hosts generate a migration for the column and its
+   unique index (`continued_once`).
 7. A spent meter of the envelope makes the run wait on `:limit` (`"envelope_<meter>"`) at its next claim, until
    `extend_envelope` raises it, which queues it again. The raise is for that run alone; what it uses of it counts as
    spent. The deadline is a deadline, as for any run.

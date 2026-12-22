@@ -296,15 +296,9 @@ defmodule AshAgent.Run.Stepper do
             end
 
           %{status: status} = row when status in @final_invocation ->
-            case Child.outcome(run, row, opts) do
-              nil ->
-                content = content(row, tool, tool_context(run, actor, opts), opts)
-                acc |> add_result(id, content) |> taint(row)
-
-              {envelope, tainted?} ->
-                acc = add_result(acc, id, Jason.encode!(envelope))
-                if tainted?, do: %{acc | tainted?: true}, else: acc
-            end
+            {content, tainted?} = recorded_answer(run, row, tool, actor, opts)
+            acc = add_result(acc, id, content)
+            if tainted?, do: %{acc | tainted?: true}, else: acc
 
           _open ->
             %{acc | open?: true}
@@ -321,14 +315,38 @@ defmodule AshAgent.Run.Stepper do
   defp add_result(acc, call_id, content),
     do: %{acc | results: acc.results ++ [Journal.tool_result(call_id, content)]}
 
-  # A call that succeeded and may reach outside brought outside content into the
-  # conversation. An effects declaration that says nothing is read as open-world.
-  defp taint(acc, %{status: :succeeded, effects: effects}) do
-    inside? = (effects || %{})["open_world"] == false
-    if inside?, do: acc, else: %{acc | tainted?: true}
+  @doc false
+  # The answer to `tool`'s call that the finished invocation `row` gives, as a step gives it
+  # (`content/4`, or the report of the run a `delegate` call started), and whether it brings
+  # outside content into the conversation. `AshAgent.Run.Changes.Continue` answers the calls an
+  # ended run never read with it.
+  @spec answer(Ash.Resource.record(), Ash.Resource.record(), map(), term(), keyword()) ::
+          {String.t(), boolean()}
+  def recorded_answer(run, row, tool, actor, opts) do
+    case Child.outcome(run, row, opts) do
+      nil -> {content(row, tool, tool_context(run, actor, opts), opts), tainting?(row)}
+      {envelope, tainted?} -> {Jason.encode!(envelope), tainted?}
+    end
   end
 
-  defp taint(acc, _row), do: acc
+  @doc false
+  # The invocation a run's call made, when there is one: `nil` for a call made in the loop.
+  @spec call_invocation(Ash.Resource.record(), integer() | nil, String.t(), keyword()) ::
+          Ash.Resource.record() | nil
+  def call_invocation(run, seq, tool_call_id, opts),
+    do: invocation(run, invocation_key(run, seq, tool_call_id), opts)
+
+  @doc false
+  @spec final_invocation?(Ash.Resource.record() | nil) :: boolean()
+  def final_invocation?(%{status: status}), do: status in @final_invocation
+  def final_invocation?(_row), do: false
+
+  # A call that succeeded and may reach outside brought outside content into the
+  # conversation. An effects declaration that says nothing is read as open-world.
+  defp tainting?(%{status: :succeeded, effects: effects}),
+    do: (effects || %{})["open_world"] != false
+
+  defp tainting?(_row), do: false
 
   # The governed calls a step stopped at: those to request, and the answers for those
   # whose arguments cannot be read (`Toolset.request_args/2`).

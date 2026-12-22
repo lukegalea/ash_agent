@@ -559,7 +559,7 @@
   "custom_indexes": [],
   "custom_statements": [],
   "has_create_action": true,
-  "hash": "EDF216F81C0E38EB58A81DB9C2C71479D64CBDD2D2BDE137DDC82F095BAEB87A",
+  "hash": "67B91B497E631691D4F818E3D7987BB3C2691BFFC49F60C1ECD8445D53D4E125",
   "identities": [
     {
       "all_tenants?": false,
@@ -572,6 +572,20 @@
         }
       ],
       "name": "unique_key",
+      "nils_distinct?": true,
+      "where": null
+    },
+    {
+      "all_tenants?": false,
+      "base_filter": null,
+      "index_name": "agent_runs_continued_once_index",
+      "keys": [
+        {
+          "type": "atom",
+          "value": "continued_from_id"
+        }
+      ],
+      "name": "continued_once",
       "nils_distinct?": true,
       "where": null
     }
