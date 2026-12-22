@@ -22,11 +22,9 @@ defmodule AshAgent.Run.Changes.Decide do
 
   use Ash.Resource.Change
 
-  require Ash.Expr
-
   alias AshAgent.Mission.{Person, Verdict}
-  alias AshAgent.Run.Changes.{CancelInvocations, RecordStep}
-  alias AshAgent.Run.{Enqueue, Info, Journal}
+  alias AshAgent.Run.Changes.{CancelInvocations, PersonTurn}
+  alias AshAgent.Run.{Enqueue, Info}
 
   @impl true
   def change(changeset, _opts, context) do
@@ -83,23 +81,16 @@ defmodule AshAgent.Run.Changes.Decide do
   end
 
   defp decided(changeset, :repair, note, context) do
-    data = changeset.data
     text = if note in [nil, ""], do: "A reviewer asked you to revise your answer.", else: note
-    step = Journal.user_step(text)
 
     changeset
-    |> Ash.Changeset.filter(Ash.Expr.expr(step_seq == ^data.step_seq))
+    |> PersonTurn.append(text, context)
     |> AshStateMachine.transition_state(:queued)
     |> Ash.Changeset.force_change_attributes(%{
       blocked_on: nil,
       output: nil,
-      step_seq: data.step_seq + 1,
-      repair_count: data.repair_count + 1
+      repair_count: changeset.data.repair_count + 1
     })
-    |> Ash.Changeset.after_action(fn changeset, run ->
-      with :ok <- RecordStep.append(changeset, context, run, data.step_seq, [step]) do
-        Enqueue.step(changeset, run)
-      end
-    end)
+    |> Ash.Changeset.after_action(&Enqueue.step/2)
   end
 end

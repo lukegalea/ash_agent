@@ -718,6 +718,31 @@ defmodule AshAgent.Delegation.LifecycleTest do
     end
   end
 
+  describe "parking" do
+    test "a child its host would park fails instead, and the run above reads that", %{run: run} do
+      {call, child} = child!(run, [])
+
+      Application.put_env(:ash_agent, :test_prepare, fn
+        %{id: id}, _messages when id == child.id -> {:park, :needs_person, "SYNTHETIC: stuck"}
+        _run, messages -> {:ok, messages}
+      end)
+
+      on_exit(fn -> Application.delete_env(:ash_agent, :test_prepare) end)
+
+      ExUnit.CaptureLog.capture_log(fn -> assert steps!(child) == :failed end)
+
+      assert %{
+               status: :failed,
+               failure_class: :permanent,
+               error_code: "park_in_child",
+               blocked_on: nil,
+               park_count: 0
+             } = reload(child)
+
+      assert reload(call).status == :failed
+    end
+  end
+
   describe "who is woken" do
     # The test host has no jobs, so what would have been enqueued is read off the calls made.
     defp woken(fun) do

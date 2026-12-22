@@ -80,6 +80,8 @@ of the resource that includes `AshAgent.Run`.
 ```elixir
 @callback loop_options(agent_version, run, caller) :: {:ok, keyword} | {:error, term}
 @callback around_step(run, fun) :: result   # optional
+@callback prepare_messages(run, messages) ::  # optional
+            {:ok, messages} | {:fail, class, code, reason} | {:park, blocked_on, reason}
 ```
 
 1. `loop_options/3` returns the tool loop's `:model`, `:req_llm` and `:req_llm_opts` for the version's
@@ -89,7 +91,14 @@ of the resource that includes `AshAgent.Run`.
 2. The step sets everything else: system prompt, tools, approval rule, actor, tenant and `max_iterations: 1`. Do not
    return them.
 3. `around_step/2` wraps a whole step: restore the run's correlation id and trace context there.
-4. To export spans, attach a `:telemetry` handler to `AshAgent.OpenTelemetry.events/0` (a claimed step, a claimed
+4. `prepare_messages/2` answers before each model call: the messages to call with (`AshAgent.Loop.prepare_messages/2`
+   is a ready answer), a failure, or a park. Park a run a person could put right (`{:park, :needs_person, reason}`): it waits
+   on `:needs_person` with `reason` in `blocked_reason`, takes no step until a person calls `resume` (with a `note` that
+   becomes its next user turn, or without), and its time parked does not count against its deadline. Past the `run`
+   section's `max_parks` a park fails the run with `"park_limit"`; a child run fails with `"park_in_child"`. A sweep of
+   your own that fails waiting runs past their deadline leaves alone what `AshAgent.Run.person_held?/1` says a person
+   holds (`:review`, `:needs_person`).
+5. To export spans, attach a `:telemetry` handler to `AshAgent.OpenTelemetry.events/0` (a claimed step, a claimed
    invocation's execution) and start each span from `AshAgent.OpenTelemetry.step/3` or `tool/1`, ending it with
    `status/2`. The names follow the GenAI semantic conventions at the version `AshAgent.OpenTelemetry.version/0`
    pins. Do not add instructions, messages, tool arguments or results to these spans.

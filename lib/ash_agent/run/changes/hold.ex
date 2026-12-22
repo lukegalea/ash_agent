@@ -6,7 +6,8 @@ defmodule AshAgent.Run.Changes.Hold do
   The `pause` and `resume` actions' work, after their filter: sets or clears `paused_at`.
 
   Both are person-only acts (`AshAgent.Mission.Person`). What they are refused for is said
-  from the run as it was read: it has finished, it is paused already, or it is not paused.
+  from the run as it was read: it has finished, it is paused already, or it is neither paused
+  nor parked (`AshAgent.Run.Changes.Resume` lifts a park).
   The action's filter holds the same conditions against the run as it is when it is
   written, so an act that lost to another is refused as a stale record and writes nothing.
   """
@@ -53,8 +54,12 @@ defmodule AshAgent.Run.Changes.Hold do
     do:
       Ash.Changeset.add_error(changeset, field: :paused_at, message: "the run is paused already")
 
-  defp refuse(changeset, :resume, %{paused_at: nil}),
-    do: Ash.Changeset.add_error(changeset, field: :paused_at, message: "the run is not paused")
+  defp refuse(changeset, :resume, %{paused_at: nil} = run) do
+    if AshAgent.Run.Changes.Resume.parked?(run),
+      do: changeset,
+      else:
+        Ash.Changeset.add_error(changeset, field: :paused_at, message: "the run is not paused")
+  end
 
   defp refuse(changeset, _act, _run), do: changeset
 end

@@ -53,6 +53,15 @@ defmodule AshAgent.Run.Dsl do
         The module implementing `AshAgent.Mission.DoneCondition`: what decides that a run under
         a mission is done. Read only for runs that have a mission.
         """
+      ],
+      max_parks: [
+        type: :non_neg_integer,
+        default: 3,
+        doc: """
+        How many times a run may be parked for a person (`{:park, blocked_on, reason}` from
+        `c:AshAgent.Runtime.prepare_messages/2`). A park past it fails the run as `:permanent`
+        with `"park_limit"`.
+        """
       ]
     ]
   }
@@ -62,7 +71,7 @@ defmodule AshAgent.Run.Dsl do
   fragment. The fragment brings this extension with it.
 
   `agent_version`, `step`, `invocation` and `runtime` are required, and checked when the
-  resource compiles; `mission` and `done_condition` are optional. A resource that also
+  resource compiles; `mission`, `done_condition` and `max_parks` are optional. A resource that also
   uses `AshOban` must declare a trigger named `:step` running the `:step` action and one
   named `:recover` running the `:recover` action; see `usage-rules/triggers.md`.
 

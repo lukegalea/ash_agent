@@ -27,12 +27,15 @@ defmodule AshAgent.Run.Changes.RecordStep do
   A step that took in a result from outside (`tainted`) marks the run `tainted?`. A step of
   a run under a mission may also record that it gave the run its self-check turn
   (`self_checked`), and its done-condition's `verdict`. A turn of the model among `steps`
-  starts `claims_since_turn` over. What a call used is recorded by `settle`.
+  starts `claims_since_turn` over, and so does a park (`parks`): the claim that parked the run
+  did not die, it recorded what came of it. What a call used is recorded by `settle`.
 
   `outcome` moves the run: `:running` (it carries on: only messages are appended, and
   `lease_for` renews the lease under the same epoch),
   `:queued`, `:waiting` (on `blocked_on`), `:completed` (with `output`) or `:failed`
-  (with `failure_class` and `error_code`). The counters add up what the step did.
+  (with `failure_class` and `error_code`). The counters add up what the step did. A step
+  that parks the run (`parks`) waits on a park reason with `blocked_reason`, and records
+  when in `parked_at`.
   """
 
   use Ash.Resource.Change
@@ -58,9 +61,10 @@ defmodule AshAgent.Run.Changes.RecordStep do
         step_count: data.step_count + arg.(:model_calls),
         tool_call_count: data.tool_call_count + arg.(:tool_calls),
         repair_count: data.repair_count + arg.(:repairs),
+        park_count: data.park_count + arg.(:parks),
         prompt_fingerprint: arg.(:prompt_fingerprint) || data.prompt_fingerprint
       }
-      |> Map.merge(if turn?(steps), do: %{claims_since_turn: 0}, else: %{})
+      |> Map.merge(if turn?(steps) or arg.(:parks) > 0, do: %{claims_since_turn: 0}, else: %{})
       |> Map.merge(if arg.(:self_checked), do: %{self_checked?: true}, else: %{})
       |> Map.merge(if arg.(:verdict), do: %{verdict: arg.(:verdict)}, else: %{})
       |> Map.merge(state_attributes(outcome, changeset))
@@ -83,11 +87,16 @@ defmodule AshAgent.Run.Changes.RecordStep do
     end
   end
 
-  defp state_attributes(:waiting, changeset),
-    do: %{
+  defp state_attributes(:waiting, changeset) do
+    parked? = Ash.Changeset.get_argument(changeset, :parks) > 0
+
+    %{
       blocked_on: Ash.Changeset.get_argument(changeset, :blocked_on) || :tools,
+      blocked_reason: if(parked?, do: Ash.Changeset.get_argument(changeset, :blocked_reason)),
+      parked_at: if(parked?, do: DateTime.utc_now()),
       lease_expires_at: nil
     }
+  end
 
   defp state_attributes(:failed, changeset),
     do: %{
@@ -97,7 +106,7 @@ defmodule AshAgent.Run.Changes.RecordStep do
     }
 
   defp state_attributes(_queued_or_completed, _changeset),
-    do: %{blocked_on: nil, lease_expires_at: nil}
+    do: %{blocked_on: nil, blocked_reason: nil, parked_at: nil, lease_expires_at: nil}
 
   @doc false
   # Used by `AshAgent.Run.Changes.Decide` too, for a person's repair turn.

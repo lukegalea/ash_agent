@@ -44,7 +44,8 @@ defmodule AshAgent.Run do
   `failed` and `cancelled` are final. A `waiting` run says what it waits for in
   `blocked_on`: `:tools` (its tool calls' invocations), `:budget` (its token budget is
   spent), `:limit` (its step or tool-call limit, or a meter of its mission's envelope, is
-  reached) or `:review` (a person decides its answer: see "A run under a mission"). A run waiting on its
+  reached), `:review` (a person decides its answer: see "A run under a mission") or
+  `:needs_person` (its host parked it for a person: see "A parked run"). A run waiting on its
   budget stays until its host extends it (`extend`); one waiting on a limit stays until
   its host lifts it.
 
@@ -107,7 +108,8 @@ defmodule AshAgent.Run do
     * `extend_envelope` (update): raises a mission run's envelope meters; a run waiting on one is
       queued again.
     * `pause`, `resume` (update): a person holds an unfinished run, and lets it go on. A
-      paused run claims no step ("A paused run", below).
+      paused run claims no step ("A paused run", below). `resume` also lets a parked run go
+      on, and may carry the person's `note` ("A parked run", below).
     * `request_cancel` (update): cancels a run that has not finished. Its tool calls'
       invocations that have not started are cancelled with it; one that is executing
       keeps running and records the request. Nothing done is undone.
@@ -134,6 +136,39 @@ defmodule AshAgent.Run do
   principal, or a call from inside an agent's work, is refused. Who may is the host's
   policy. Pausing a paused run, resuming a run that is not paused, and either on a finished
   run are refused and change nothing, so `paused_at` is when it was first paused.
+
+  ## A parked run
+
+  A host's `c:AshAgent.Runtime.prepare_messages/2` may answer `{:park, blocked_on, reason}`
+  when the run has stopped making progress and a person could put it right (a missing
+  dependency, a scope the task needs widened, a test that cannot run). `blocked_on` is one of
+  `park_reasons/0`. The step ends before any model call, so nothing is in flight: the run goes
+  `waiting` on `blocked_on`, with `reason` in `blocked_reason` and the time in `parked_at`, its
+  lease is released, and `park_count` counts the park. It claims no step until a person
+  resumes it: nothing wakes it, and a claim that finds it is refused.
+
+    * `resume` lets it go on: it is `queued` again, and `blocked_on`, `blocked_reason` and
+      `parked_at` are cleared. With a `note`, the note is the next user turn of the
+      conversation, as a reviewer's `decide :repair` note is.
+    * The time it spent parked does not count against its deadline: `resume` moves
+      `deadline_at` on by it.
+    * A run that comes back to the same place parks again. Past the `run` section's
+      `max_parks` (3 unless the host sets it) a park fails the run as `:permanent` with
+      `"park_limit"`. A run started by another run (`AshAgent.Delegation`) is not parked: it
+      fails as `:permanent` with `"park_in_child"`, and the run that started it reads that.
+    * `person_held/0` lists what a person, and only a person, takes a run off (`:review` and the
+      park reasons), so a host's own sweep that fails waiting runs past their deadline can leave
+      them alone.
+
+  `resume` with a note is refused on a run that is under way (`running`), or that waits on its
+  tool calls, where the note would come between a call and its result, or on review, where a
+  reviewer's note goes through `decide :repair`. A note on a paused run that waits on anything
+  else is appended and leaves it waiting. A resume read before a later park is refused as a
+  stale record: it is filtered on the `park_count` it read.
+
+  `request_cancel` clears `blocked_reason` and `parked_at` with `blocked_on`. A host action of
+  its own that ends a parked run (a deadline sweep, say) clears them too, or the row still
+  describes a park.
 
   ## How a run is doing
 
@@ -192,6 +227,49 @@ defmodule AshAgent.Run do
 
   @failure_classes AshAgent.Invocation.failure_classes()
 
+  @park_reasons [:needs_person]
+  @person_held [:review | @park_reasons]
+  @blocked_on [:tools, :human, :budget, :limit, :review | @park_reasons]
+
+  @doc """
+  What a host's `c:AshAgent.Runtime.prepare_messages/2` may park a run on
+  (`{:park, blocked_on, reason}`): `:needs_person`.
+  """
+  @spec park_reasons() :: [atom()]
+  def park_reasons, do: @park_reasons
+
+  @doc """
+  What a run may wait on that only a person takes it off: `:review` (`decide`) and the park
+  reasons (`resume`). A host's own sweep of waiting runs past their deadline leaves these alone.
+  A paused run is not among them: its deadline keeps running.
+
+      iex> AshAgent.Run.person_held()
+      [:review, :needs_person]
+  """
+  @spec person_held() :: [atom()]
+  def person_held, do: @person_held
+
+  @doc """
+  Whether a run, or what it waits on, is held for a person (`person_held/0`): a row is when it
+  is `waiting` on one of them.
+
+      iex> AshAgent.Run.person_held?(:needs_person)
+      true
+
+      iex> AshAgent.Run.person_held?(%{status: :waiting, blocked_on: :review})
+      true
+
+      iex> AshAgent.Run.person_held?(%{status: :waiting, blocked_on: :limit})
+      false
+
+      iex> AshAgent.Run.person_held?(%{status: :queued, blocked_on: nil})
+      false
+  """
+  @spec person_held?(map() | atom() | nil) :: boolean()
+  def person_held?(%{status: :waiting, blocked_on: blocked_on}), do: person_held?(blocked_on)
+  def person_held?(%{}), do: false
+  def person_held?(blocked_on), do: blocked_on in @person_held
+
   state_machine do
     state_attribute :status
     initial_states [:queued]
@@ -209,6 +287,7 @@ defmodule AshAgent.Run do
       transition :request_cancel, from: [:queued, :running, :waiting], to: :cancelled
       transition :decide, from: :waiting, to: [:completed, :queued, :failed]
       transition :extend_envelope, from: :waiting, to: :queued
+      transition :resume, from: :waiting, to: :queued
     end
   end
 
@@ -308,8 +387,20 @@ defmodule AshAgent.Run do
         constraints one_of: [:running, :queued, :waiting, :completed, :failed]
       end
 
-      argument :blocked_on, :atom,
-        constraints: [one_of: [:tools, :human, :budget, :limit, :review]]
+      argument :blocked_on, :atom, constraints: [one_of: @blocked_on]
+
+      argument :blocked_reason, :string do
+        description "With `blocked_on` a park reason: why the host parked the run."
+        constraints max_length: 2_000
+        sensitive? true
+      end
+
+      argument :parks, :integer do
+        description "Parks the step adds to `park_count`."
+        allow_nil? false
+        default 0
+        constraints min: 0
+      end
 
       argument :failure_class, :atom, constraints: [one_of: @failure_classes]
       argument :error_code, :string, constraints: [max_length: 256]
@@ -431,12 +522,30 @@ defmodule AshAgent.Run do
     end
 
     update :resume do
-      description "Let a paused run go on from where it stands."
+      description """
+      Let a paused run go on from where it stands, or a parked one (`blocked_on` one of
+      `park_reasons/0`) take its next step. With `note`, the person's words are the run's next
+      user turn.
+      """
+
       accept []
       require_atomic? false
 
-      change filter(expr(status in [:queued, :running, :waiting] and not is_nil(paused_at)))
+      argument :note, :string do
+        description "What the person says to the run: its next user turn."
+        constraints max_length: 8_000
+        sensitive? true
+      end
+
+      change filter(
+               expr(
+                 status in [:queued, :running, :waiting] and
+                   (not is_nil(paused_at) or (status == :waiting and blocked_on in ^@park_reasons))
+               )
+             )
+
       change {AshAgent.Run.Changes.Hold, act: :resume}
+      change AshAgent.Run.Changes.Resume
       change AshAgent.Run.Changes.EnqueueStep
       change AshAgent.Delegation.Changes.WakeChildren
     end
@@ -450,6 +559,8 @@ defmodule AshAgent.Run do
       change transition_state(:cancelled)
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
       change set_attribute(:blocked_on, nil)
+      change set_attribute(:blocked_reason, nil)
+      change set_attribute(:parked_at, nil)
       # Its lease stays: the worker that holds it may be in a model call, which nobody has
       # counted yet (`AshAgent.Mission.Account`). `settle` ends it.
       change AshAgent.Run.Changes.CancelInvocations
@@ -628,8 +739,27 @@ defmodule AshAgent.Run do
 
     attribute :blocked_on, :atom do
       public? true
-      constraints one_of: [:tools, :human, :budget, :limit, :review]
+      constraints one_of: @blocked_on
       description "What a waiting run waits for."
+    end
+
+    attribute :blocked_reason, :string do
+      public? true
+      sensitive? true
+      constraints max_length: 2_000
+      description "Why its host parked a run that waits on a park reason (`park_reasons/0`)."
+    end
+
+    attribute :parked_at, :utc_datetime_usec do
+      public? true
+      description "When its host parked a run that waits on a park reason."
+    end
+
+    attribute :park_count, :integer do
+      allow_nil? false
+      public? true
+      default 0
+      description "Times the run has been parked for a person (`max_parks` caps them)."
     end
 
     attribute :step_seq, :integer do
