@@ -320,7 +320,7 @@ defmodule AshAgent.Run.Stepper do
   # (`content/4`, or the report of the run a `delegate` call started), and whether it brings
   # outside content into the conversation. `AshAgent.Run.Changes.Continue` answers the calls an
   # ended run never read with it.
-  @spec answer(Ash.Resource.record(), Ash.Resource.record(), map(), term(), keyword()) ::
+  @spec recorded_answer(Ash.Resource.record(), Ash.Resource.record(), map(), term(), keyword()) ::
           {String.t(), boolean()}
   def recorded_answer(run, row, tool, actor, opts) do
     case Child.outcome(run, row, opts) do
