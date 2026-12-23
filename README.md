@@ -138,6 +138,8 @@ through `ash_ai`; see [The boundary](documentation/topics/the-boundary.md).
 
 <!-- package-card:journeys:start -->
 
+- [Check an agent's mission](https://github.com/lukegalea/ash_enterprise/blob/main/docs/journeys/en/check_an_agents_mission.md)
+
 A worked example that CI runs: [`test/ash_agent/invocation_host_test.exs`](test/ash_agent/invocation_host_test.exs).
 
 <!-- package-card:journeys:end -->

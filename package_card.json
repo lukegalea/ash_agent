@@ -95,6 +95,12 @@
       "evidence": "lib/ash_agent/install.ex"
     }
   ],
+  "journeys": [
+    {
+      "title": "Check an agent's mission",
+      "page": "https://github.com/lukegalea/ash_enterprise/blob/main/docs/journeys/en/check_an_agents_mission.md"
+    }
+  ],
   "example": "test/ash_agent/invocation_host_test.exs",
   "limits": [
     "It ships no resources, policies, triggers or UI. Your application supplies them.",
