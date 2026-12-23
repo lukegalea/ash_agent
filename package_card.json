@@ -1,0 +1,107 @@
+{
+  "status": {
+    "stage": "early",
+    "note": "0.1.0, unreleased, git only. Breaking changes are listed in the changelog."
+  },
+  "spectrum": {
+    "rung": "substrate",
+    "note": "It records what people and models ask for, whether it was approved and what came back."
+  },
+  "links": {
+    "domain_map": "https://github.com/lukegalea/ash_enterprise/blob/main/docs/DOMAIN-MAP.md",
+    "spectrum": "https://github.com/lukegalea/ash_enterprise/blob/main/docs/manifesto/08-models-observe-declarations-decide.md#the-spectrum"
+  },
+  "works_with": [
+    {
+      "package": "ash_ai",
+      "enables": "A model's tool loop recorded as a durable run with its steps.",
+      "evidence": "lib/ash_agent/run.ex"
+    },
+    {
+      "package": "ash_state_machine",
+      "enables": "Invocations and runs move only through declared states.",
+      "evidence": "lib/ash_agent/invocation.ex"
+    },
+    {
+      "package": "ash_oban",
+      "enables": "Your triggers execute approved requests and step runs on your Oban instance.",
+      "evidence": "lib/ash_agent/invocation.ex"
+    },
+    {
+      "package": "ash_acceptance",
+      "enables": "A run under a mission is judged done against acceptance criteria.",
+      "evidence": "lib/ash_agent/mission/done_condition/default.ex"
+    },
+    {
+      "package": "ash_open_lineage",
+      "enables": "Agent runs can be reported as OpenLineage events through an emitter the host names.",
+      "evidence": "lib/ash_agent/open_lineage.ex"
+    },
+    {
+      "package": "ash_acp",
+      "enables": "ash_enterprise answers agent-client permission requests from an action's effects declaration.",
+      "evidence": "lib/ash_agent/effects/info.ex"
+    },
+    {
+      "package": "ash_ontology",
+      "enables": "The generated model description records each action's effects declaration.",
+      "evidence": "lib/ash_agent/effects/info.ex"
+    }
+  ],
+  "surfaces": [
+    {
+      "name": "`AshAgent.Effects`",
+      "kind": "extension: what an action does to the world",
+      "evidence": "lib/ash_agent/effects.ex"
+    },
+    {
+      "name": "`AshAgent.Invocation`",
+      "kind": "fragment: one row per request for an effect",
+      "evidence": "lib/ash_agent/invocation.ex"
+    },
+    {
+      "name": "`AshAgent.AgentVersion`, `AshAgent.Agent`",
+      "kind": "fragment and code declaration of an agent",
+      "evidence": "lib/ash_agent/agent.ex"
+    },
+    {
+      "name": "`AshAgent.Run`, `AshAgent.Step`",
+      "kind": "fragments: durable agent runs",
+      "evidence": "lib/ash_agent/run.ex"
+    },
+    {
+      "name": "`AshAgent.Mission`, `AshAgent.Delegation`",
+      "kind": "fragments: approved goals and bounded child runs",
+      "evidence": "lib/ash_agent/mission.ex"
+    },
+    {
+      "name": "`AshAgent.Program`",
+      "kind": "a model-written tool program, checked before it runs",
+      "evidence": "lib/ash_agent/program.ex"
+    },
+    {
+      "name": "`AshAgent.VerifyWith`",
+      "kind": "a judge rules on a result after the action succeeds",
+      "evidence": "lib/ash_agent/verify_with.ex"
+    },
+    {
+      "name": "`AshAgent.ReviewPacket`",
+      "kind": "pure rules of what a reviewer is shown",
+      "evidence": "lib/ash_agent/review_packet.ex"
+    },
+    {
+      "name": "`AshAgent.Install`",
+      "kind": "Igniter helper for a host's own install task",
+      "evidence": "lib/ash_agent/install.ex"
+    }
+  ],
+  "example": "test/ash_agent/invocation_host_test.exs",
+  "limits": [
+    "It ships no resources, policies, triggers or UI. Your application supplies them.",
+    "It needs a data layer that supports filtered updates. It is tested on Postgres.",
+    "It defines no Mix tasks.",
+    "It brings `ash_ai`, and with it a Phoenix package, into your dependency tree.",
+    "An application cannot use it together with the Hex package of the same name.",
+    "It is early: fragments gain columns, and hosts then generate migrations."
+  ]
+}

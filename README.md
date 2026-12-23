@@ -5,60 +5,84 @@ SPDX-License-Identifier: MIT
 
 # AshAgent
 
-Governed invocations and durable agent runs for [Ash Framework](https://ash-hq.org) hosts.
+<!-- package-card:overview:start -->
 
-> **Status: early.** Built: the effects declaration (`AshAgent.Effects`, with declared `edits` and the derived write
-> footprint), the invocation fragment (`AshAgent.Invocation`) with its execution paths, typed failure, argument
-> digests and reconciliation of outside work, and the `Governed` validation; agent versions (`AshAgent.AgentVersion`,
-> declared in code with `AshAgent.Agent`); durable agent runs (`AshAgent.Run` and `AshAgent.Step`) — the step cycle
-> with leases and budgets, and steps journaled in the run's own transaction; missions (`AshAgent.Mission`: goal,
-> envelope, write scope, a person's approval, and the done-condition behaviour) with bounded delegation
-> (`AshAgent.Delegation`); the supporting fragments (`AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint`,
-> `AshAgent.Objection`) and the role instructions (`AshAgent.Roles`); tool programs (`AshAgent.Program`: the JSON
-> document a model writes, validated, then compiled to a module-backed Reactor with FEEL value expressions, checked
-> in full before any of it runs, and resumed after a crash from its step journal); declared verification
-> (`AshAgent.VerifyWith`: a judge rules on a prompt-backed action's result after it succeeds, and the host's recorder
-> keeps the verdict); and OpenLineage run events (`AshAgent.OpenLineage`: START, COMPLETE and FAIL, a parent facet,
-> datasets from the run's recorded effects, and host run facets — with no OpenLineage dependency: the host names the
-> emitter). [`usage-rules.md`](usage-rules.md) says which parts have landed.
+Governed invocations and durable agent runs for Ash Framework hosts: Spark fragments, an effects extension and host behaviours. The host supplies the base resource, data layer, tenancy, policies and triggers.
 
-## What it is for
+- **Status:** early. 0.1.0, unreleased, git only. Breaking changes are listed in the changelog.
+- **On the [spectrum](https://github.com/lukegalea/ash_enterprise/blob/main/docs/manifesto/08-models-observe-declarations-decide.md#the-spectrum):** underneath it: every rung uses this. It records what people and models ask for, whether it was approved and what came back.
+- **Where it fits:** [the domain map](https://github.com/lukegalea/ash_enterprise/blob/main/docs/DOMAIN-MAP.md).
 
-When an agent, a process engine or a person asks an application to do something with side effects, such as sending a
-message, changing a record or calling an outside service, the application needs a record of that request: what was
-asked, with which arguments, on whose authority, whether someone approved it, and what came back. With that record, a
-request can be retried without doing the work twice, and someone can read afterwards what an agent did.
+<!-- package-card:overview:end -->
 
-AshAgent provides the reusable parts of that record for Ash applications:
+## The idea in thirty seconds
 
-- **Invocations.** One row per request for an effect, with its arguments, the principal it executes as, the approval it
-  waited for and its result.
-- **Durable agent runs.** A model's tool loop recorded as a run and its steps, so a run survives a restart and every
-  step can be read back. The tool loop itself is [ash_ai](https://github.com/ash-project/ash_ai)'s.
-- **An effects declaration.** An extension for stating what an action does to the world, so callers can decide what
-  needs approval.
+Declare what an action does to the world:
+
+```elixir
+use Ash.Resource, extensions: [AshAgent.Effects]
+
+effects do
+  action :read, kind: :read, read_only?: true, open_world?: false, intent: :inspect
+
+  action :activate,
+    kind: :edit,
+    destructive?: false,
+    idempotent?: true,
+    approval: :four_eyes,
+    approver_role: :credentialing_committee,
+    approval_expires_in: [days: 3],
+    intent: :execute,
+    reconcile_with: :lookup_activation,
+    preconditions: [:clinician_id]
+end
+```
+
+Then include the invocation fragment on your own resource, which records each
+request to run such an action:
+
+```elixir
+defmodule MyClinic.Execution.Invocation do
+  use Ash.Resource,
+    domain: MyClinic.Execution,
+    data_layer: AshPostgres.DataLayer,
+    fragments: [AshAgent.Invocation]
+
+  postgres do
+    table "invocations"
+    repo MyClinic.Repo
+  end
+
+  invocation do
+    execution_identity MyClinic.ExecutionIdentity
+    digest_key MyClinic.InvocationDigestKey
+  end
+end
+```
+
+A repeat request with the same key returns the same row. Triggers, policies
+and tenancy are yours to add; see [the fragments rules](usage-rules/fragments.md).
+
+## Why keep this record
+
+When an agent, a process engine or a person asks an application to send a
+message, change a record or call an outside service, someone may need to know
+afterwards what was asked, with which arguments, on whose authority, whether
+it was approved and what came back. With that record a request can be retried
+without doing the work twice.
 
 ## What the host supplies
 
-The package ships declarations, not finished resources. A host application includes the package's Spark fragments on
-its own resources and supplies everything that depends on the application:
-
-- the base resource and data layer, including the `postgres` block, table and repo;
-- tenancy and ownership columns;
-- policies;
-- ash_oban triggers, and therefore the workers, queues and schedules;
-- audit and encryption at rest;
-- implementations of the package's behaviours: who an invocation or a run executes as, the key an argument
-  digest is taken under, how a run's step reaches a model, where an execution's history is read from
-  (`AshAgent.Execution.Source`), and the facts about its people that answer who may approve
-  (`AshAgent.Approval.Authority`).
-
-See [What the host supplies](documentation/topics/what-the-host-supplies.md).
+The package ships declarations, not finished resources. Your application
+supplies the base resource and data layer, tenancy and ownership, policies,
+ash_oban triggers (and so the workers, queues and schedules), audit and
+encryption at rest, and implementations of the package's behaviours. The full
+split is in [What the host supplies](documentation/topics/what-the-host-supplies.md).
 
 ## Installation
 
-The Hex package named `ash_agent` belongs to an unrelated project. This package is not published to Hex; use it as a
-git dependency:
+The Hex package named `ash_agent` belongs to an unrelated project, and an
+application cannot depend on both. This package is not on Hex:
 
 ```elixir
 def deps do
@@ -68,18 +92,78 @@ def deps do
 end
 ```
 
-Because both use the name `ash_agent`, an application cannot depend on this package and the Hex package at the same
-time.
+It needs Elixir 1.20 or later. The test suite runs on Postgres 16.
 
-## Dependencies and boundary
+It depends on `ash`, `spark`, `ash_ai`, `req_llm`, `ash_state_machine`,
+`ash_oban`, `reactor`, `boxic_feel`, `jcs`, `telemetry` and `scoped_env`
+(pinned to a GitHub tag). `igniter` and `sourceror` are optional, for the
+install helper `AshAgent.Install`. A Phoenix package arrives transitively
+through `ash_ai`; see [The boundary](documentation/topics/the-boundary.md).
 
-The package depends on `ash`, `spark`, `ash_ai`, `req_llm` (the model client ash_ai's tool loop drives),
-`ash_state_machine`, `ash_oban` and `scoped_env` (how its configuration is read). `igniter` and `sourceror` are
-optional dependencies (the install helper `AshAgent.Install` uses them). It never references Phoenix, and
-CI fails if any code in `lib/` does, or if a Phoenix package reaches the dependency tree by a path other than the one
-`ash_ai` brings in. See [The boundary](documentation/topics/the-boundary.md).
+## Works with
 
-The package defines no mix tasks.
+<!-- package-card:works-with:start -->
+
+| With | You get | How it arrives | Where they join |
+|---|---|---|---|
+| `ash_ai` | A model's tool loop recorded as a durable run with its steps. | required dependency | [code](lib/ash_agent/run.ex) |
+| `ash_state_machine` | Invocations and runs move only through declared states. | required dependency | [code](lib/ash_agent/invocation.ex) |
+| `ash_oban` | Your triggers execute approved requests and step runs on your Oban instance. | required dependency | [code](lib/ash_agent/invocation.ex) |
+| `ash_acceptance` | A run under a mission is judged done against acceptance criteria. | joined by the host, or by the other package | [code](lib/ash_agent/mission/done_condition/default.ex) |
+| `ash_open_lineage` | Agent runs can be reported as OpenLineage events through an emitter the host names. | joined by the host, or by the other package | [code](lib/ash_agent/open_lineage.ex) |
+| `ash_acp` | ash_enterprise answers agent-client permission requests from an action's effects declaration. | joined by the host, or by the other package | [code](lib/ash_agent/effects/info.ex) |
+| `ash_ontology` | The generated model description records each action's effects declaration. | joined by the host, or by the other package | [code](lib/ash_agent/effects/info.ex) |
+
+<!-- package-card:works-with:end -->
+
+## What it adds
+
+<!-- package-card:surfaces:start -->
+
+| Surface | Kind |
+|---|---|
+| [`AshAgent.Effects`](lib/ash_agent/effects.ex) | extension: what an action does to the world |
+| [`AshAgent.Invocation`](lib/ash_agent/invocation.ex) | fragment: one row per request for an effect |
+| [`AshAgent.AgentVersion`, `AshAgent.Agent`](lib/ash_agent/agent.ex) | fragment and code declaration of an agent |
+| [`AshAgent.Run`, `AshAgent.Step`](lib/ash_agent/run.ex) | fragments: durable agent runs |
+| [`AshAgent.Mission`, `AshAgent.Delegation`](lib/ash_agent/mission.ex) | fragments: approved goals and bounded child runs |
+| [`AshAgent.Program`](lib/ash_agent/program.ex) | a model-written tool program, checked before it runs |
+| [`AshAgent.VerifyWith`](lib/ash_agent/verify_with.ex) | a judge rules on a result after the action succeeds |
+| [`AshAgent.ReviewPacket`](lib/ash_agent/review_packet.ex) | pure rules of what a reviewer is shown |
+| [`AshAgent.Install`](lib/ash_agent/install.ex) | Igniter helper for a host's own install task |
+
+<!-- package-card:surfaces:end -->
+
+## See it working
+
+<!-- package-card:journeys:start -->
+
+A worked example that CI runs: [`test/ash_agent/invocation_host_test.exs`](test/ash_agent/invocation_host_test.exs).
+
+<!-- package-card:journeys:end -->
+
+## What it does not do
+
+<!-- package-card:limits:start -->
+
+- It ships no resources, policies, triggers or UI. Your application supplies them.
+- It needs a data layer that supports filtered updates. It is tested on Postgres.
+- It defines no Mix tasks.
+- It brings `ash_ai`, and with it a Phoenix package, into your dependency tree.
+- An application cannot use it together with the Hex package of the same name.
+- It is early: fragments gain columns, and hosts then generate migrations.
+
+<!-- package-card:limits:end -->
+
+## Guides
+
+- [What is built](documentation/topics/what-is-built.md): each part and its module.
+- [What the host supplies](documentation/topics/what-the-host-supplies.md): the split between package and application.
+- [Approval postures](documentation/topics/approval-postures.md): who may decide an approval.
+- [The review packet](documentation/topics/the-review-packet.md): what a reviewer is shown.
+- [The boundary](documentation/topics/the-boundary.md): what may not enter the dependency tree.
+- [Bounded delegation](documentation/adr/0001-bounded-delegation.md): the decision behind child runs.
+- [Usage rules](usage-rules.md) and [changelog](CHANGELOG.md).
 
 ## Development
 
@@ -91,19 +175,11 @@ devenv shell -- mix test       # run the suite
 devenv shell -- scripts/check-boundary.sh
 ```
 
-The test suite runs against a test host: plain `Ash.Resource` modules on Postgres in `test/support`, standing in for an
-application that consumes the package. Its migrations are generated with `MIX_ENV=test mix ash.codegen <name>`.
+The suite runs against a test host in `test/support`: plain `Ash.Resource`
+modules on Postgres. Its migrations are generated with
+`MIX_ENV=test mix ash.codegen <name>`. Run `bin/install-hooks` once per clone
+to get a pre-push hook that runs CI's static checks (`scripts/pre-ci`).
 
-CI runs `mix format --check-formatted`, `mix credo --strict`, `mix compile --warnings-as-errors`, `mix test` against
-Postgres 16, `mix ash.codegen --check`, `mix dialyzer`, `mix docs`, the boundary check and its self-test, the
-dependency audits and a REUSE check.
-
-Run `bin/install-hooks` once per clone. Git then runs `.githooks/pre-push` before every push: it
-runs `scripts/pre-ci --only push`, the static checks CI runs (compile with warnings as errors in
-test and dev, format, Credo, unused dependencies, `mix ash.codegen --check` and the boundary check),
-inside the project's devenv shell when devenv is installed. CI runs each static job from the same
-script, so the hook and CI check the same list.
-
-## License
+## Licence
 
 MIT. See [LICENSE](LICENSE).

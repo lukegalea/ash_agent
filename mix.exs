@@ -106,6 +106,7 @@ defmodule AshAgent.MixProject do
       source_ref: "main",
       extras: [
         {"README.md", title: "Home"},
+        "documentation/topics/what-is-built.md",
         "documentation/topics/what-the-host-supplies.md",
         "documentation/topics/approval-postures.md",
         "documentation/topics/the-review-packet.md",
