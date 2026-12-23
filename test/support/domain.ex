@@ -76,6 +76,7 @@ defmodule AshAgent.Test.Domain do
       define :pause_run, action: :pause
       define :resume_run, action: :resume
       define :decide_run, action: :decide, args: [:decision]
+      define :continue_run, action: :continue, args: [:run_id, :note]
       define :extend_run_envelope, action: :extend_envelope
       define :step_run, action: :step, args: [:primary_key]
     end

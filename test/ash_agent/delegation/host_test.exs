@@ -21,7 +21,7 @@ defmodule AshAgent.Delegation.HostTest do
           do: refute(Info.attribute(run, name))
 
       for name <- [:delegate, :hold_grant, :settle_grant], do: refute(Info.action(run, name))
-      assert Enum.map(Info.identities(run), & &1.name) == [:unique_key]
+      assert Enum.map(Info.identities(run), & &1.name) == [:unique_key, :continued_once]
 
       refute Enum.any?(
                AshStateMachine.Info.state_machine_transitions(run),

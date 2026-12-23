@@ -35,6 +35,13 @@ defmodule AshAgent.Run.Changes.Start do
   envelope (`AshAgent.Mission.Account`) as its own (`envelope`), and is refused when
   nothing is.
 
+  ## A continuation
+
+  `continue` (`AshAgent.Run.Changes.Continue`) starts a run through this change too, for the
+  agent of the run it continues, and pins that run's version rather than the one the release
+  or the latest publication names. Under a mission, the mission must still be for that
+  version.
+
   The host is also told the run's `mode` (as `:mode` in the context it is given): a run
   that is not live may execute as someone else, such as an evaluation principal.
 
@@ -106,7 +113,7 @@ defmodule AshAgent.Run.Changes.Start do
   end
 
   defp pin(changeset, context) do
-    key = Ash.Changeset.get_argument(changeset, :agent)
+    key = agent_key(changeset)
 
     with {:ok, version} <- version(changeset, key),
          {:ok, version} <- Definition.check_pinned(version, draft?: not live?(changeset)),
@@ -129,11 +136,54 @@ defmodule AshAgent.Run.Changes.Start do
 
   defp live?(changeset), do: Ash.Changeset.get_attribute(changeset, :mode) == :live
 
+  # The agent: the one asked for, or the one of the run being continued
+  # (`AshAgent.Run.Changes.Continue`).
+  defp agent_key(changeset) do
+    case continued(changeset) do
+      %{agent_key: key} -> key
+      nil -> Ash.Changeset.get_argument(changeset, :agent)
+    end
+  end
+
+  defp continued(changeset), do: changeset.context[:ash_agent_continue]
+
   defp version(changeset, key) do
-    case {mission(changeset), Ash.Changeset.get_argument(changeset, :agent_version_id)} do
-      {nil, nil} -> current(changeset, key, changeset.context[:ash_agent_delegation])
-      {nil, id} -> named(changeset, key, id)
-      {mission, _ignored} -> mission_version(changeset, key, mission)
+    case {continued(changeset), mission(changeset),
+          Ash.Changeset.get_argument(changeset, :agent_version_id)} do
+      {%{} = run, mission, _ignored} -> continued_version(changeset, key, run, mission)
+      {nil, nil, nil} -> current(changeset, key, changeset.context[:ash_agent_delegation])
+      {nil, nil, id} -> named(changeset, key, id)
+      {nil, mission, _ignored} -> mission_version(changeset, key, mission)
+    end
+  end
+
+  # A continuation pins the version the run it continues was pinned to, whatever is published
+  # or released since; under a mission, only while the mission is still for that version.
+  defp continued_version(changeset, key, run, mission) do
+    if mission && mission.agent_version_id != run.agent_version_id do
+      {:error,
+       Ash.Error.Changes.InvalidAttribute.exception(
+         field: :mission_id,
+         message: "the mission is now for another version of #{key}"
+       )}
+    else
+      case changeset.resource
+           |> Info.agent_version()
+           |> Ash.get(run.agent_version_id,
+             tenant: changeset.tenant,
+             authorize?: false,
+             not_found_error?: false
+           ) do
+        {:ok, %{key: ^key} = version} ->
+          {:ok, version}
+
+        _gone ->
+          {:error,
+           Ash.Error.Changes.InvalidArgument.exception(
+             field: :run_id,
+             message: "the version of #{key} the run was pinned to does not exist"
+           )}
+      end
     end
   end
 
@@ -159,7 +209,7 @@ defmodule AshAgent.Run.Changes.Start do
   end
 
   defp bind_mission(changeset, context, resource, id) do
-    key = Ash.Changeset.get_argument(changeset, :agent)
+    key = agent_key(changeset)
 
     case Ash.get(
            resource,

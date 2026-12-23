@@ -96,6 +96,8 @@ defmodule AshAgent.Run do
       it, and the record is left in the changeset context (`ash_agent.subject`) for the
       host's own changes, as an invocation's subject is (see
       `AshAgent.Run.Changes.Start`).
+    * `continue` (create): a person carries on from a run that completed or failed, with a
+      note as its next turn, in a new run ("Continuing a run that ended", below).
     * `claim_step`, `record_step`: the step's own writes, above.
     * `step` (generic, no transaction): the `:step` trigger's action.
     * `reserve`, `settle` (update): the budget's writes, under
@@ -187,6 +189,36 @@ defmodule AshAgent.Run do
   (`AshAgent.Mission.DoneCondition`, routed by `AshAgent.Run.Stepper`); the verdict is
   recorded in `verdict`. A person decides a run waiting on `:review` with `decide`; a host
   raises a spent meter with `extend_envelope`. A run without a mission behaves as below.
+
+  ## Continuing a run that ended
+
+  `completed` and `failed` are final, and stay so. A person who reads what a run did and finds
+  a flaw its checks missed (a weak test, a value written in where it should be worked out, a
+  case left out) continues it: `continue` starts a new run that carries on from it
+  (`AshAgent.Run.Changes.Continue`), and returns it.
+
+      MyClinic.Execution.continue_run!(run.id, "The check ignores expired licences: cover them.",
+        actor: nurse)
+
+  The new run names the one it continues in `continued_from_id`. It is pinned to the same
+  version and works under the same mission, about the same subject, with the same variables
+  and mode. Its journal is the ended run's conversation followed by the person's note; a call
+  the ended run made and never read is answered first, with its invocation's result when it has
+  finished. Its counters are its own, as for any run: its `repair_count` starts at 0, so a run
+  its done-condition failed (`"criteria_not_met"`) gets its version's repair turns again, and
+  its `park_count` starts at 0, so one that failed as `"park_limit"` may be parked again. Its
+  answer is judged by the same done-condition as any run's, and it has its own lineage events,
+  verdict and children. The run it continues is not written: its status, answer, verdict,
+  journal and events stand.
+
+  Only a run that `completed` or `failed` is continued, by a person acting as themselves, and
+  only once (identity `continued_once`): a second submit, or two people acting at once, start
+  one run, not two working on the same subject. To carry on again, continue the latest
+  continuation. Each continuation is a person's act, and under a mission it draws on the
+  mission's envelope like any start. A run still under way is refused (one waiting on review is
+  decided with `decide`, a paused or parked one resumed), as is a cancelled one and one another run
+  started (`AshAgent.Delegation`: continue the run that started it). Who may continue which run
+  is the host's policy; the run continued is read as the actor.
 
   ## Runs that cause no effects
 
@@ -332,6 +364,29 @@ defmodule AshAgent.Run do
       end
 
       change AshAgent.Run.Changes.Start
+    end
+
+    create :continue do
+      description """
+      Carry on from a run that completed or failed, in a new run with the person's note as its
+      next turn. The run continued is not changed.
+      """
+
+      accept [:run_key]
+
+      argument :run_id, :uuid do
+        description "The run to continue: one that completed or failed."
+        allow_nil? false
+      end
+
+      argument :note, :string do
+        description "What the person says: the new run's next user turn."
+        allow_nil? false
+        constraints min_length: 1, max_length: 8_000
+        sensitive? true
+      end
+
+      change AshAgent.Run.Changes.Continue
     end
 
     update :claim_step do
@@ -946,9 +1001,25 @@ defmodule AshAgent.Run do
 
     attribute :correlation_id, :string, public?: true
     attribute :traceparent, :string, public?: true
+
+    attribute :continued_from_id, :uuid do
+      public? true
+      writable? false
+
+      description """
+      The run this one continues (`continue`): one that completed or failed, which a person
+      carried on from with a note. A run is continued once (identity `continued_once`).
+      """
+    end
   end
 
   identities do
     identity :unique_key, [:run_key]
+
+    # A run is continued once (`AshAgent.Run.Changes.Continue`): of two continuations of the
+    # same run that race, the second is refused. Runs that continue none are all nil.
+    identity :continued_once, [:continued_from_id] do
+      message "the run has been continued already: continue its latest continuation"
+    end
   end
 end
