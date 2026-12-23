@@ -28,7 +28,10 @@ defmodule AshAgent.Mission.Authority do
 
   A run with no mission has no approval to lose and no scope. One that is not live (`:eval`,
   `:shadow`) stands on the approval like any other, but has no scope: its calls never reach
-  a target (`AshAgent.Invocation`).
+  a target (`AshAgent.Invocation`). The agents a mission admits (`admitted_agents`) bind a run
+  of any mode, because what a person approved is which agents may start, not only what may be
+  changed: a dry run of a mission that sets a list is refused an agent outside it, as a live
+  run is.
   """
 
   alias AshAgent.Delegation.Child
