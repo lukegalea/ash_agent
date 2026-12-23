@@ -106,7 +106,7 @@ through `ash_ai`; see [The boundary](documentation/topics/the-boundary.md).
 
 | With | You get | How it arrives | Where they join |
 |---|---|---|---|
-| `ash_ai` | A model's tool loop recorded as a durable run with its steps. | required dependency | [code](lib/ash_agent/run.ex) |
+| `ash_ai` | A model's tool loop recorded as a durable run with its steps. | required dependency | [code](lib/ash_agent/run/stepper.ex) |
 | `ash_state_machine` | Invocations and runs move only through declared states. | required dependency | [code](lib/ash_agent/invocation.ex) |
 | `ash_oban` | Your triggers execute approved requests and step runs on your Oban instance. | required dependency | [code](lib/ash_agent/invocation.ex) |
 | `ash_acceptance` | A run under a mission is judged done against acceptance criteria. | joined by the host, or by the other package | [code](lib/ash_agent/mission/done_condition/default.ex) |

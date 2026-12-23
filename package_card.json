@@ -15,7 +15,7 @@
     {
       "package": "ash_ai",
       "enables": "A model's tool loop recorded as a durable run with its steps.",
-      "evidence": "lib/ash_agent/run.ex"
+      "evidence": "lib/ash_agent/run/stepper.ex"
     },
     {
       "package": "ash_state_machine",
