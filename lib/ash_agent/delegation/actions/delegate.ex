@@ -7,10 +7,10 @@ defmodule AshAgent.Delegation.Actions.Delegate do
   with the dispatch that makes the invocation wait for it (`AshAgent.Delegation`).
 
   It checks what can be read off the parent: that the call is the parent's own (below), that
-  the parent is waiting for it, that the tools asked for are the parent's, and how deep it
-  stands. The child is then created through `start`, where
-  `AshAgent.Delegation.Changes.Narrow` checks the version that was pinned, holds the grant on
-  the parent and records the narrowing.
+  the parent is waiting for it, that the tools asked for are the parent's, how deep it
+  stands, and that the agent is one its root's mission admits (`AshAgent.Mission.Admission`).
+  The child is then created through `start`, where `AshAgent.Delegation.Changes.Narrow` checks
+  the version that was pinned, holds the grant on the parent and records the narrowing.
 
   The call is the parent's own when the action runs as its invocation
   (`AshAgent.Validations.Governed.verify/3`), and that invocation is for a call in the
@@ -26,7 +26,7 @@ defmodule AshAgent.Delegation.Actions.Delegate do
   alias AshAgent.Delegation.{Binding, Child, Order, Refusal}
   alias AshAgent.ExecutionIdentity
   alias AshAgent.Invocation.{Dispatch, Executor, NoPrincipal}
-  alias AshAgent.Mission.{Authority, Scope}
+  alias AshAgent.Mission.{Admission, Authority, Scope}
   alias AshAgent.Run.{Info, Journal, Stepper, Toolset}
   alias AshAgent.Storable
   alias AshAgent.Validations.Governed
@@ -56,7 +56,9 @@ defmodule AshAgent.Delegation.Actions.Delegate do
          :ok <- called(parent, toolset, invocation, opts),
          {:ok, tools} <- tools(toolset, input.arguments.tools),
          :ok <- depth(resource, parent, version, tools),
-         {:ok, scope} <- write_scope(resource, parent, tools, opts),
+         {:ok, bounds} <- bounds(parent, opts),
+         {:ok, scope} <- write_scope(resource, bounds.write_scope, tools),
+         :ok <- admitted(bounds.admitted_agents, input.arguments.agent, agent_version_id),
          order = %Order{
            parent: parent,
            version: version,
@@ -196,20 +198,45 @@ defmodule AshAgent.Delegation.Actions.Delegate do
   defp depth(_resource, _deeper, _version, _tools),
     do: refuse("a run this deep cannot delegate further")
 
-  # The scope the parent is held to is the child's: a tool outside it is not the parent's to give.
-  defp write_scope(resource, parent, tools, opts) do
-    case Authority.scope(parent, opts) do
-      {:ok, scope} ->
-        case Enum.find(tools, &(not Scope.allows?(scope, resource, &1.resolved))) do
-          nil -> {:ok, scope}
-          tool -> refuse("#{tool.name} is outside the write scope of this mission")
-        end
+  # What the parent is held to, from one read of its root and their mission.
+  defp bounds(parent, opts) do
+    case Authority.bounds(parent, opts) do
+      {:ok, bounds} ->
+        {:ok, bounds}
 
       {:error, :mission_not_approved} ->
         refuse("the approval of this run's mission no longer holds")
 
       {:error, error} ->
         {:error, error}
+    end
+  end
+
+  # The scope the parent is held to is the child's: a tool outside it is not the parent's to give.
+  defp write_scope(resource, scope, tools) do
+    case Enum.find(tools, &(not Scope.allows?(scope, resource, &1.resolved))) do
+      nil -> {:ok, scope}
+      tool -> refuse("#{tool.name} is outside the write scope of this mission")
+    end
+  end
+
+  # The agents the root's mission admits bound the whole tree: a run may start only those, and a
+  # pinned one only at its pin.
+  defp admitted(admitted, agent, version_id) do
+    cond do
+      Admission.admits?(admitted, agent, version_id) ->
+        :ok
+
+      admitted == [] ->
+        refuse("this mission admits no agent to delegate to")
+
+      Admission.entry(admitted, agent) ->
+        refuse(
+          "this mission admits #{agent} only at the version it pins, not the one this call is for"
+        )
+
+      true ->
+        refuse("#{agent} is outside the agents this mission admits")
     end
   end
 

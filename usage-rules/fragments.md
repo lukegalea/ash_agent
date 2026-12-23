@@ -475,7 +475,8 @@ end
 
 1. A child can do less than its parent, never more: its tools must be in both agents' toolsets, it runs as the same
    principal (or an automation for the same person), about the same subject, inside the mission's
-   `write_scope["actions"]`. Asking for more is refused as `delegation_refused`, with the reason in the call's
+   `write_scope["actions"]`, and runs an agent the root run's mission admits (`admitted_agents`, at its pinned version
+   when it pins one). Asking for more is refused as `delegation_refused`, with the reason in the call's
    `rejection_details`.
 2. One level. A child delegates again only when its published version holds nothing but `delegate` and in-loop reads,
    and then only to a child that reads.
@@ -507,8 +508,8 @@ end
 ## `AshAgent.Mission`
 
 A mission is the goal-bound unit of agent work: a goal held as acceptance criteria (with their lock), an envelope of
-four meters (prompt tokens, output tokens, tool calls, a deadline), a write scope, an agent version and a subject. A
-person approves it. Include it on your own base and name it in your run resource:
+four meters (prompt tokens, output tokens, tool calls, a deadline), a write scope, an agent version, the agents its
+runs may delegate to and a subject. A person approves it. Include it on your own base and name it in your run resource:
 
 ```elixir
 defmodule MyClinic.Execution.Mission do
@@ -543,12 +544,13 @@ end
 2. `approve` is a person's act: `c:AshAgent.ExecutionIdentity.principal_for/2` must name the actor a `:person`, and an
    approval asked for from inside an agent's work (an in-loop tool call, an executing invocation) is refused
    (`AshAgent.Mission.NotAPerson`). It binds the digest the person was shown (`AshAgent.Mission.Approval.digest/1`,
-   over the goal, the criteria lock, the envelope, the write scope and the agent version): a mission revised since is
+   over the goal, the criteria lock, the envelope, the write scope, the agent version and, when it sets them, the
+   admitted agents): a mission revised since is
    refused. Write a policy for who may
    approve which mission.
 3. `revise` changes the goal, the lock or the envelope; a change to what the approval bound returns the mission to
-   draft. The write scope and the agent version have no action that changes them: a new scope or version is a new
-   mission. `retire` ends it. Either stops the mission's runs, its children included, at their next call
+   draft. The write scope, the admitted agents and the agent version have no action that changes them: a new scope,
+   list or version is a new mission. `retire` ends it. Either stops the mission's runs, its children included, at their next call
    (`AshAgent.Mission.Authority`): a call not yet claimed becomes `stale` and a run fails as `:denied`, both with
    `"mission_not_approved"`, after the results that were already out are recorded. A call that is executing finishes.
    A mission approved again on other terms is for another run: the runs of the earlier approval stay stopped. That
@@ -590,9 +592,22 @@ end
 9. A term nothing enforces cannot be approved. `write_scope["paths"]` is yours to enforce, in the tools that touch
    files: name the module that does as `path_enforcer` in the `mission` section, or a mission with paths is refused at
    `define` and at `approve`, as is any key but `"actions"` and `"paths"`.
-10. A run without a mission is held to none of this. Neither are `:eval` and `:shadow` runs to the scope: their calls
+10. `admitted_agents` bounds the agents a run of the mission, and any child of one, may start with `delegate`
+   (`AshAgent.Mission.Admission`): a list of `%{"key" => agent_key}`, each with an optional `"version_id"` that admits
+   that version alone. `define` keeps it with string keys, sorted by key, and refuses a malformed entry or a key named
+   twice. `nil` (the default) admits any published agent, as before the list existed, and leaves the approval digest
+   as it was; `[]` admits none. The list is the root run's mission's, so a child that delegates again is held to it.
+   A refused agent is `delegation_refused`, `"<key> is outside the agents this mission admits"`. It bounds which
+   agents start and nothing else: the write scope, the envelope and the approval already hold every child, whatever
+   agent it runs. An entry without a pin admits a version of its key published after the approval, with whatever
+   instructions that version has: pin `"version_id"` when an approval must cover one version's instructions only.
+   Before you offer a person or a model an agent to delegate to, ask
+   `AshAgent.Mission.admits?(mission, agent_key, published_version_id)`, with the run's mission, never the `nil` of a
+   mission read that failed (that `nil` means "no mission" and admits any agent); a list `define` would refuse admits
+   none. The mission's own agent is admitted only if the list names it.
+11. A run without a mission is held to none of this. Neither are `:eval` and `:shadow` runs to the scope: their calls
    never reach a target.
-11. A person can review a criterion once a run has been judged, on a resource with the
+12. A person can review a criterion once a run has been judged, on a resource with the
    `AshAgent.Mission.CriterionReview` fragment, under the rules of `AshAgent.Mission.Review`: accept a `met` criterion
    or one waiting for a person (`review`, which then counts as met); waive one that is not known (`unknown` or
    `stale`) with a written reason, which counts as waived and never as met; never accept or waive `not_met`. Never the

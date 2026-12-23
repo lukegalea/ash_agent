@@ -28,10 +28,15 @@ defmodule AshAgent.Mission.Approval do
   approvals in flight when a host upgrades still hold. An approval no longer holds either
   when the host now answers other pins than the ones recorded (`current?/1`).
 
+  When the mission bounds the agents its runs may delegate to (`admitted_agents`,
+  `AshAgent.Mission.Admission`), the list is bound too, under `"admitted_agents"`, as the
+  mission keeps it. The key is written only when the list is set, `[]` included, so a mission
+  that bounds nothing keeps the digest it had before the list existed.
+
   A change to any of them changes the digest, and an approval over an earlier digest no
-  longer holds (`current?/1`). The fragment has no action that changes the write scope or
-  the agent version, but a host may add one: binding them here makes such a change stale
-  the approval by construction, not by the absence of an action.
+  longer holds (`current?/1`). The fragment has no action that changes the write scope, the
+  admitted agents or the agent version, but a host may add one: binding them here makes such
+  a change stale the approval by construction, not by the absence of an action.
   """
 
   @doc "The digest an approval of `mission` binds (see the moduledoc)."
@@ -61,7 +66,18 @@ defmodule AshAgent.Mission.Approval do
       "write_scope" => mission.write_scope || %{},
       "agent" => %{"key" => mission.agent_key, "version_id" => mission.agent_version_id}
     }
+    |> admitted(mission)
     |> pins(mission)
+  end
+
+  defp admitted(bound, mission) do
+    case Map.get(mission, :admitted_agents) do
+      nil ->
+        bound
+
+      admitted ->
+        Map.put(bound, "admitted_agents", AshAgent.Mission.Admission.normalize(admitted))
+    end
   end
 
   defp pins(bound, mission) do
@@ -90,14 +106,20 @@ defmodule AshAgent.Mission.Approval do
 
   @doc """
   Whether `mission` is approved and its approval still holds: it is `:approved`, and the
-  digest its approval bound is the digest of what it holds now, and the host's pins
-  (`AshAgent.Mission.Pins`) are those it recorded.
+  digest its approval bound is the digest of what it holds now, the host's pins
+  (`AshAgent.Mission.Pins`) are those it recorded, and its admitted agents are a list a
+  person could approve (`AshAgent.Mission.Admission.problem/1`).
   """
   @spec current?(map()) :: boolean()
   def current?(%{status: :approved, approval_digest: bound} = mission) when is_binary(bound),
-    do: bound == digest(mission) and pins_unmoved?(mission)
+    do: bound == digest(mission) and pins_unmoved?(mission) and approvable_admitted?(mission)
 
   def current?(_mission), do: false
+
+  # `digest/1` binds the list as `Admission.normalize/1` keeps it, which drops what no one could
+  # approve: a list written to hold it after the approval must not read as the one approved.
+  defp approvable_admitted?(mission),
+    do: is_nil(AshAgent.Mission.Admission.problem(Map.get(mission, :admitted_agents)))
 
   defp pins_unmoved?(mission),
     do: AshAgent.Mission.Pins.current(mission) == AshAgent.Mission.Pins.recorded(mission)

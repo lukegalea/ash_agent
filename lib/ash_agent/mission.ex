@@ -34,6 +34,7 @@ defmodule AshAgent.Mission do
   | goal | `goal_item` (the acceptance item's id) and `goal_version`, the `criteria` themselves as data, and `criteria_lock`, the digest of the criteria's lock entries as the host's acceptance tooling computes it |
   | envelope | `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls`, which all the mission's runs share (`AshAgent.Mission.Account`), and `deadline` (seconds from each run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
   | write scope | `write_scope`: what a run of the mission may call or change, `%{"actions" => [...], "paths" => [...]}` (`AshAgent.Mission.Scope`). One that names no action allows none |
+  | admitted agents | `admitted_agents`: the agents its runs may delegate to, each a key with an optional pinned version (`AshAgent.Mission.Admission`). `nil` admits any published agent, `[]` none |
   | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |
   | subject | `subject_type` and `subject_id`: the record the mission is about, as a run's |
   | pins | `code_revision`, `policy_version` and `evaluator_suite`, recorded by `approve` from the host's `pins` module (`AshAgent.Mission.Pins`) |
@@ -47,15 +48,25 @@ defmodule AshAgent.Mission do
 
   `define` writes a `:draft`. `approve` is a person's act over the digest they were shown,
   and makes it `:approved`. `revise` changes the goal, the lock or the envelope; a change
-  to what the approval bound returns it to `:draft`. The write scope and the agent version
-  have no action that changes them: a mission that needs others is a new mission. The
-  approval binds them too (`AshAgent.Mission.Approval`), so a host action that changed
-  them would leave the approval stale. `retire`
+  to what the approval bound returns it to `:draft`. The write scope, the admitted agents
+  and the agent version have no action that changes them: a mission that needs others is a
+  new mission. The approval binds them too (`AshAgent.Mission.Approval`), so a host action
+  that changed them would leave the approval stale. `retire`
   ends it: no run starts under a retired mission.
 
   A run starts under a mission, and goes on, only while its approval holds
   (`AshAgent.Mission.Authority`). Retiring a mission, or revising what its approval bound,
   stops its runs at their next call; a call already executing finishes and is recorded.
+
+  ## Delegation
+
+  A run of the mission may start children with `delegate` (`AshAgent.Delegation`). Each child
+  stands on the mission's approval, is held to a scope inside its write scope, and draws on its
+  envelope through its parent, whatever agent it runs. `admitted_agents` bounds which agents
+  those are: `delegate` refuses an agent the root run's mission does not admit, or a version
+  other than the one it pins, for a child and for a child's child alike. A host that offers a
+  person or a model the agents to delegate to asks `admits?/3` first. A mission that sets no
+  list bounds nothing, as before the list existed.
 
   ## Durability
 
@@ -79,6 +90,43 @@ defmodule AshAgent.Mission do
   @goal [:goal_item, :goal_version, :criteria, :criteria_lock]
   @envelope [:max_prompt_tokens, :max_output_tokens, :max_tool_calls, :deadline]
 
+  @doc """
+  Whether a run of `mission` may delegate to the agent `agent_key` at the version
+  `version_id`: the one a `delegate` call would start, the agent's published version
+  (`AshAgent.Delegation.Binding`). Pure: it reads only `admitted_agents`
+  (`AshAgent.Mission.Admission.admits?/3`), not whether the mission is approved. A list a
+  person could not approve admits no agent.
+
+  `nil` for the mission means a run that works under none, which any published agent is open
+  to. It does not mean a mission that could not be loaded: a run whose mission was deleted
+  after it started is not approved at all (`AshAgent.Mission.Authority`), so do not pass the
+  `nil` of a failed read here. Ask `AshAgent.Mission.Authority.admitted_agents/2` for a run's
+  list as the machinery resolves it.
+
+      iex> AshAgent.Mission.admits?(%{admitted_agents: nil}, "clinic.reader", nil)
+      true
+
+      iex> AshAgent.Mission.admits?(%{admitted_agents: []}, "clinic.reader", nil)
+      false
+
+      iex> AshAgent.Mission.admits?(%{admitted_agents: [%{"key" => "clinic.reader"}]}, "clinic.reader", nil)
+      true
+
+      iex> pinned = %{admitted_agents: [%{"key" => "clinic.reader", "version_id" => "8b0c5d4e-0000-4000-8000-000000000001"}]}
+      iex> AshAgent.Mission.admits?(pinned, "clinic.reader", "8b0c5d4e-0000-4000-8000-000000000002")
+      false
+  """
+  @spec admits?(map() | nil, String.t(), Ash.UUID.t() | nil) :: boolean()
+  def admits?(nil, _agent_key, _version_id), do: true
+
+  def admits?(mission, agent_key, version_id),
+    do:
+      AshAgent.Mission.Admission.admits?(
+        Map.get(mission, :admitted_agents),
+        agent_key,
+        version_id
+      )
+
   actions do
     defaults [:read]
 
@@ -90,6 +138,7 @@ defmodule AshAgent.Mission do
                [
                  :mission_key,
                  :write_scope,
+                 :admitted_agents,
                  :agent_key,
                  :agent_version_id,
                  :subject_type,
@@ -101,6 +150,8 @@ defmodule AshAgent.Mission do
         message: "a mission without a goal is not a mission"
 
       validate AshAgent.Mission.Validations.WriteScope
+      validate AshAgent.Mission.Validations.AdmittedAgents
+      change AshAgent.Mission.Changes.AdmittedAgents
     end
 
     update :revise do
@@ -133,6 +184,7 @@ defmodule AshAgent.Mission do
 
       validate attribute_does_not_equal(:status, :retired)
       validate AshAgent.Mission.Validations.WriteScope
+      validate AshAgent.Mission.Validations.AdmittedAgents
       change AshAgent.Mission.Changes.Approve
     end
 
@@ -240,6 +292,17 @@ defmodule AshAgent.Mission do
       What a run of the mission may call or change:
       `%{"actions" => ["Resource.action", ...], "paths" => [glob, ...]}`. Fixed once the
       mission is defined. See `AshAgent.Mission.Scope`.
+      """
+    end
+
+    attribute :admitted_agents, {:array, :map} do
+      public? true
+
+      description """
+      The agents a run of the mission, or a child of one, may delegate to:
+      `[%{"key" => agent_key}, %{"key" => agent_key, "version_id" => id}, ...]`, an entry
+      with a `"version_id"` admitting that version alone. `nil` admits any published agent and
+      `[]` none. Fixed once the mission is defined. See `AshAgent.Mission.Admission`.
       """
     end
 
