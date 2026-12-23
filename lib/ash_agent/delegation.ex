@@ -43,7 +43,14 @@ defmodule AshAgent.Delegation do
     * **who**: the same principal, or an automation acting for the same person;
     * **what**: the same tenant and the same subject;
     * **writes**: under a mission, only actions in its `write_scope`, while its approval holds;
+    * **which agent**: under a mission that sets `admitted_agents`, only an agent it admits, and
+      only at the version it pins when it pins one (`AshAgent.Mission.Admission`). The list is
+      the root run's mission's, so a child that delegates again is held to it too;
     * **budget**: at most 40% of what is free of each meter (`AshAgent.Delegation.Grant`).
+
+  The admitted agents bound which agents a tree may hold, and nothing else: whichever agent a
+  child runs, the write scope, the envelope and the approval already hold it, as above. A mission
+  that sets no list admits any published agent; one with `[]` admits none.
 
   A child is one level down. It may delegate again only when its version is published and
   holds nothing but `delegate` and in-loop reads, and then only to a child whose tools are all

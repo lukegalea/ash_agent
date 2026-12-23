@@ -15,7 +15,8 @@ defmodule AshAgent.Mission.Authority do
       scope is `rejected` with `"outside_write_scope"`, before anyone is asked to approve it;
     * when a call is claimed (`AshAgent.Invocation.Changes.Claim`): a row requested before the
       mission was retired or revised becomes `stale`, and its target does not run;
-    * when a run delegates (`AshAgent.Delegation`).
+    * when a run delegates (`AshAgent.Delegation`): to an agent the mission admits
+      (`admitted_agents/2`), with tools inside the scope.
 
   A call that is already executing finishes and is recorded.
 
@@ -31,7 +32,7 @@ defmodule AshAgent.Mission.Authority do
   """
 
   alias AshAgent.Delegation.Child
-  alias AshAgent.Mission.{Approval, Scope}
+  alias AshAgent.Mission.{Admission, Approval, Scope}
   alias AshAgent.Run.Info
 
   @doc """
@@ -41,16 +42,43 @@ defmodule AshAgent.Mission.Authority do
   @spec scope(Ash.Resource.record(), keyword()) ::
           {:ok, Scope.t()} | {:error, :mission_not_approved | term()}
   def scope(run, opts) do
+    with {:ok, mission} <- resolve(run, opts) do
+      cond do
+        mission == :none -> {:ok, nil}
+        run.mode != :live -> {:ok, nil}
+        Child.child?(run) -> {:ok, (run.delegation || %{})["write_scope"] || %{}}
+        true -> {:ok, mission.write_scope || %{}}
+      end
+    end
+  end
+
+  @doc """
+  The agents `run` may delegate to now (`AshAgent.Mission.Admission`): those its root run's
+  mission admits, so a child is held to the same list as its root. `{:ok, nil}` when nothing
+  bounds them (no mission, or a mission that sets no list), and
+  `{:error, :mission_not_approved}` as for `scope/2`. `opts` carry the tenant.
+  """
+  @spec admitted_agents(Ash.Resource.record(), keyword()) ::
+          {:ok, Admission.t()} | {:error, :mission_not_approved | term()}
+  def admitted_agents(run, opts) do
+    case resolve(run, opts) do
+      {:ok, :none} -> {:ok, nil}
+      {:ok, mission} -> {:ok, Admission.normalize(mission.admitted_agents)}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  # The mission the root of `run`'s tree works under, while the approval the root started under
+  # holds; `:none` when it works under none.
+  defp resolve(run, opts) do
     opts = [tenant: opts[:tenant], authorize?: false, not_found_error?: false]
 
     with {:ok, %{} = root} <- root(run, opts),
          {:ok, mission} <- mission(root, opts) do
       cond do
-        mission == :none -> {:ok, nil}
-        not holds?(mission, root) -> {:error, :mission_not_approved}
-        run.mode != :live -> {:ok, nil}
-        Child.child?(run) -> {:ok, (run.delegation || %{})["write_scope"] || %{}}
-        true -> {:ok, mission.write_scope || %{}}
+        mission == :none -> {:ok, :none}
+        holds?(mission, root) -> {:ok, mission}
+        true -> {:error, :mission_not_approved}
       end
     else
       {:ok, nil} -> {:error, :mission_not_approved}
