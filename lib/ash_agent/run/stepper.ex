@@ -27,10 +27,12 @@ defmodule AshAgent.Run.Stepper do
        run again, as the executing actor and with the context the loop gives its tools.
        Results are recorded as steps under the fence, each checked first against its
        target's declaration (`AshAgent.Run.ToolResult`).
-    4. **Model call**, with no transaction open. What is left of the token budget is
-       held for it first (`AshAgent.Run.Budget.reserve/2`); when nothing is, the run
-       waits on its budget (`"token_budget"`) and no call is made. Then
-       `AshAi.ToolLoop.stream/2` once
+    4. **Model call**, with no transaction open. The host's
+       `c:AshAgent.Runtime.prepare_messages/2` answers first, and may fail the run or park
+       it for a person (`AshAgent.Run`, "A parked run") before anything is held or called.
+       What is left of the token budget is held for the call
+       (`AshAgent.Run.Budget.reserve/2`); when nothing is, the run waits on its budget
+       (`"token_budget"`) and no call is made. Then `AshAi.ToolLoop.stream/2` once
        (`max_iterations: 1`), with the host's model (`AshAgent.Runtime`), the version's
        instructions as the system prompt, and `AshAgent.Run.Toolset.approver/1` as the
        approval rule. Each message the loop emits is recorded as a step under the fence
@@ -482,6 +484,9 @@ defmodule AshAgent.Run.Stepper do
 
             class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
             fail(run, class, code, opts)
+
+          {:park, blocked_on, reason} ->
+            park(run, blocked_on, reason, opts)
         end
 
       {:error, reason} ->
@@ -525,12 +530,60 @@ defmodule AshAgent.Run.Stepper do
   defp prepared({:fail, class, code, reason}) when is_atom(class) and is_binary(code),
     do: {:fail, class, code, if(is_binary(reason), do: reason, else: inspect(reason))}
 
+  defp prepared({:park, blocked_on, reason} = answer) when is_binary(reason) do
+    if blocked_on in AshAgent.Run.park_reasons(), do: answer, else: invalid_prepared()
+  end
+
   defp prepared(_other), do: invalid_prepared()
 
   defp invalid_prepared,
     do:
       {:fail, :permanent, "prepare_messages_invalid",
-       "prepare_messages did not answer {:ok, messages} or {:fail, class, code, reason}"}
+       "prepare_messages did not answer {:ok, messages}, {:fail, class, code, reason} " <>
+         "or {:park, blocked_on, reason}"}
+
+  # The host parks the run for a person, before the call: nothing is held or in flight. The
+  # run waits on `blocked_on` until a person resumes it, up to the `run` section's
+  # `max_parks`; past that, and for a child (whose run above waits on it), it fails.
+  defp park(run, blocked_on, reason, opts) do
+    max = Info.max_parks(run.__struct__)
+
+    :telemetry.execute([:ash_agent, :run, :park], %{count: 1}, %{
+      run_id: run.id,
+      blocked_on: blocked_on,
+      reason: reason,
+      parks: run.park_count,
+      max_parks: max
+    })
+
+    cond do
+      Child.child?(run) ->
+        Logger.warning("agent run #{run.id}: a child cannot be parked: #{blocked_on} (#{reason})")
+        fail(run, :permanent, "park_in_child", opts)
+
+      run.park_count >= max ->
+        Logger.warning(
+          "agent run #{run.id}: parked #{run.park_count} of #{max} times, failed: " <>
+            "#{blocked_on} (#{reason})"
+        )
+
+        fail(run, :permanent, "park_limit", opts)
+
+      true ->
+        Logger.info("agent run #{run.id}: parked for a person: #{blocked_on} (#{reason})")
+
+        record(
+          run,
+          %{
+            outcome: :waiting,
+            blocked_on: blocked_on,
+            blocked_reason: String.slice(reason, 0, 2_000),
+            parks: 1
+          },
+          opts
+        )
+    end
+  end
 
   # The call is made only once what is left of the budget is held for it.
   defp reserved(run, opts, call) do

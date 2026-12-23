@@ -19,7 +19,8 @@ defmodule AshAgent.Run.Changes.Continue do
 
     * the run has not ended as `:completed` or `:failed`. A run that is `:queued`,
       `:running` or `:waiting` is still under way (one waiting on review is decided with
-      `decide`, a paused one resumed with `resume`); a cancelled one was stopped by a person;
+      `decide`, a paused or parked one resumed with `resume`); a cancelled one was stopped by
+      a person;
     * another run started it (`AshAgent.Delegation`): its tools and budget were a share of
       that run's, which a continuation would not be held to. Continue the run that delegated;
     * it has been continued already. A run is continued once, so a second submit, or two people
@@ -55,9 +56,11 @@ defmodule AshAgent.Run.Changes.Continue do
 
   Its counters, budget, deadline and verdict are its own, as for any run: its version's limits
   apply afresh, `max_repairs` included (its `repair_count` starts at 0, so a run its
-  done-condition failed as `"criteria_not_met"` gets its repair turns again), its answer is
-  judged by the same done-condition, and it has its own lineage `START` and, when it
-  delegates, its own children. Its first step is enqueued in the same transaction.
+  done-condition failed as `"criteria_not_met"` gets its repair turns again), and so does
+  `max_parks` (its `park_count` starts at 0: its host may park it for a person, who resumes it,
+  as any run). Its answer is judged by the same done-condition, and it has its own lineage
+  `START` and, when it delegates, its own children. Its first step is enqueued in the same
+  transaction.
   """
 
   use Ash.Resource.Change

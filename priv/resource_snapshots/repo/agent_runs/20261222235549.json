@@ -2,18 +2,6 @@
   "attributes": [
     {
       "allow_nil?": false,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "clinic_id",
-      "type": "text"
-    },
-    {
-      "allow_nil?": false,
       "default": "0",
       "generated?": false,
       "precision": null,
@@ -191,6 +179,42 @@
       "size": null,
       "source": "blocked_on",
       "type": "text"
+    },
+    {
+      "allow_nil?": true,
+      "default": "nil",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
+      "source": "blocked_reason",
+      "type": "text"
+    },
+    {
+      "allow_nil?": true,
+      "default": "nil",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
+      "source": "parked_at",
+      "type": "utc_datetime_usec"
+    },
+    {
+      "allow_nil?": false,
+      "default": "0",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
+      "source": "park_count",
+      "type": "bigint"
     },
     {
       "allow_nil?": false,
@@ -553,66 +577,6 @@
       "type": "uuid"
     },
     {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "parent_run_id",
-      "type": "uuid"
-    },
-    {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "root_run_id",
-      "type": "uuid"
-    },
-    {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "delegated_by_id",
-      "type": "uuid"
-    },
-    {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "delegation",
-      "type": "map"
-    },
-    {
-      "allow_nil?": false,
-      "default": "%{}",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "delegated",
-      "type": "map"
-    },
-    {
       "allow_nil?": false,
       "default": "\"queued\"",
       "generated?": false,
@@ -631,26 +595,12 @@
   "custom_indexes": [],
   "custom_statements": [],
   "has_create_action": true,
-  "hash": "DAF2300F3F97E23F194604FFCD631714F77B3A7B53FB6C3A6600BDBAFA0EF67A",
+  "hash": "2F863D76C459C5FBC829506A28373E2DD5EE5C699E83C0A003155016EC53036C",
   "identities": [
     {
       "all_tenants?": false,
       "base_filter": null,
-      "index_name": "delegating_runs_one_child_per_delegation_index",
-      "keys": [
-        {
-          "type": "atom",
-          "value": "delegated_by_id"
-        }
-      ],
-      "name": "one_child_per_delegation",
-      "nils_distinct?": true,
-      "where": null
-    },
-    {
-      "all_tenants?": false,
-      "base_filter": null,
-      "index_name": "delegating_runs_unique_key_index",
+      "index_name": "agent_runs_unique_key_index",
       "keys": [
         {
           "type": "atom",
@@ -664,7 +614,7 @@
     {
       "all_tenants?": false,
       "base_filter": null,
-      "index_name": "delegating_runs_continued_once_index",
+      "index_name": "agent_runs_continued_once_index",
       "keys": [
         {
           "type": "atom",
@@ -677,12 +627,12 @@
     }
   ],
   "multitenancy": {
-    "attribute": "clinic_id",
-    "global": false,
-    "strategy": "attribute"
+    "attribute": null,
+    "global": null,
+    "strategy": null
   },
   "repo": "Elixir.AshAgent.Test.Repo",
   "schema": null,
-  "table": "delegating_runs",
+  "table": "agent_runs",
   "temporal": null
 }

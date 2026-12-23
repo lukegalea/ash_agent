@@ -31,6 +31,7 @@ defmodule AshAgent.Run.ContinueTest do
       ExecutionIdentity.restore()
       Application.delete_env(:ash_agent, :open_lineage)
       Application.delete_env(:ash_agent, :test_done_condition)
+      Application.delete_env(:ash_agent, :test_prepare)
     end)
 
     ScriptedModel.script!([])
@@ -82,6 +83,7 @@ defmodule AshAgent.Run.ContinueTest do
   defp runs, do: Ash.read!(Run, authorize?: false)
 
   defp text(step), do: Enum.map_join(step.parts, &(&1["text"] || &1[:text] || ""))
+  defp text_of(message), do: Enum.map_join(message.content, & &1.text)
   defp content(step), do: Enum.map_join(step.parts, &(&1["content"] || ""))
 
   defp record_call(id, licence),
@@ -100,6 +102,24 @@ defmodule AshAgent.Run.ContinueTest do
     ScriptedModel.script!([{:text, ~s({"missing": 0})}])
     run = start!(nurse)
     assert {:ok, :completed} = step(run)
+    reload(run)
+  end
+
+  @park_reason "SYNTHETIC: the licence lookup failed the same way 3 times"
+
+  # The test runtime's prepare_messages answer: park every step for a person, or go on.
+  defp park_always,
+    do:
+      Application.put_env(:ash_agent, :test_prepare, fn _run, _messages ->
+        {:park, :needs_person, @park_reason}
+      end)
+
+  defp go_on, do: Application.delete_env(:ash_agent, :test_prepare)
+
+  defp parked!(run) do
+    park_always()
+    assert {:ok, :waiting} = step(run)
+    go_on()
     reload(run)
   end
 
@@ -387,6 +407,109 @@ defmodule AshAgent.Run.ContinueTest do
       assert [answered] = for(%{role: :tool} = message <- request.messages, do: message)
       assert answered.tool_call_id == "call_a"
       assert Enum.map_join(answered.content, & &1.text) =~ "outcome is not known"
+    end
+  end
+
+  describe "a continuation and a park" do
+    test "a continuation its host parks waits for a person, and resume with a note goes on " <>
+           "from the conversation it carries",
+         %{nurse: nurse} do
+      ended = completed!(nurse)
+      continuation = Domain.continue_run!(ended.id, @note, actor: nurse)
+      seeded = continuation.step_seq
+
+      # The park ends the step before any model call.
+      ScriptedModel.script!([])
+      parked = parked!(continuation)
+
+      assert %{
+               status: :waiting,
+               blocked_on: :needs_person,
+               blocked_reason: @park_reason,
+               park_count: 1,
+               continued_from_id: continued_from,
+               step_seq: ^seeded
+             } = parked
+
+      assert continued_from == ended.id
+      assert ScriptedModel.requests() == []
+
+      # The ended run is final, and the parked continuation is under way: neither is continued.
+      assert refusal(Domain.continue_run(continuation.id, @note, actor: nurse)) =~
+               "this one is waiting: decide it, or resume it"
+
+      assert refusal(Domain.continue_run(ended.id, @note, actor: nurse)) =~
+               "it has been continued already"
+
+      resume_note = "SYNTHETIC: the board's lookup is back; check RN-1 again."
+
+      assert {:ok, %{status: :queued, blocked_on: nil, parked_at: nil, step_seq: resumed_seq}} =
+               Domain.resume_run(parked, %{note: resume_note}, actor: nurse)
+
+      assert resumed_seq == seeded + 1
+
+      # The person's note follows the carried conversation and the continuation's own note.
+      journal = steps(continuation)
+      assert Enum.map(journal, & &1.seq) == Enum.to_list(1..resumed_seq)
+      assert [%{role: :user} = continued_note, %{role: :user} = resumed] = Enum.take(journal, -2)
+      assert text(continued_note) == @note
+      assert text(resumed) == resume_note
+
+      ScriptedModel.script!([{:text, ~s({"missing": 1})}])
+      assert {:ok, :completed} = step(continuation)
+      assert [request] = ScriptedModel.requests()
+
+      messages =
+        request.messages
+        |> Enum.reject(&(&1.role == :system))
+        |> Enum.map(&{&1.role, Enum.map_join(&1.content, fn c -> c.text end)})
+
+      assert [
+               {:user, @input},
+               {:assistant, ~s({"missing": 0})},
+               {:user, @note},
+               {:user, ^resume_note}
+             ] =
+               messages
+
+      assert %{status: :completed, park_count: 1, output: %{"value" => %{"missing" => 1}}} =
+               reload(continuation)
+
+      assert reload(ended).output == %{"value" => %{"missing" => 0}}
+    end
+
+    test "a run that failed at its park limit is continued, and its continuation may be " <>
+           "parked again",
+         %{nurse: nurse} do
+      published!()
+      run = start!(nurse)
+      parked = parked!(run)
+
+      assert refusal(Domain.continue_run(run.id, @note, actor: nurse)) =~
+               "this one is waiting: decide it, or resume it"
+
+      # At the cap, the next park fails the run for good.
+      for _ <- 2..3 do
+        assert {:ok, _} = Domain.resume_run(reload(parked), %{}, actor: nurse)
+        parked!(run)
+      end
+
+      assert {:ok, _} = Domain.resume_run(reload(run), %{}, actor: nurse)
+      park_always()
+      ExUnit.CaptureLog.capture_log(fn -> assert {:ok, :failed} = step(run) end)
+      go_on()
+      assert %{status: :failed, error_code: "park_limit", park_count: 3} = reload(run)
+
+      continuation = Domain.continue_run!(run.id, @note, actor: nurse)
+      assert %{park_count: 0, blocked_on: nil, blocked_reason: nil, parked_at: nil} = continuation
+
+      assert %{park_count: 1, blocked_on: :needs_person} = parked!(continuation)
+      assert {:ok, _} = Domain.resume_run(reload(continuation), %{}, actor: nurse)
+
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+      assert {:ok, :completed} = step(continuation)
+      assert [request] = ScriptedModel.requests()
+      assert text_of(List.last(request.messages)) == @note
     end
   end
 

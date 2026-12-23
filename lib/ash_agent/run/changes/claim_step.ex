@@ -6,7 +6,8 @@ defmodule AshAgent.Run.Changes.ClaimStep do
   The `claim_step` action's work, after its filter and `optimistic_lock(:lease_epoch)`.
 
   A paused run is not claimable: the claim is filtered on `paused_at`. Nor is a run waiting on
-  its budget or a limit: only its host lifts those.
+  its budget or a limit (only its host lifts those), or a parked one (`AshAgent.Run.park_reasons/0`:
+  only a person's `resume` lifts that).
   Otherwise the claim reads the pinned version and decides, in this order:
 
     * the deadline has passed: `failed` with `:timeout`, `"deadline_passed"`;
@@ -42,21 +43,31 @@ defmodule AshAgent.Run.Changes.ClaimStep do
 
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Delegation.Child
-  alias AshAgent.Run.{Calculations.NeedsStep, Info}
+  alias AshAgent.Run.{Calculations.NeedsStep, Changes.Resume, Info}
 
   @impl true
   def change(changeset, _opts, _context) do
-    if changeset.data.status == :waiting and
-         changeset.data.blocked_on in [:budget, :limit, :review] do
-      Ash.Changeset.add_error(changeset,
-        field: :blocked_on,
-        message: "the run waits on its %{blocked_on}; only its host lifts that",
-        vars: [blocked_on: changeset.data.blocked_on]
-      )
-    else
-      changeset
-      |> unless_paused(not Child.child?(changeset.data))
-      |> Ash.Changeset.before_action(&decide/1)
+    data = changeset.data
+
+    cond do
+      data.status == :waiting and data.blocked_on in [:budget, :limit, :review] ->
+        Ash.Changeset.add_error(changeset,
+          field: :blocked_on,
+          message: "the run waits on its %{blocked_on}; only its host lifts that",
+          vars: [blocked_on: data.blocked_on]
+        )
+
+      Resume.parked?(data) ->
+        Ash.Changeset.add_error(changeset,
+          field: :blocked_on,
+          message: "the run is parked (%{blocked_on}); only a person resuming it lifts that",
+          vars: [blocked_on: data.blocked_on]
+        )
+
+      true ->
+        changeset
+        |> unless_paused(not Child.child?(data))
+        |> Ash.Changeset.before_action(&decide/1)
     end
   end
 

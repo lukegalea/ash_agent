@@ -46,9 +46,13 @@ defmodule AshAgent.Runtime do
   @doc """
   The conversation the model is about to see, before each model call of a step. Return
   `{:ok, messages}` to call the model with those (a host may fold old tool results, add a
-  steering note), or `{:fail, class, code, reason}` to fail the run now, before the call:
-  `class` is one of `AshAgent.Invocation.failure_classes/0` (anything else counts as
-  `:permanent`) and `code` becomes the run's `error_code`.
+  steering note), `{:fail, class, code, reason}` to fail the run now, before the call
+  (`class` is one of `AshAgent.Invocation.failure_classes/0`, anything else counts as
+  `:permanent`, and `code` becomes the run's `error_code`), or `{:park, blocked_on, reason}`
+  to park it for a person, before the call: it waits on `blocked_on` (one of
+  `AshAgent.Run.park_reasons/0`), with `reason` (a string) as its `blocked_reason`, until a
+  person resumes it (`AshAgent.Run`, "A parked run"). A park past the `run` section's
+  `max_parks` fails the run as `:permanent` with `"park_limit"`.
 
   Optional; without it the model sees the run's conversation as the journal holds it.
   `AshAgent.Loop.prepare_messages/2` is a ready answer: it folds a long conversation,
@@ -56,13 +60,15 @@ defmodule AshAgent.Runtime do
 
   Nothing returned here is recorded on the run. A callback that raises, throws or exits,
   or answers with anything else (an empty list, something that is not a list of
-  `ReqLLM.Message`s, a failure with no string code), fails the run before the model call
+  `ReqLLM.Message`s, a failure with no string code, a park on anything but a park reason or
+  with no string reason), fails the run before the model call
   with `error_code` `prepare_messages_raised` or `prepare_messages_invalid`: a host that
   has the callback has its guards, and the model is never called with them skipped.
   """
   @callback prepare_messages(run :: Ash.Resource.record(), messages :: [ReqLLM.Message.t()]) ::
               {:ok, [ReqLLM.Message.t()]}
               | {:fail, class :: atom(), code :: String.t(), reason :: String.t()}
+              | {:park, blocked_on :: atom(), reason :: String.t()}
 
   @optional_callbacks around_step: 2, prepare_messages: 2
 end

@@ -35,6 +35,10 @@ defmodule AshAgent.Run.Info do
         AshAgent.Mission.DoneCondition.Default
       )
 
+  @doc "How many times a run may be parked for a person: the `run` section's `max_parks`."
+  @spec max_parks(Ash.Resource.t() | Spark.Dsl.t()) :: non_neg_integer()
+  def max_parks(resource), do: Spark.Dsl.Extension.get_opt(resource, [:run], :max_parks, 3)
+
   @doc "The host's `AshAgent.ExecutionIdentity`: its invocation resource's."
   @spec execution_identity(Ash.Resource.t()) :: module()
   def execution_identity(resource),

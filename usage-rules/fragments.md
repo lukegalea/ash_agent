@@ -390,8 +390,18 @@ end
 14. `pause` holds a run that has not finished (`paused_at`) and `resume` lets it go on. Both are for a person acting as
     themselves. A paused run claims no step, whatever finds it (a job, the sweep, a wake-up, `recover`, `extend`). A
     step already claimed is finished and recorded, the run's tool calls are not held, and its deadline keeps running.
-    Pausing twice, resuming a run that is not paused, and either on a finished run are refused and change nothing.
-    Who may is your policy. Hosts generate a migration for the column.
+    Pausing twice, resuming a run that is neither paused nor parked, and either on a finished run are refused and
+    change nothing. Who may is your policy. Hosts generate a migration for the column.
+15. Your runtime's `prepare_messages/2` may park a run for a person (`{:park, :needs_person, reason}`): before any model
+    call, the run goes `waiting` on `:needs_person` with `blocked_reason`, `parked_at` and `park_count`, its lease released.
+    Nothing claims it until a person calls `resume`, which queues it again and moves its `deadline_at` on by the time
+    it spent parked. `resume` takes an optional `note`, appended as the next user turn as `decide :repair` appends a
+    reviewer's; a note is refused on a `running` run, on one waiting on its tool calls, and on one waiting on `:review`
+    (send a reviewer's note through `decide :repair`). A resume read before a later park is refused as stale. The `run`
+    section's `max_parks` (default 3) caps parks: past it the run fails as `:permanent`, `"park_limit"`. A sweep of your
+    own that fails waiting runs past their deadline must leave alone `AshAgent.Run.person_held/0` (`:review`,
+    `:needs_person`); one that ends a parked run clears `blocked_reason` and `parked_at` with `blocked_on`, as
+    `request_cancel` does. Hosts generate a migration for the columns.
 
 ### What you add on the resources
 
@@ -565,7 +575,7 @@ end
    ended one in `continued_from_id`, pins its version, works under its mission (which must still be approved for that
    version) about its subject, with its mode and variables, and starts from its conversation with the note as the next
    user turn (a call it never read is answered with its invocation's result when that has finished). Its counters are
-   its own (`repair_count` starts at 0) and its answer is judged by the same done-condition. The ended run is not
+   its own (`repair_count` and `park_count` start at 0) and its answer is judged by the same done-condition. The ended run is not
    written. A run is continued once: continue the latest continuation to carry on again. A run still under way, a
    cancelled run and a child run are refused. This holds for a run without a mission too. Write a policy for who may
    continue which run; the run continued is read as the actor. Hosts generate a migration for the column and its

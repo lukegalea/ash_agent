@@ -2,39 +2,15 @@
   "attributes": [
     {
       "allow_nil?": false,
-      "default": "fragment(\"(now() AT TIME ZONE 'utc')\")",
+      "default": "0",
       "generated?": false,
       "precision": null,
       "primary_key?": false,
       "references": null,
       "scale": null,
       "size": null,
-      "source": "created_on",
-      "type": "utc_datetime_usec"
-    },
-    {
-      "allow_nil?": false,
-      "default": "fragment(\"(now() AT TIME ZONE 'utc')\")",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "modified_on",
-      "type": "utc_datetime_usec"
-    },
-    {
-      "allow_nil?": false,
-      "default": "true",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "visible?",
-      "type": "boolean"
+      "source": "revision",
+      "type": "bigint"
     },
     {
       "allow_nil?": false,
@@ -203,6 +179,42 @@
       "size": null,
       "source": "blocked_on",
       "type": "text"
+    },
+    {
+      "allow_nil?": true,
+      "default": "nil",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
+      "source": "blocked_reason",
+      "type": "text"
+    },
+    {
+      "allow_nil?": true,
+      "default": "nil",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
+      "source": "parked_at",
+      "type": "utc_datetime_usec"
+    },
+    {
+      "allow_nil?": false,
+      "default": "0",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
+      "source": "park_count",
+      "type": "bigint"
     },
     {
       "allow_nil?": false,
@@ -553,78 +565,6 @@
       "type": "text"
     },
     {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "continued_from_id",
-      "type": "uuid"
-    },
-    {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "parent_run_id",
-      "type": "uuid"
-    },
-    {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "root_run_id",
-      "type": "uuid"
-    },
-    {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "delegated_by_id",
-      "type": "uuid"
-    },
-    {
-      "allow_nil?": true,
-      "default": "nil",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "delegation",
-      "type": "map"
-    },
-    {
-      "allow_nil?": false,
-      "default": "%{}",
-      "generated?": false,
-      "precision": null,
-      "primary_key?": false,
-      "references": null,
-      "scale": null,
-      "size": null,
-      "source": "delegated",
-      "type": "map"
-    },
-    {
       "allow_nil?": false,
       "default": "\"queued\"",
       "generated?": false,
@@ -643,26 +583,12 @@
   "custom_indexes": [],
   "custom_statements": [],
   "has_create_action": true,
-  "hash": "59F09D4E68D354D7C8A4CBEDB80916701F76556CFDE185AAB2E11A2366C220AF",
+  "hash": "0B1E9F34381F3CDB4B6DA8DB5FDEF0856C851FEA23A71F06FC5226EDA433A1C1",
   "identities": [
     {
       "all_tenants?": false,
       "base_filter": null,
-      "index_name": "readings_runs_one_child_per_delegation_index",
-      "keys": [
-        {
-          "type": "atom",
-          "value": "delegated_by_id"
-        }
-      ],
-      "name": "one_child_per_delegation",
-      "nils_distinct?": true,
-      "where": null
-    },
-    {
-      "all_tenants?": false,
-      "base_filter": null,
-      "index_name": "readings_runs_unique_key_index",
+      "index_name": "agent_runs_unique_key_index",
       "keys": [
         {
           "type": "atom",
@@ -670,20 +596,6 @@
         }
       ],
       "name": "unique_key",
-      "nils_distinct?": true,
-      "where": null
-    },
-    {
-      "all_tenants?": false,
-      "base_filter": null,
-      "index_name": "readings_runs_continued_once_index",
-      "keys": [
-        {
-          "type": "atom",
-          "value": "continued_from_id"
-        }
-      ],
-      "name": "continued_once",
       "nils_distinct?": true,
       "where": null
     }
@@ -695,6 +607,6 @@
   },
   "repo": "Elixir.AshAgent.Test.Repo",
   "schema": null,
-  "table": "readings_runs",
+  "table": "agent_runs",
   "temporal": null
 }
