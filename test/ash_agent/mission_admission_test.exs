@@ -147,6 +147,24 @@ defmodule AshAgent.MissionAdmissionTest do
       assert Exception.message(error) =~ "not approved"
     end
 
+    test "no longer holds once the list is written to one no one could approve", %{
+      nurse: nurse,
+      version: version
+    } do
+      approved =
+        approved!(mission!(version, %{admitted_agents: [%{"key" => "clinic.reader"}]}), nurse)
+
+      # Each of these reads, once its problem is dropped, as the list that was approved: the
+      # approval must not hold over a list it would refuse.
+      for admitted <- [
+            [%{"key" => "clinic.reader", "version_id" => "v3"}],
+            [%{"key" => "clinic.reader", "role" => "coder"}]
+          ] do
+        Ash.Seed.update!(approved, %{admitted_agents: admitted})
+        refute Approval.current?(Domain.get_mission!(approved.id)), inspect(admitted)
+      end
+    end
+
     test "is refused for a list that holds what no one could approve", %{
       nurse: nurse,
       version: version
@@ -204,6 +222,23 @@ defmodule AshAgent.MissionAdmissionTest do
       refute AshAgent.Mission.admits?(mission, "clinic.coder", Ash.UUID.generate())
       refute AshAgent.Mission.admits?(mission, "clinic.coder", nil)
       refute AshAgent.Mission.admits?(mission, "clinic.verifier", nil)
+    end
+
+    test "a list no one could approve admits nothing" do
+      pin = Ash.UUID.generate()
+
+      for admitted <- [
+            [%{"key" => "clinic.reader", "version_id" => "v3"}],
+            [%{"key" => "clinic.reader"}, "clinic.coder"],
+            [%{"key" => "clinic.reader", "role" => "coder"}],
+            [%{"key" => "clinic.reader"}, %{"key" => "clinic.reader", "version_id" => pin}]
+          ] do
+        refute AshAgent.Mission.admits?(%{admitted_agents: admitted}, "clinic.reader", pin),
+               inspect(admitted)
+
+        refute Admission.admits?(admitted, "clinic.reader", nil), inspect(admitted)
+        assert Admission.entry(admitted, "clinic.reader") == nil, inspect(admitted)
+      end
     end
 
     test "an empty list admits nothing" do

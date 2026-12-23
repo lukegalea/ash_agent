@@ -30,7 +30,13 @@ defmodule AshAgent.Mission.Admission do
   stands on its root's approval (`AshAgent.Delegation`, `AshAgent.Mission.Authority`).
 
   The list is part of what a person approves (`AshAgent.Mission.Approval`) and is set when the
-  mission is defined, as the write scope is.
+  mission is defined, as the write scope is. An approval does not hold over a list a person
+  could not approve (`problem/1`), however it came to be stored.
+
+  An entry without a pin admits a version of its key published after the approval, with
+  whatever instructions and tools that version has. Pin `"version_id"` when the approval must
+  cover one version's instructions only; a pinned entry is refused once another version is
+  published, until the mission is defined again with the new pin.
   """
 
   @typedoc "One admitted agent: its key, and the version pinned when only one is admitted."
@@ -44,11 +50,13 @@ defmodule AshAgent.Mission.Admission do
   @doc """
   Whether `admitted` admits a delegation to the agent `agent_key` at the version
   `version_id`. `nil` admits every agent; a key that is pinned admits only its pinned version.
+  A list a person could not approve (`problem/1`) admits no agent: it is not read as the list
+  it would be with its problem dropped.
   """
   @spec admits?(t() | term(), String.t(), Ash.UUID.t() | nil) :: boolean()
   def admits?(nil, _agent_key, _version_id), do: true
 
-  def admits?(admitted, agent_key, version_id) when is_list(admitted) do
+  def admits?(admitted, agent_key, version_id) do
     case entry(admitted, agent_key) do
       nil -> false
       %{"version_id" => pinned} -> pinned == version_id
@@ -56,14 +64,15 @@ defmodule AshAgent.Mission.Admission do
     end
   end
 
-  def admits?(_not_a_list, _agent_key, _version_id), do: false
-
-  @doc "The entry of `admitted` for `agent_key`, or nil when it names none."
-  @spec entry(t(), String.t()) :: entry() | nil
-  def entry(nil, _agent_key), do: nil
-
-  def entry(admitted, agent_key),
-    do: admitted |> normalize() |> Enum.find(&(&1["key"] == agent_key))
+  @doc """
+  The entry of `admitted` for `agent_key`, or nil when it names none. A list a person could
+  not approve (`problem/1`) names none.
+  """
+  @spec entry(t() | term(), String.t()) :: entry() | nil
+  def entry(admitted, agent_key) do
+    if is_list(admitted) and is_nil(problem(admitted)),
+      do: admitted |> normalize() |> Enum.find(&(&1["key"] == agent_key))
+  end
 
   @doc """
   `admitted` as the mission keeps it: string keys, no `"version_id"` where none is pinned,

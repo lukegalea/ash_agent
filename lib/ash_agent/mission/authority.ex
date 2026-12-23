@@ -42,14 +42,7 @@ defmodule AshAgent.Mission.Authority do
   @spec scope(Ash.Resource.record(), keyword()) ::
           {:ok, Scope.t()} | {:error, :mission_not_approved | term()}
   def scope(run, opts) do
-    with {:ok, mission} <- resolve(run, opts) do
-      cond do
-        mission == :none -> {:ok, nil}
-        run.mode != :live -> {:ok, nil}
-        Child.child?(run) -> {:ok, (run.delegation || %{})["write_scope"] || %{}}
-        true -> {:ok, mission.write_scope || %{}}
-      end
-    end
+    with {:ok, bounds} <- bounds(run, opts), do: {:ok, bounds.write_scope}
   end
 
   @doc """
@@ -61,12 +54,37 @@ defmodule AshAgent.Mission.Authority do
   @spec admitted_agents(Ash.Resource.record(), keyword()) ::
           {:ok, Admission.t()} | {:error, :mission_not_approved | term()}
   def admitted_agents(run, opts) do
-    case resolve(run, opts) do
-      {:ok, :none} -> {:ok, nil}
-      {:ok, mission} -> {:ok, Admission.normalize(mission.admitted_agents)}
-      {:error, error} -> {:error, error}
+    with {:ok, bounds} <- bounds(run, opts), do: {:ok, bounds.admitted_agents}
+  end
+
+  @doc """
+  Both of what `run` is held to now, from one read of its root and their mission: the scope
+  (`scope/2`) and the agents it may delegate to (`admitted_agents/2`). For a caller that asks
+  both at once, as `AshAgent.Delegation` does. `{:error, :mission_not_approved}` as for
+  `scope/2`. `opts` carry the tenant.
+  """
+  @spec bounds(Ash.Resource.record(), keyword()) ::
+          {:ok, %{write_scope: Scope.t(), admitted_agents: Admission.t()}}
+          | {:error, :mission_not_approved | term()}
+  def bounds(run, opts) do
+    with {:ok, mission} <- resolve(run, opts) do
+      {:ok, %{write_scope: write_scope(run, mission), admitted_agents: admitted(mission)}}
     end
   end
+
+  defp write_scope(_run, :none), do: nil
+  defp write_scope(%{mode: mode}, _mission) when mode != :live, do: nil
+
+  defp write_scope(run, mission) do
+    if Child.child?(run),
+      do: (run.delegation || %{})["write_scope"] || %{},
+      else: mission.write_scope || %{}
+  end
+
+  # `resolve/2` returns a mission only while its approval holds, which it does not over a list
+  # with a problem (`Approval.current?/1`): the list normalizes without loss.
+  defp admitted(:none), do: nil
+  defp admitted(mission), do: Admission.normalize(mission.admitted_agents)
 
   # The mission the root of `run`'s tree works under, while the approval the root started under
   # holds; `:none` when it works under none.

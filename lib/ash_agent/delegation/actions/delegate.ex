@@ -56,8 +56,9 @@ defmodule AshAgent.Delegation.Actions.Delegate do
          :ok <- called(parent, toolset, invocation, opts),
          {:ok, tools} <- tools(toolset, input.arguments.tools),
          :ok <- depth(resource, parent, version, tools),
-         {:ok, scope} <- write_scope(resource, parent, tools, opts),
-         :ok <- admitted(parent, input.arguments.agent, agent_version_id, opts),
+         {:ok, bounds} <- bounds(parent, opts),
+         {:ok, scope} <- write_scope(resource, bounds.write_scope, tools),
+         :ok <- admitted(bounds.admitted_agents, input.arguments.agent, agent_version_id),
          order = %Order{
            parent: parent,
            version: version,
@@ -197,14 +198,11 @@ defmodule AshAgent.Delegation.Actions.Delegate do
   defp depth(_resource, _deeper, _version, _tools),
     do: refuse("a run this deep cannot delegate further")
 
-  # The scope the parent is held to is the child's: a tool outside it is not the parent's to give.
-  defp write_scope(resource, parent, tools, opts) do
-    case Authority.scope(parent, opts) do
-      {:ok, scope} ->
-        case Enum.find(tools, &(not Scope.allows?(scope, resource, &1.resolved))) do
-          nil -> {:ok, scope}
-          tool -> refuse("#{tool.name} is outside the write scope of this mission")
-        end
+  # What the parent is held to, from one read of its root and their mission.
+  defp bounds(parent, opts) do
+    case Authority.bounds(parent, opts) do
+      {:ok, bounds} ->
+        {:ok, bounds}
 
       {:error, :mission_not_approved} ->
         refuse("the approval of this run's mission no longer holds")
@@ -214,33 +212,31 @@ defmodule AshAgent.Delegation.Actions.Delegate do
     end
   end
 
+  # The scope the parent is held to is the child's: a tool outside it is not the parent's to give.
+  defp write_scope(resource, scope, tools) do
+    case Enum.find(tools, &(not Scope.allows?(scope, resource, &1.resolved))) do
+      nil -> {:ok, scope}
+      tool -> refuse("#{tool.name} is outside the write scope of this mission")
+    end
+  end
+
   # The agents the root's mission admits bound the whole tree: a run may start only those, and a
   # pinned one only at its pin.
-  defp admitted(parent, agent, version_id, opts) do
-    case Authority.admitted_agents(parent, opts) do
-      {:ok, admitted} ->
-        cond do
-          Admission.admits?(admitted, agent, version_id) ->
-            :ok
+  defp admitted(admitted, agent, version_id) do
+    cond do
+      Admission.admits?(admitted, agent, version_id) ->
+        :ok
 
-          admitted == [] ->
-            refuse("this mission admits no agent to delegate to")
+      admitted == [] ->
+        refuse("this mission admits no agent to delegate to")
 
-          Admission.entry(admitted, agent) ->
-            refuse(
-              "this mission admits #{agent} only at the version it pins, not the one this call " <>
-                "is for"
-            )
+      Admission.entry(admitted, agent) ->
+        refuse(
+          "this mission admits #{agent} only at the version it pins, not the one this call is for"
+        )
 
-          true ->
-            refuse("#{agent} is outside the agents this mission admits")
-        end
-
-      {:error, :mission_not_approved} ->
-        refuse("the approval of this run's mission no longer holds")
-
-      {:error, error} ->
-        {:error, error}
+      true ->
+        refuse("#{agent} is outside the agents this mission admits")
     end
   end
 

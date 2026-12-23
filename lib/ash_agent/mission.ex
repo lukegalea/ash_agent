@@ -94,8 +94,14 @@ defmodule AshAgent.Mission do
   Whether a run of `mission` may delegate to the agent `agent_key` at the version
   `version_id`: the one a `delegate` call would start, the agent's published version
   (`AshAgent.Delegation.Binding`). Pure: it reads only `admitted_agents`
-  (`AshAgent.Mission.Admission.admits?/3`), not whether the mission is approved. `nil` for
-  the mission is a run without one, which any published agent is open to.
+  (`AshAgent.Mission.Admission.admits?/3`), not whether the mission is approved. A list a
+  person could not approve admits no agent.
+
+  `nil` for the mission means a run that works under none, which any published agent is open
+  to. It does not mean a mission that could not be loaded: a run whose mission was deleted
+  after it started is not approved at all (`AshAgent.Mission.Authority`), so do not pass the
+  `nil` of a failed read here. Ask `AshAgent.Mission.Authority.admitted_agents/2` for a run's
+  list as the machinery resolves it.
 
       iex> AshAgent.Mission.admits?(%{admitted_agents: nil}, "clinic.reader", nil)
       true

@@ -599,9 +599,12 @@ end
    as it was; `[]` admits none. The list is the root run's mission's, so a child that delegates again is held to it.
    A refused agent is `delegation_refused`, `"<key> is outside the agents this mission admits"`. It bounds which
    agents start and nothing else: the write scope, the envelope and the approval already hold every child, whatever
-   agent it runs. Before you offer a person or a model an agent to delegate to, ask
-   `AshAgent.Mission.admits?(mission, agent_key, published_version_id)`; the mission's own agent is admitted only if
-   the list names it.
+   agent it runs. An entry without a pin admits a version of its key published after the approval, with whatever
+   instructions that version has: pin `"version_id"` when an approval must cover one version's instructions only.
+   Before you offer a person or a model an agent to delegate to, ask
+   `AshAgent.Mission.admits?(mission, agent_key, published_version_id)`, with the run's mission, never the `nil` of a
+   mission read that failed (that `nil` means "no mission" and admits any agent); a list `define` would refuse admits
+   none. The mission's own agent is admitted only if the list names it.
 11. A run without a mission is held to none of this. Neither are `:eval` and `:shadow` runs to the scope: their calls
    never reach a target.
 12. A person can review a criterion once a run has been judged, on a resource with the
