@@ -89,7 +89,7 @@ defmodule AshAgent.Run.Stepper do
   alias AshAgent.Delegation.{Child, Report}
   alias AshAgent.Invocation.Failure
   alias AshAgent.Mission.{Authority, Scope, Verdict}
-  alias AshAgent.Run.{Budget, Info, Journal, Output, ToolResult, Toolset}
+  alias AshAgent.Run.{Budget, Info, Journal, Output, Park, ToolResult, Toolset}
 
   @outcomes [
     :completed,
@@ -485,8 +485,8 @@ defmodule AshAgent.Run.Stepper do
             class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
             fail(run, class, code, opts)
 
-          {:park, blocked_on, reason} ->
-            park(run, blocked_on, reason, opts)
+          {:park, blocked_on, park} ->
+            park(run, blocked_on, park, opts)
         end
 
       {:error, reason} ->
@@ -530,27 +530,40 @@ defmodule AshAgent.Run.Stepper do
   defp prepared({:fail, class, code, reason}) when is_atom(class) and is_binary(code),
     do: {:fail, class, code, if(is_binary(reason), do: reason, else: inspect(reason))}
 
-  defp prepared({:park, blocked_on, reason} = answer) when is_binary(reason) do
-    if blocked_on in AshAgent.Run.park_reasons(), do: answer, else: invalid_prepared()
+  defp prepared({:park, blocked_on, reason}) do
+    with true <- blocked_on in AshAgent.Run.park_reasons(),
+         {:ok, park} <- parked(reason) do
+      {:park, blocked_on, park}
+    else
+      _invalid -> invalid_prepared()
+    end
   end
 
   defp prepared(_other), do: invalid_prepared()
+
+  # A string says why and no more: what kind of help it needs, and its evidence, are nil.
+  defp parked(reason) when is_binary(reason),
+    do: {:ok, %{kind: nil, detail: reason |> Park.storable() |> Park.clip(), evidence: nil}}
+
+  defp parked(%Park{} = park), do: Park.new(park)
+  defp parked(_other), do: :error
 
   defp invalid_prepared,
     do:
       {:fail, :permanent, "prepare_messages_invalid",
        "prepare_messages did not answer {:ok, messages}, {:fail, class, code, reason} " <>
-         "or {:park, blocked_on, reason}"}
+         "or {:park, blocked_on, reason} with a string or a valid AshAgent.Run.Park"}
 
   # The host parks the run for a person, before the call: nothing is held or in flight. The
   # run waits on `blocked_on` until a person resumes it, up to the `run` section's
   # `max_parks`; past that, and for a child (whose run above waits on it), it fails.
-  defp park(run, blocked_on, reason, opts) do
+  defp park(run, blocked_on, %{kind: kind, detail: reason, evidence: evidence}, opts) do
     max = Info.max_parks(run.__struct__)
 
     :telemetry.execute([:ash_agent, :run, :park], %{count: 1}, %{
       run_id: run.id,
       blocked_on: blocked_on,
+      kind: kind,
       reason: reason,
       parks: run.park_count,
       max_parks: max
@@ -577,7 +590,9 @@ defmodule AshAgent.Run.Stepper do
           %{
             outcome: :waiting,
             blocked_on: blocked_on,
-            blocked_reason: String.slice(reason, 0, 2_000),
+            blocked_reason: reason,
+            park_kind: kind,
+            park_evidence: evidence,
             parks: 1
           },
           opts

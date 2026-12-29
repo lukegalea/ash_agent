@@ -107,6 +107,8 @@ defmodule AshAgent.Run do
     * `recover` (update): queues again a `running` run whose lease expired: its worker
       died, or its model call failed.
     * `decide` (update): a person accepts, repairs or rejects a run waiting on `:review`.
+    * `accept` (update): a person accepts what a completed run did, bound to a digest of what
+      they read ("Accepting a run that completed", below).
     * `extend_envelope` (update): raises a mission run's envelope meters; a run waiting on one is
       queued again.
     * `pause`, `resume` (update): a person holds an unfinished run, and lets it go on. A
@@ -149,9 +151,14 @@ defmodule AshAgent.Run do
   lease is released, and `park_count` counts the park. It claims no step until a person
   resumes it: nothing wakes it, and a claim that finds it is refused.
 
-    * `resume` lets it go on: it is `queued` again, and `blocked_on`, `blocked_reason` and
-      `parked_at` are cleared. With a `note`, the note is the next user turn of the
-      conversation, as a reviewer's `decide :repair` note is.
+    * `reason` is a string, or an `AshAgent.Run.Park`: the kind of help the run needs, the
+      detail and references to evidence, which the run keeps in `park_kind`, `blocked_reason`
+      and `park_evidence`. With a string the other two are nil. Either is a claim for a person
+      to read, perhaps in a model's words: it widens no scope, changes no verdict, resumes
+      nothing, and is not put in the conversation.
+    * `resume` lets it go on: it is `queued` again, and `blocked_on`, `blocked_reason`,
+      `park_kind`, `park_evidence` and `parked_at` are cleared. With a `note`, the note is the
+      next user turn of the conversation, as a reviewer's `decide :repair` note is.
     * The time it spent parked does not count against its deadline: `resume` moves
       `deadline_at` on by it.
     * A run that comes back to the same place parks again. Past the `run` section's
@@ -168,9 +175,9 @@ defmodule AshAgent.Run do
   else is appended and leaves it waiting. A resume read before a later park is refused as a
   stale record: it is filtered on the `park_count` it read.
 
-  `request_cancel` clears `blocked_reason` and `parked_at` with `blocked_on`. A host action of
-  its own that ends a parked run (a deadline sweep, say) clears them too, or the row still
-  describes a park.
+  `request_cancel` clears `blocked_reason`, `park_kind`, `park_evidence` and `parked_at` with
+  `blocked_on`. A host action of its own that ends a parked run (a deadline sweep, say) clears
+  them too, or the row still describes a park.
 
   ## How a run is doing
 
@@ -219,6 +226,34 @@ defmodule AshAgent.Run do
   decided with `decide`, a paused or parked one resumed), as is a cancelled one and one another run
   started (`AshAgent.Delegation`: continue the run that started it). Who may continue which run
   is the host's policy; the run continued is read as the actor.
+
+  ## Accepting a run that completed
+
+  A run its done-condition finds `met` completes with no person having read what it did. A
+  person who has read it records that with `accept`, and a host that must not go on without one
+  (one that merges what the run changed, say) checks for the record:
+
+      MyClinic.Execution.accept_run!(run, digest, actor: nurse)
+
+  `digest` names what the person read: the host computes it, over the change the run made, and
+  compares `accepted_digest` with the digest of what it is about to use. It is required, and the
+  package does not interpret it. The run records `accepted_digest`, `accepted_by` (the person's
+  principal, with string keys) and `accepted_at`, together or not at all. There is only one
+  decision to record, so a run with an `accepted_at` is accepted and one without is not.
+
+    * Only a person acting as themselves accepts (`AshAgent.Mission.Person`), as for `decide`.
+      Who may is the host's policy.
+    * Only a `completed` run is accepted. One waiting on `:review` is decided with `decide`
+      first. `decide :accept` completes a run and is not this record: it names no digest.
+    * It is recorded once. A second acceptance is refused, of the same digest or another, by the
+      same person or another, and so is the later of two at once; no action changes or clears
+      it. A caller that may ask twice reads `accepted_digest` first. Work that changed since is
+      another run's (`continue`), which starts with no acceptance of its own.
+    * It moves nothing: the run's status, answer, verdict and journal stand, no step is queued
+      and no event is emitted.
+
+  `verdict` is never this record, whatever it says. It is what the checks answered, or what a
+  person decided on a run under review.
 
   ## Runs that cause no effects
 
@@ -450,6 +485,17 @@ defmodule AshAgent.Run do
         sensitive? true
       end
 
+      argument :park_kind, :atom do
+        description "With `blocked_on` a park reason: the kind of help the run needs."
+        constraints one_of: AshAgent.Run.Park.kinds()
+      end
+
+      argument :park_evidence, {:array, :string} do
+        description "With `blocked_on` a park reason: references to what the park rests on."
+        constraints max_length: 20, items: [max_length: 500]
+        sensitive? true
+      end
+
       argument :parks, :integer do
         description "Parks the step adds to `park_count`."
         allow_nil? false
@@ -622,6 +668,8 @@ defmodule AshAgent.Run do
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
       change set_attribute(:blocked_on, nil)
       change set_attribute(:blocked_reason, nil)
+      change set_attribute(:park_kind, nil)
+      change set_attribute(:park_evidence, nil)
       change set_attribute(:parked_at, nil)
       # Its lease stays: the worker that holds it may be in a model call, which nobody has
       # counted yet (`AshAgent.Mission.Account`). `settle` ends it.
@@ -655,6 +703,25 @@ defmodule AshAgent.Run do
       change AshAgent.Run.Changes.Decide
       change AshAgent.Delegation.Changes.End
       change AshAgent.OpenLineage.Change
+    end
+
+    update :accept do
+      description """
+      A person accepts what a completed run did, bound to the digest of what they read. Recorded
+      once; it changes nothing else of the run. Who may accept is the host's policy.
+      """
+
+      accept []
+      require_atomic? false
+
+      argument :digest, :string do
+        description "The digest of what the person read and accepts, as the host computes it."
+        allow_nil? false
+        constraints max_length: 128
+      end
+
+      change filter(expr(status == :completed and is_nil(accepted_at)))
+      change AshAgent.Run.Changes.Accept
     end
 
     update :extend_envelope do
@@ -810,6 +877,23 @@ defmodule AshAgent.Run do
       sensitive? true
       constraints max_length: 2_000
       description "Why its host parked a run that waits on a park reason (`park_reasons/0`)."
+    end
+
+    attribute :park_kind, :atom do
+      public? true
+      constraints one_of: AshAgent.Run.Park.kinds()
+
+      description """
+      What kind of help a parked run needs (`AshAgent.Run.Park`); nil when its host parked it
+      with a string.
+      """
+    end
+
+    attribute :park_evidence, {:array, :string} do
+      public? true
+      sensitive? true
+      constraints max_length: 20, items: [max_length: 500]
+      description "References to what a park rests on (`AshAgent.Run.Park`)."
     end
 
     attribute :parked_at, :utc_datetime_usec do
@@ -1023,6 +1107,30 @@ defmodule AshAgent.Run do
       The last verdict of the run's done-condition, for a run under a mission
       (`AshAgent.Mission.Verdict`), and any decision a person made on it.
       """
+    end
+
+    attribute :accepted_digest, :string do
+      public? true
+      writable? false
+      constraints max_length: 128
+
+      description "The digest of what the person who accepted the completed run had read (`accept`)."
+    end
+
+    attribute :accepted_by, :map do
+      public? true
+      writable? false
+
+      description """
+      Who accepted the completed run: their principal (`AshAgent.ExecutionIdentity`), with
+      string keys.
+      """
+    end
+
+    attribute :accepted_at, :utc_datetime_usec do
+      public? true
+      writable? false
+      description "When a person accepted the completed run. A run without one is not accepted."
     end
 
     attribute :correlation_id, :string, public?: true

@@ -7,8 +7,8 @@ defmodule AshAgent.Run.Changes.Resume do
   (which clears `paused_at` and checks the person).
 
     * A parked run (`waiting` on one of `AshAgent.Run.park_reasons/0`) is `queued` again, with
-      `blocked_on`, `blocked_reason` and `parked_at` cleared, and its `deadline_at` moved on by
-      the time it spent parked.
+      `blocked_on`, `blocked_reason`, `park_kind`, `park_evidence` and `parked_at` cleared, and
+      its `deadline_at` moved on by the time it spent parked.
     * `note`, when given, is appended as the run's next user turn, as a reviewer's
       `decide :repair` note is. It is refused on a run that is `running` (a step is under way,
       and its record would land after the note it never saw), on one that waits on its tool
@@ -57,6 +57,8 @@ defmodule AshAgent.Run.Changes.Resume do
       |> Ash.Changeset.force_change_attributes(%{
         blocked_on: nil,
         blocked_reason: nil,
+        park_kind: nil,
+        park_evidence: nil,
         parked_at: nil,
         deadline_at: deadline(data.deadline_at, data.parked_at, now)
       })
