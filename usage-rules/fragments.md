@@ -133,6 +133,12 @@ Which path a claimed row takes depends on the target's effects declaration:
     While an outside call is out, its worker renews the lease (`renew_lease`, every third of it), so a call slower
     than the lease is left to finish and only a worker that is gone is reconciled. A call that never returns keeps
     its row `executing`: give every outside target a timeout of its own.
+    A target that reaches a provider only when it is told the call is live (an `ash_operations` operation reads
+    `context.execution_context`, and refuses a call without it) is refused through an invocation until the resource's
+    `invocation` section sets `pass_execution_context? true`. The target and its `reconcile_with` lookup are then told
+    the row's own mode: `:live`, or `:eval` or `:shadow` for a run that is not live, whose outside calls never run
+    anyway. No caller, argument or model can set it. Turning it on lets every live invocation of that resource reach
+    such providers, so it is the host's decision and is off by default. An in-loop read stays inside and is told nothing.
 12. An idempotent outside target sends `context.ash_agent.invocation_key` as the outside service's idempotency key.
     Declare `idempotent?: true` only when it does: the declaration is what lets an expired lease call it again.
 13. Give an outside target that is not idempotent a `reconcile_with` lookup when the outside service can be asked by

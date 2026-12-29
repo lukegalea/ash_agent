@@ -260,7 +260,7 @@ defmodule AshAgent.Invocation.Executor do
     target_opts = [
       actor: actor,
       tenant: opts[:tenant],
-      context: %{ash_agent: context(claimed)},
+      context: action_context(claimed),
       preconditions: approved_preconditions(claimed)
     ]
 
@@ -338,6 +338,19 @@ defmodule AshAgent.Invocation.Executor do
   # when the target reads it; none for a row that needed no approval.
   defp approved_preconditions(%{approval_mode: :none}), do: []
   defp approved_preconditions(claimed), do: claimed.preconditions || []
+
+  @doc false
+  # The action context a target and its lookup run with: the invocation under `ash_agent`, and
+  # its mode as `execution_context` only when the host's `invocation` section says to pass it.
+  # The mode is the stored row's, which a request takes from its run and no caller can set.
+  @spec action_context(Ash.Resource.record()) :: map()
+  def action_context(invocation) do
+    base = %{ash_agent: context(invocation)}
+
+    if Info.pass_execution_context?(invocation.__struct__),
+      do: Map.put(base, :execution_context, invocation.mode),
+      else: base
+  end
 
   @doc false
   # What a target and its lookup see of the invocation, under `context.ash_agent`. A row
