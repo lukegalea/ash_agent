@@ -31,6 +31,7 @@ defmodule AshAgent.Test.Delegating.Invocation do
     release_manifest(AshAgent.Test.ReleaseManifest)
     run(AshAgent.Test.Delegating.Run)
     authority(AshAgent.Test.Authority)
+    pass_execution_context?(true)
   end
 
   changes do

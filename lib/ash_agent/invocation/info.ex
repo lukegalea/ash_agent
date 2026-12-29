@@ -32,6 +32,11 @@ defmodule AshAgent.Invocation.Info do
   def footprint_machinery(resource),
     do: Spark.Dsl.Extension.get_opt(resource, [:invocation], :footprint_machinery, [])
 
+  @doc "Whether a target is told its invocation's mode, as `context.execution_context`."
+  @spec pass_execution_context?(Ash.Resource.t() | Spark.Dsl.t()) :: boolean()
+  def pass_execution_context?(resource),
+    do: Spark.Dsl.Extension.get_opt(resource, [:invocation], :pass_execution_context?, false)
+
   @doc "How many claims a row gets before a transient failure is final."
   @spec max_attempts(Ash.Resource.t() | Spark.Dsl.t()) :: pos_integer()
   def max_attempts(resource),
