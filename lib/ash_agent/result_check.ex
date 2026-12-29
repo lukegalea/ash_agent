@@ -8,7 +8,9 @@ defmodule AshAgent.ResultCheck do
   Name it in the effects declaration of the action the tool runs
   (`result_checks: [MyApp.NoCardNumbers, {MyApp.FitsSchema, schema: "..."}]`). Every
   result of that action is checked, whether the action runs inside the tool loop or as a
-  governed invocation (`AshAgent.Run.ToolResult`).
+  governed invocation (`AshAgent.Run.ToolResult`), and as a tool program's step when the host
+  names the action (`AshAgent.Program.Types`). A check is also how an action declares that an
+  answer means failure: one that rejects `%{"ok" => false}` keeps it from being read as a result.
 
   `check/3` receives:
 

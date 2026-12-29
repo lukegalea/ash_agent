@@ -25,6 +25,9 @@ defmodule AshAgent.Program do
     budget, with every saved program it runs read and counted in. The host then rules once
     on the whole program (`c:AshAgent.Program.Host.gate/2`). What the caller does not allow
     is refused: with no toolset and no budget, a program may call nothing.
+  * **Typed by its actions** (`AshAgent.Program.Types`): with `:actions`, a step that cannot take
+    what an earlier one gives is refused before anything runs, and what is not declared is
+    reported as unknown.
   * **Module-backed Reactor steps only** (`AshAgent.Program.Compiler`), concurrent
     where independent, each reported through `Reactor.Middleware.Telemetry`.
   * **Replayable** (`AshAgent.Program.Journal`): an effectful step recorded for the same
@@ -37,7 +40,7 @@ defmodule AshAgent.Program do
   journal replays what finished).
   """
 
-  alias AshAgent.Program.{Compiler, Preflight, Spec}
+  alias AshAgent.Program.{Compiler, Preflight, Spec, Types}
 
   defmodule Result do
     @moduledoc "What a program run returns: its value, its digest and the verdict it ran under."
@@ -84,6 +87,10 @@ defmodule AshAgent.Program do
       the same one resumes it.
     * `:journal`: `{module, state}` implementing `AshAgent.Program.Journal`. Without one,
       nothing is replayed.
+    * `:actions`: tool name to the `{resource, action}` it runs. A program whose steps do not
+      fit those actions' declared types is refused, and a tool's answer is held to its
+      action's declaration (`AshAgent.Program.Types`). The host then returns the action's
+      value from `call_tool/3`, not a summary of it.
     * `:tools`, `:effects`, `:max_tool_calls`, `:max_asks`, `:max_decisions`,
       `:max_programs`: pre-flight (`AshAgent.Program.Preflight.check/2`).
     * `:max_concurrency`, `:timeout`: passed to `Reactor.run/4`.
@@ -108,6 +115,7 @@ defmodule AshAgent.Program do
           host_context: Keyword.get(options, :host_context),
           invocation_id: invocation_id,
           journal: Keyword.get(options, :journal),
+          actions: Types.actions(options),
           programs: programs,
           digest: spec.digest,
           names: compiled.names,

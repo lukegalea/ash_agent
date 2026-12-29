@@ -68,8 +68,9 @@ defmodule AshAgent.Program.Steps do
   end
 
   @doc false
-  # Runs `fun` unless the journal already holds this step's result for this request.
-  def journaled(context, request, fun) do
+  # Runs `fun` unless the journal already holds this step's result for this request. `keep?`
+  # says whether a result is recorded.
+  def journaled(context, request, fun, keep? \\ fn _result -> true end) do
     program = program(context)
     path = path(context)
     key = {program.invocation_id, program.digest, path, digest(request)}
@@ -92,7 +93,7 @@ defmodule AshAgent.Program.Steps do
         }
 
         with {:ok, result} <- fun.(program.host, call) do
-          :ok = Journal.put(program.journal, key, result)
+          if keep?.(result), do: :ok = Journal.put(program.journal, key, result)
           {:ok, result}
         end
     end
@@ -195,19 +196,30 @@ defmodule AshAgent.Program.Steps.Filter do
 end
 
 defmodule AshAgent.Program.Steps.Tool do
-  @moduledoc "A tool call through the host, journaled."
+  @moduledoc """
+  A tool call through the host, journaled, whose answer is held to what the tool's action
+  declares (`AshAgent.Program.Types.accept/4`). A refused answer fails the step. It is journaled
+  all the same unless the action is declared read-only or idempotent, so running the program
+  again never repeats an effect because of what it answered; a replayed answer is held to the
+  declaration again.
+  """
   use Reactor.Step
-  alias AshAgent.Program.Steps
+  alias AshAgent.Program.{Steps, Types}
 
   @impl true
   def run(arguments, context, options) do
     with {:ok, args} <-
            Steps.evaluate_values(options[:args], Steps.feel_context(arguments, context)) do
       tool = options[:tool]
+      actions = Steps.program(context).actions
+      accept = &Types.accept(tool, args, &1, actions)
+      keep? = &(not Types.repeatable?(tool, actions) or accept.(&1) == :ok)
+      call_tool = fn host, call -> host.call_tool(tool, args, call) end
+      request = %{"tool" => tool, "args" => args}
 
-      Steps.journaled(context, %{"tool" => tool, "args" => args}, fn host, call ->
-        host.call_tool(tool, args, call)
-      end)
+      with {:ok, answer} <- Steps.journaled(context, request, call_tool, keep?),
+           :ok <- accept.(answer),
+           do: {:ok, answer}
     end
     |> wrap(context)
   end

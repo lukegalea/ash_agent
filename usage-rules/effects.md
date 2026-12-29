@@ -53,6 +53,10 @@ end
   after the checks pass (`question`, `against`, `on_low: :record | :flag | :reject`, `judge`, `judge_opts`,
   `recorder`). Both run on in-loop reads and governed calls alike (`AshAgent.Run.ToolResult`), and both are part of the
   target's digest: changing them is a new tool, as changing its schema is.
+- A tool program (`AshAgent.Program`) holds a tool's answer to its action's declared type and `result_checks` when the
+  host names the action in `:actions` (`AshAgent.Program.Types`); it does not ask `verify_with`. When an action can
+  answer that it failed (`{"ok": false}`), give it a check that rejects that answer, so no later step reads it as a
+  result. Prefer a real error from the action where you own it.
 - `edits` lists the resources the action may write through other actions, each with the action types it may run on
   it: `edits: [{MyClinic.Referral, [:update]}]`. The footprint already holds the action's own resource and type and
   what its `manage_relationship` changes can write (`AshAgent.Effects.Footprint.derive/2`); declare what change
