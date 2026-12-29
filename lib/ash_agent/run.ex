@@ -107,6 +107,8 @@ defmodule AshAgent.Run do
     * `recover` (update): queues again a `running` run whose lease expired: its worker
       died, or its model call failed.
     * `decide` (update): a person accepts, repairs or rejects a run waiting on `:review`.
+    * `accept` (update): a person accepts what a completed run did, bound to a digest of what
+      they read ("Accepting a run that completed", below).
     * `extend_envelope` (update): raises a mission run's envelope meters; a run waiting on one is
       queued again.
     * `pause`, `resume` (update): a person holds an unfinished run, and lets it go on. A
@@ -219,6 +221,34 @@ defmodule AshAgent.Run do
   decided with `decide`, a paused or parked one resumed), as is a cancelled one and one another run
   started (`AshAgent.Delegation`: continue the run that started it). Who may continue which run
   is the host's policy; the run continued is read as the actor.
+
+  ## Accepting a run that completed
+
+  A run its done-condition finds `met` completes with no person having read what it did. A
+  person who has read it records that with `accept`, and a host that must not go on without one
+  (one that merges what the run changed, say) checks for the record:
+
+      MyClinic.Execution.accept_run!(run, digest, actor: nurse)
+
+  `digest` names what the person read: the host computes it, over the change the run made, and
+  compares `accepted_digest` with the digest of what it is about to use. It is required, and the
+  package does not interpret it. The run records `accepted_digest`, `accepted_by` (the person's
+  principal, with string keys) and `accepted_at`, together or not at all. There is only one
+  decision to record, so a run with an `accepted_at` is accepted and one without is not.
+
+    * Only a person acting as themselves accepts (`AshAgent.Mission.Person`), as for `decide`.
+      Who may is the host's policy.
+    * Only a `completed` run is accepted. One waiting on `:review` is decided with `decide`
+      first. `decide :accept` completes a run and is not this record: it names no digest.
+    * It is recorded once. A second acceptance is refused, of the same digest or another, by the
+      same person or another, and so is the later of two at once; no action changes or clears
+      it. A caller that may ask twice reads `accepted_digest` first. Work that changed since is
+      another run's (`continue`), which starts with no acceptance of its own.
+    * It moves nothing: the run's status, answer, verdict and journal stand, no step is queued
+      and no event is emitted.
+
+  `verdict` is never this record, whatever it says. It is what the checks answered, or what a
+  person decided on a run under review.
 
   ## Runs that cause no effects
 
@@ -650,6 +680,25 @@ defmodule AshAgent.Run do
       change AshAgent.OpenLineage.Change
     end
 
+    update :accept do
+      description """
+      A person accepts what a completed run did, bound to the digest of what they read. Recorded
+      once; it changes nothing else of the run. Who may accept is the host's policy.
+      """
+
+      accept []
+      require_atomic? false
+
+      argument :digest, :string do
+        description "The digest of what the person read and accepts, as the host computes it."
+        allow_nil? false
+        constraints max_length: 128
+      end
+
+      change filter(expr(status == :completed and is_nil(accepted_at)))
+      change AshAgent.Run.Changes.Accept
+    end
+
     update :extend_envelope do
       description """
       Raise a mission run's envelope meters by the amounts given. A run waiting on a meter of
@@ -997,6 +1046,30 @@ defmodule AshAgent.Run do
       The last verdict of the run's done-condition, for a run under a mission
       (`AshAgent.Mission.Verdict`), and any decision a person made on it.
       """
+    end
+
+    attribute :accepted_digest, :string do
+      public? true
+      writable? false
+      constraints max_length: 128
+
+      description "The digest of what the person who accepted the completed run had read (`accept`)."
+    end
+
+    attribute :accepted_by, :map do
+      public? true
+      writable? false
+
+      description """
+      Who accepted the completed run: their principal (`AshAgent.ExecutionIdentity`), with
+      string keys.
+      """
+    end
+
+    attribute :accepted_at, :utc_datetime_usec do
+      public? true
+      writable? false
+      description "When a person accepted the completed run. A run without one is not accepted."
     end
 
     attribute :correlation_id, :string, public?: true
