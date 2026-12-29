@@ -65,18 +65,22 @@ defmodule AshAgent.Run.ToolResult do
     end
   end
 
-  defp decode(content) when is_binary(content) do
+  @doc false
+  # What a check reads of a tool's text: the JSON it is, or the text.
+  def decode(content) when is_binary(content) do
     case Jason.decode(content) do
       {:ok, decoded} -> decoded
       {:error, _not_json} -> content
     end
   end
 
-  defp decode(content), do: content
+  def decode(content), do: content
 
   # --- result checks -------------------------------------------------------
 
-  defp checked(checks, result, call) do
+  @doc false
+  # A tool program holds its tools' answers to the same checks (`AshAgent.Program.Types`).
+  def checked(checks, result, call) do
     Enum.reduce_while(checks, :ok, fn spec, :ok ->
       {module, opts} = spec(spec)
 
