@@ -13,6 +13,7 @@ defmodule AshAgent.Test.ScriptedModel do
     * `{:error, reason}`: the call fails to open;
     * `{:die, reason}`: the calling process exits with `reason`, as a worker killed
       during its model call;
+    * `{:usage, usage, reply}`: the model replies, and its provider reports `usage`;
     * `{:during, fun, reply}`: `fun` runs while the call is open, then the model replies.
 
   The script and the requests live in a named Agent, so a step in another process reads
@@ -72,6 +73,17 @@ defmodule AshAgent.Test.ScriptedModel do
   defp respond({:during, fun, reply}, model, messages) do
     fun.()
     respond(reply, model, messages)
+  end
+
+  defp respond({:usage, usage, reply}, model, messages) do
+    with {:ok, response} <- respond(reply, model, messages) do
+      {:ok, handle} =
+        ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+          %{usage: usage, finish_reason: :stop}
+        end)
+
+      {:ok, %{response | metadata_handle: handle}}
+    end
   end
 
   defp respond({:tools, calls}, model, messages) do

@@ -21,6 +21,13 @@ defmodule AshAgent.Run.Budget do
       call used, as its provider reports them, are added to `budget_spent`, and to
       `prompt_tokens_used` and `output_tokens_used`. A call is settled whatever became of
       it or of its run: answered, failed, cancelled, or overtaken by another lease.
+    * **Cached reads are recorded, not spent.** When a call's usage says its input tokens
+      include those the provider read from its cache (`input_includes_cached`), those
+      (`cached_tokens`) go to `cached_prompt_tokens_used` and are left out of
+      `budget_spent`: a run that sends its whole conversation with every call would
+      otherwise reach any budget by the number of its calls. `prompt_tokens_used` keeps the
+      provider's total. Usage that does not say so is counted at face value, and what a call
+      writes to the cache is always counted.
     * **A lost hold.** A worker that died between the two never settles, and nobody learns
       what its call used: that is the one use these columns miss. Its hold belongs to a
       lease that has expired, and the next lease of the same run releases it when it
@@ -107,8 +114,15 @@ defmodule AshAgent.Run.Budget do
     end
   end
 
-  @typedoc "What a model call used, in tokens."
-  @type used :: %{prompt_tokens: non_neg_integer(), output_tokens: non_neg_integer()}
+  @typedoc """
+  What a model call used, in tokens. `cached_prompt_tokens` are those of `prompt_tokens` the
+  provider read from its cache.
+  """
+  @type used :: %{
+          required(:prompt_tokens) => non_neg_integer(),
+          required(:output_tokens) => non_neg_integer(),
+          optional(:cached_prompt_tokens) => non_neg_integer()
+        }
 
   @doc """
   Releases the hold of `run`'s current lease and records what its call used. Returns the run

@@ -483,7 +483,8 @@ end
 3. A grant is at most 40% of what is free of each meter, and the parent keeps at least 40% of what is unspent. A run
    with no limit on a meter cannot delegate. `extend` refuses a child.
 4. `budget_spent` of a run includes its children; `prompt_tokens_used`, `output_tokens_used` and `tool_call_count` are
-   its own. Do not sum `budget_spent` over a tree.
+   its own. Neither `budget_spent` nor the `prompt_tokens` meter counts what a provider read from its cache
+   (`cached_prompt_tokens_used`, part of `prompt_tokens_used`). Do not sum `budget_spent` over a tree.
 5. The answer of a child is a report (`AshAgent.Delegation.Report`), whatever its version's `output_type`. Only the
    envelope status `succeeded` is a success.
 6. An approval of the `delegate` call approves starting the child and nothing it does.

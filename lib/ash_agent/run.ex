@@ -184,8 +184,8 @@ defmodule AshAgent.Run do
   A run started with `mission_id` works under an approved `AshAgent.Mission` (the host names
   its mission resource in the `run` section): it pins the mission's version, records its
   `criteria_lock`, and spends its envelope's meters (`envelope`, against
-  `prompt_tokens_used`, `output_tokens_used` and `tool_call_count`) beside its version's
-  limits. It is done when its done-condition says so, not when its answer casts
+  `prompt_tokens_used` less `cached_prompt_tokens_used`, `output_tokens_used` and
+  `tool_call_count`) beside its version's limits. It is done when its done-condition says so, not when its answer casts
   (`AshAgent.Mission.DoneCondition`, routed by `AshAgent.Run.Stepper`); the verdict is
   recorded in `verdict`. A person decides a run waiting on `:review` with `decide`; a host
   raises a spent meter with `extend_envelope`. A run without a mission behaves as below.
@@ -545,6 +545,13 @@ defmodule AshAgent.Run do
       argument :prompt_tokens, :integer, allow_nil?: false, constraints: [min: 0]
       argument :output_tokens, :integer, allow_nil?: false, constraints: [min: 0]
 
+      argument :cached_prompt_tokens, :integer do
+        description "Those of `prompt_tokens` the provider read from its cache: recorded, not spent."
+        allow_nil? false
+        default 0
+        constraints min: 0
+      end
+
       change optimistic_lock(:budget_lock)
       change AshAgent.Run.Changes.Settle
     end
@@ -864,7 +871,11 @@ defmodule AshAgent.Run do
       allow_nil? false
       public? true
       default 0
-      description "Tokens the run's settled model calls used."
+
+      description """
+      Tokens the run's settled model calls used, less the prompt tokens their provider read
+      from its cache.
+      """
     end
 
     attribute :budget_reserved, :integer do
@@ -972,7 +983,22 @@ defmodule AshAgent.Run do
       allow_nil? false
       public? true
       default 0
-      description "Prompt tokens the run's model calls used."
+
+      description """
+      Prompt tokens the run's model calls used, as their provider reports them, cached reads
+      included. What a budget counts is this less `cached_prompt_tokens_used`.
+      """
+    end
+
+    attribute :cached_prompt_tokens_used, :integer do
+      allow_nil? false
+      public? true
+      default 0
+
+      description """
+      Those of `prompt_tokens_used` the provider read from its cache. Neither the token budget
+      nor the envelope's `prompt_tokens` counts them.
+      """
     end
 
     attribute :output_tokens_used, :integer do

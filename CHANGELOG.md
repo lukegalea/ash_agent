@@ -31,6 +31,18 @@ Requires Elixir 1.20 or later.
 
 ### Breaking changes:
 
+- **Prompt tokens a provider read from its cache no longer count against a budget.** A call whose usage says its input
+  tokens include its cached reads (`input_includes_cached: true`, with `cached_tokens`) is charged its input less those,
+  never less than zero, in `budget_spent`, in a mission's `max_prompt_tokens`, in a run's `envelope["prompt_tokens"]` and
+  in what a child run is charged (`AshAgent.Run.Budget`). Until now they counted at face value, so a run that sent its
+  conversation with every call reached any cap by its number of calls. Usage that has no cache fields, counts cached
+  reads apart from its input, or does not say, is charged as before; what a call writes to the cache is always charged.
+  `prompt_tokens_used` keeps the provider's total, and the new `cached_prompt_tokens_used` says how much of it the cache
+  answered: **hosts generate a migration for the column.** A budget sized to leave room for cached reads now lets a run
+  do much more work, and `budget_spent` is less than `prompt_tokens_used + output_tokens_used` by the cached reads: size
+  budgets again when you upgrade. A run under way keeps what it was charged and is charged the new way from its next
+  call.
+
 - A mission's `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls` are what all its runs may use between them,
   not what each may (`AshAgent.Mission.Account`). A run is given what is free when it starts, holds it until it ends, and
   gives back what it did not use; a start with nothing free is refused. Until now every run was given the whole envelope

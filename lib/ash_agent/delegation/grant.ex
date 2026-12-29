@@ -161,9 +161,14 @@ defmodule AshAgent.Delegation.Grant do
 
   def limit(run, _limits, meter), do: (run.envelope || %{})[meter]
 
-  @doc "What the run's own recorded steps used of a shared meter."
+  @doc """
+  What the run's own recorded steps used of a shared meter. `"prompt_tokens"` leaves out those
+  the provider read from its cache, as `budget_spent` does (`AshAgent.Run.Budget`).
+  """
   @spec own(map(), String.t()) :: non_neg_integer()
-  def own(run, "prompt_tokens"), do: run.prompt_tokens_used
+  def own(run, "prompt_tokens"),
+    do: max(run.prompt_tokens_used - run.cached_prompt_tokens_used, 0)
+
   def own(run, "output_tokens"), do: run.output_tokens_used
   def own(run, "tool_calls"), do: run.tool_call_count
 

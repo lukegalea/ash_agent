@@ -29,13 +29,17 @@ defmodule AshAgent.Run.Changes.Settle do
     {held, holds} = Map.pop(data.budget_holds, key, 0)
     prompt = Ash.Changeset.get_argument(changeset, :prompt_tokens)
     output = Ash.Changeset.get_argument(changeset, :output_tokens)
+    # A call never reads more from the cache than it was sent: one that says so must not give
+    # back what another call spent.
+    cached = min(Ash.Changeset.get_argument(changeset, :cached_prompt_tokens), prompt)
 
     changeset
     |> Ash.Changeset.force_change_attributes(%{
       budget_holds: holds,
       budget_reserved: data.budget_reserved - held,
-      budget_spent: data.budget_spent + prompt + output,
+      budget_spent: data.budget_spent + prompt - cached + output,
       prompt_tokens_used: data.prompt_tokens_used + prompt,
+      cached_prompt_tokens_used: data.cached_prompt_tokens_used + cached,
       output_tokens_used: data.output_tokens_used + output
     })
     |> end_lease()
