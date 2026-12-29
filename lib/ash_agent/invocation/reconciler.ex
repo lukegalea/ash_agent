@@ -175,7 +175,7 @@ defmodule AshAgent.Invocation.Reconciler do
       Target.lookup(target, row.invocation_key, Executor.stored_args(row, opts),
         actor: actor,
         tenant: opts[:tenant],
-        context: %{ash_agent: Executor.context(row)}
+        context: Executor.action_context(row)
       )
     end
   rescue
