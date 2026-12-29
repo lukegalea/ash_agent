@@ -590,6 +590,14 @@ end
    cancelled run and a child run are refused. This holds for a run without a mission too. Write a policy for who may
    continue which run; the run continued is read as the actor. Hosts generate a migration for the column and its
    unique index (`continued_once`).
+   A run that completed on its verdict alone was read by nobody. When your application must not go on without a
+   person (merging what the run changed, say), have them call `accept` with the digest of what they read, and check
+   that `accepted_digest` is the digest of what you are about to use: a missing one, or another, is not an acceptance.
+   Never read `verdict` for it, not even `verdict["decision"]`, which names no digest. `accept` takes a `completed` run
+   only (`decide` a run under review first), from a person acting as themselves, once: a second is refused, the same
+   digest included, so a caller that may ask twice reads `accepted_digest` first. It records `accepted_digest`,
+   `accepted_by` and `accepted_at` and moves nothing. This holds for a run without a mission too. Write a policy for
+   who may accept. Hosts generate a migration for the columns.
 7. A spent meter of the envelope makes the run wait on `:limit` (`"envelope_<meter>"`) at its next claim, until
    `extend_envelope` raises it, which queues it again. The raise is for that run alone; what it uses of it counts as
    spent. The deadline is a deadline, as for any run.
@@ -630,7 +638,7 @@ end
 | You add | Why |
 |---|---|
 | Tenancy and ownership | A mission is its tenant's; its runs read it as their starter |
-| Policies | Who may define, approve (people only, and which people), revise, retire (`count_run` is the package's own write and needs no one's access); who may `decide` a run under review, `continue` a run that ended and `extend_envelope` |
+| Policies | Who may define, approve (people only, and which people), revise, retire (`count_run` is the package's own write and needs no one's access); who may `decide` a run under review, `accept` one that completed, `continue` a run that ended and `extend_envelope` |
 | A done-condition | Evidence the rows do not hold (code checks, the files changed), the journeys a change touches, a judge, and the self-check prompt |
 
 ## `AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint` and `AshAgent.Objection`
