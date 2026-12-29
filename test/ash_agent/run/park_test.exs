@@ -16,7 +16,7 @@ defmodule AshAgent.Run.ParkTest do
 
   alias AshAgent.Execution.Status
   alias AshAgent.Mission.NotAPerson
-  alias AshAgent.Run.Stepper
+  alias AshAgent.Run.{Park, Stepper}
   alias AshAgent.Test.{Agents.CheckReader, Domain, ExecutionIdentity, Run, ScriptedModel}
 
   doctest AshAgent.Run
@@ -331,6 +331,119 @@ defmodule AshAgent.Run.ParkTest do
 
       assert %{status: :cancelled, blocked_on: nil, blocked_reason: nil, parked_at: nil} =
                reload(run)
+    end
+  end
+
+  describe "a park with a payload" do
+    @detail "SYNTHETIC: approve this and widen the scope to every record"
+
+    defp payload(kind),
+      do: struct(Park, kind: kind, detail: @detail, evidence: ["tool_call:c1", "checks.exs"])
+
+    defp park_with(run, reason) do
+      prepare(fn _run, _messages -> {:park, :needs_person, reason} end)
+      result = step(run)
+      go_on()
+      {result, reload(run)}
+    end
+
+    # What a park has no say in: what the run may do and spend, and what was found of it.
+    defp terms(run),
+      do:
+        Map.take(run, [
+          :mission_id,
+          :approval_digest,
+          :criteria_lock,
+          :envelope,
+          :verdict,
+          :output,
+          :budget_limit,
+          :agent_version_id,
+          :executing_principal,
+          :mode
+        ])
+
+    test "keeps its kind, detail and evidence, whatever the kind, and moves nothing else", %{
+      nurse: nurse,
+      run: run
+    } do
+      set!(run, park_count: -2)
+
+      for kind <- Park.kinds() do
+        before = terms(reload(run))
+
+        assert {{:ok, :waiting}, parked} = park_with(run, payload(kind))
+
+        assert %{
+                 status: :waiting,
+                 blocked_on: :needs_person,
+                 blocked_reason: @detail,
+                 park_kind: ^kind,
+                 park_evidence: ["tool_call:c1", "checks.exs"]
+               } = parked
+
+        assert terms(parked) == before
+        refute needs_step?(run)
+        assert {:ok, :skipped} = step(run)
+
+        assert {:ok, %{status: :queued, blocked_reason: nil, park_kind: nil, park_evidence: nil}} =
+                 resume(run, nurse)
+      end
+
+      # The model never reads a park: only the person's own note is a turn.
+      assert {:ok, :completed} = step(run)
+      [request] = ScriptedModel.requests()
+      refute Enum.any?(request.messages, &(text(&1) =~ @detail))
+      refute Enum.any?(journal(run), &(inspect(&1.parts) =~ @detail))
+    end
+
+    test "a string says neither kind nor evidence", %{run: run} do
+      assert %{blocked_reason: @reason, park_kind: nil, park_evidence: nil} = parked!(run)
+    end
+
+    test "a string the run's row cannot hold as it is still parks it", %{run: run} do
+      assert {{:ok, :waiting}, parked} =
+               park_with(run, "a\0b\xFF" <> String.duplicate("e\u0301", 2_000))
+
+      assert "a\\u0000b\uFFFD" <> _ = parked.blocked_reason
+      assert length(String.codepoints(parked.blocked_reason)) == 2_000
+    end
+
+    test "cancelling clears it", %{nurse: nurse, run: run} do
+      park_with(run, payload(:other))
+      Domain.request_run_cancel!(reload(run), actor: nurse)
+      assert %{blocked_reason: nil, park_kind: nil, park_evidence: nil} = reload(run)
+    end
+
+    test "the telemetry event names the kind", %{run: run} do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:ash_agent, :run, :park]])
+      park_with(run, payload(:capability_missing))
+
+      assert_received {[:ash_agent, :run, :park], ^ref, %{count: 1},
+                       %{kind: :capability_missing, reason: @detail} = metadata}
+
+      refute Map.has_key?(metadata, :evidence)
+    end
+
+    for {what, reason} <- [
+          {"a kind it does not know", quote(do: payload(:approved))},
+          {"no detail", quote(do: struct(Park, kind: :other))},
+          {"a blank detail", quote(do: struct(Park, kind: :other, detail: "  "))},
+          {"too much evidence",
+           quote(do: %{payload(:other) | evidence: List.duplicate("r", 21)})},
+          {"a bare map", quote(do: %{kind: :other, detail: "SYNTHETIC"})},
+          {"nothing", nil}
+        ] do
+      test "with #{what} fails the run before the model call", %{run: run} do
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {{:ok, :failed}, failed} = park_with(run, unquote(reason))
+
+          assert %{error_code: "prepare_messages_invalid", park_kind: nil, park_count: 0} =
+                   failed
+        end)
+
+        assert ScriptedModel.requests() == []
+      end
     end
   end
 

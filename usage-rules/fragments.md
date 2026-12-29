@@ -406,8 +406,10 @@ end
     (send a reviewer's note through `decide :repair`). A resume read before a later park is refused as stale. The `run`
     section's `max_parks` (default 3) caps parks: past it the run fails as `:permanent`, `"park_limit"`. A sweep of your
     own that fails waiting runs past their deadline must leave alone `AshAgent.Run.person_held/0` (`:review`,
-    `:needs_person`); one that ends a parked run clears `blocked_reason` and `parked_at` with `blocked_on`, as
-    `request_cancel` does. Hosts generate a migration for the columns.
+    `:needs_person`); one that ends a parked run clears `blocked_reason`, `park_kind`, `park_evidence` and
+    `parked_at` with `blocked_on`, as `request_cancel` does. `reason` may be an `AshAgent.Run.Park` instead of a string
+    (host-behaviours.md): the run then says what kind of help it needs in `park_kind` and on what in `park_evidence`.
+    Show them as untrusted text; they grant nothing. Hosts generate a migration for the columns.
 
 ### What you add on the resources
 

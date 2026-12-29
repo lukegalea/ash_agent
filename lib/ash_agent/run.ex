@@ -149,9 +149,14 @@ defmodule AshAgent.Run do
   lease is released, and `park_count` counts the park. It claims no step until a person
   resumes it: nothing wakes it, and a claim that finds it is refused.
 
-    * `resume` lets it go on: it is `queued` again, and `blocked_on`, `blocked_reason` and
-      `parked_at` are cleared. With a `note`, the note is the next user turn of the
-      conversation, as a reviewer's `decide :repair` note is.
+    * `reason` is a string, or an `AshAgent.Run.Park`: the kind of help the run needs, the
+      detail and references to evidence, which the run keeps in `park_kind`, `blocked_reason`
+      and `park_evidence`. With a string the other two are nil. Either is a claim for a person
+      to read, perhaps in a model's words: it widens no scope, changes no verdict, resumes
+      nothing, and is not put in the conversation.
+    * `resume` lets it go on: it is `queued` again, and `blocked_on`, `blocked_reason`,
+      `park_kind`, `park_evidence` and `parked_at` are cleared. With a `note`, the note is the
+      next user turn of the conversation, as a reviewer's `decide :repair` note is.
     * The time it spent parked does not count against its deadline: `resume` moves
       `deadline_at` on by it.
     * A run that comes back to the same place parks again. Past the `run` section's
@@ -168,9 +173,9 @@ defmodule AshAgent.Run do
   else is appended and leaves it waiting. A resume read before a later park is refused as a
   stale record: it is filtered on the `park_count` it read.
 
-  `request_cancel` clears `blocked_reason` and `parked_at` with `blocked_on`. A host action of
-  its own that ends a parked run (a deadline sweep, say) clears them too, or the row still
-  describes a park.
+  `request_cancel` clears `blocked_reason`, `park_kind`, `park_evidence` and `parked_at` with
+  `blocked_on`. A host action of its own that ends a parked run (a deadline sweep, say) clears
+  them too, or the row still describes a park.
 
   ## How a run is doing
 
@@ -450,6 +455,17 @@ defmodule AshAgent.Run do
         sensitive? true
       end
 
+      argument :park_kind, :atom do
+        description "With `blocked_on` a park reason: the kind of help the run needs."
+        constraints one_of: AshAgent.Run.Park.kinds()
+      end
+
+      argument :park_evidence, {:array, :string} do
+        description "With `blocked_on` a park reason: references to what the park rests on."
+        constraints max_length: 20, items: [max_length: 500]
+        sensitive? true
+      end
+
       argument :parks, :integer do
         description "Parks the step adds to `park_count`."
         allow_nil? false
@@ -615,6 +631,8 @@ defmodule AshAgent.Run do
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
       change set_attribute(:blocked_on, nil)
       change set_attribute(:blocked_reason, nil)
+      change set_attribute(:park_kind, nil)
+      change set_attribute(:park_evidence, nil)
       change set_attribute(:parked_at, nil)
       # Its lease stays: the worker that holds it may be in a model call, which nobody has
       # counted yet (`AshAgent.Mission.Account`). `settle` ends it.
@@ -803,6 +821,23 @@ defmodule AshAgent.Run do
       sensitive? true
       constraints max_length: 2_000
       description "Why its host parked a run that waits on a park reason (`park_reasons/0`)."
+    end
+
+    attribute :park_kind, :atom do
+      public? true
+      constraints one_of: AshAgent.Run.Park.kinds()
+
+      description """
+      What kind of help a parked run needs (`AshAgent.Run.Park`); nil when its host parked it
+      with a string.
+      """
+    end
+
+    attribute :park_evidence, {:array, :string} do
+      public? true
+      sensitive? true
+      constraints max_length: 20, items: [max_length: 500]
+      description "References to what a park rests on (`AshAgent.Run.Park`)."
     end
 
     attribute :parked_at, :utc_datetime_usec do
