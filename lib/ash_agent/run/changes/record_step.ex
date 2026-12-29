@@ -34,8 +34,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
   `lease_for` renews the lease under the same epoch),
   `:queued`, `:waiting` (on `blocked_on`), `:completed` (with `output`) or `:failed`
   (with `failure_class` and `error_code`). The counters add up what the step did. A step
-  that parks the run (`parks`) waits on a park reason with `blocked_reason`, and records
-  when in `parked_at`.
+  that parks the run (`parks`) waits on a park reason with `blocked_reason`, `park_kind` and
+  `park_evidence`, and records when in `parked_at`.
   """
 
   use Ash.Resource.Change
@@ -93,6 +93,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
     %{
       blocked_on: Ash.Changeset.get_argument(changeset, :blocked_on) || :tools,
       blocked_reason: if(parked?, do: Ash.Changeset.get_argument(changeset, :blocked_reason)),
+      park_kind: if(parked?, do: Ash.Changeset.get_argument(changeset, :park_kind)),
+      park_evidence: if(parked?, do: Ash.Changeset.get_argument(changeset, :park_evidence)),
       parked_at: if(parked?, do: DateTime.utc_now()),
       lease_expires_at: nil
     }
@@ -106,7 +108,14 @@ defmodule AshAgent.Run.Changes.RecordStep do
     }
 
   defp state_attributes(_queued_or_completed, _changeset),
-    do: %{blocked_on: nil, blocked_reason: nil, parked_at: nil, lease_expires_at: nil}
+    do: %{
+      blocked_on: nil,
+      blocked_reason: nil,
+      park_kind: nil,
+      park_evidence: nil,
+      parked_at: nil,
+      lease_expires_at: nil
+    }
 
   @doc false
   # Used by `AshAgent.Run.Changes.Decide` too, for a person's repair turn.

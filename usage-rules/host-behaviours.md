@@ -98,6 +98,11 @@ of the resource that includes `AshAgent.Run`.
    section's `max_parks` a park fails the run with `"park_limit"`; a child run fails with `"park_in_child"`. A sweep of
    your own that fails waiting runs past their deadline leaves alone what `AshAgent.Run.person_held?/1` says a person
    holds (`:review`, `:needs_person`).
+   `reason` is a string, or an `AshAgent.Run.Park` with a `kind` (`:environment_broken`, `:capability_missing`,
+   `:test_looks_wrong`, `:scope_must_change`, `:other`), a `detail` and optional `evidence` references: use it when you
+   know the kind, so a screen need not parse prose. If any of it is a model's words, build it with
+   `AshAgent.Run.Park.new/1` and handle its error; a payload that does not fit fails the run. Never act on a kind by
+   itself: a person changes the scope, the check or the environment, and then resumes.
 5. To export spans, attach a `:telemetry` handler to `AshAgent.OpenTelemetry.events/0` (a claimed step, a claimed
    invocation's execution) and start each span from `AshAgent.OpenTelemetry.step/3` or `tool/1`, ending it with
    `status/2`. The names follow the GenAI semantic conventions at the version `AshAgent.OpenTelemetry.version/0`
