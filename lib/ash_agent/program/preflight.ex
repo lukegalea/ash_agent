@@ -21,13 +21,20 @@ defmodule AshAgent.Program.Preflight do
     * **Callbacks.** A step that needs a callback the host does not have is refused here,
       not half-way through.
 
+    * **Types.** What a step takes from another must fit, by the types their actions declare
+      (`AshAgent.Program.Types`). The verdict names every tool whose output is not declared
+      (`unknown_outputs`) and every reference nothing proves (`unverified`): neither refuses the
+      program, and neither is a match. A host that wants every step proved refuses on them in
+      its gate. Without `:actions` no type is known, so everything is unverified and nothing is
+      refused for its type.
+
   What is not given is not allowed: no tools, and a budget of none.
 
   The verdict is data. The host rules on it once, for the whole program
   (`c:AshAgent.Program.Host.gate/2`), instead of per step.
   """
 
-  alias AshAgent.Program.Spec
+  alias AshAgent.Program.{Spec, Types}
   alias AshAgent.Program.Spec.Step
 
   defmodule Verdict do
@@ -47,6 +54,8 @@ defmodule AshAgent.Program.Preflight do
       max_asks: 0,
       max_decisions: 0,
       max_programs: 0,
+      unknown_outputs: [],
+      unverified: [],
       problems: []
     ]
 
@@ -62,6 +71,8 @@ defmodule AshAgent.Program.Preflight do
             max_asks: non_neg_integer(),
             max_decisions: non_neg_integer(),
             max_programs: non_neg_integer(),
+            unknown_outputs: [String.t()],
+            unverified: [String.t()],
             problems: [String.t()]
           }
   end
@@ -74,6 +85,9 @@ defmodule AshAgent.Program.Preflight do
     * `:tools`: the allowed tool names. Default: none.
     * `:effects`: tool name to `:read` or another effect. A tool with no entry is
       treated as writing.
+    * `:actions`: tool name to `{resource, action}`, the Ash action the tool runs, whose
+      declared types its steps are held to. The tool's `args` are that action's inputs by
+      name. A tool with no entry has no declared type.
     * `:max_tool_calls`, `:max_asks`, `:max_decisions`, `:max_programs`: the most tool calls,
       model calls, decision tables evaluated and runs of saved programs the worst case may
       make. Default: 0.
@@ -100,6 +114,8 @@ defmodule AshAgent.Program.Preflight do
     effects = Keyword.get(options, :effects, %{})
     tools = Enum.sort(total.tools)
     writes = Enum.reject(tools, &(Map.get(effects, &1) == :read))
+    actions = Types.actions(options)
+    types = check_types(spec, actions, state.specs)
 
     problems =
       state.problems
@@ -110,6 +126,7 @@ defmodule AshAgent.Program.Preflight do
       |> check_budget(:max_asks, total.ask, options, "model calls")
       |> check_budget(:max_decisions, total.decide, options, "decisions")
       |> check_budget(:max_programs, total.program, options, "runs of saved programs")
+      |> check_types_fit(types, Keyword.has_key?(options, :actions))
 
     verdict = %Verdict{
       digest: spec.digest,
@@ -124,6 +141,8 @@ defmodule AshAgent.Program.Preflight do
       max_asks: total.ask,
       max_decisions: total.decide,
       max_programs: total.program,
+      unknown_outputs: Types.unknown_outputs(tools, actions),
+      unverified: types.unverified,
       problems: Enum.reverse(problems)
     }
 
@@ -207,6 +226,24 @@ defmodule AshAgent.Program.Preflight do
         raise ArgumentError, "#{inspect(key)} must be a whole number, got: #{inspect(other)}"
     end
   end
+
+  # The program and every saved one it runs, whose references are named by its `ref`.
+  defp check_types(spec, actions, saved) do
+    inside =
+      Enum.map(Enum.sort_by(saved, &elem(&1, 0)), fn {ref, child} ->
+        child
+        |> Types.check(actions, saved)
+        |> Map.new(fn {ruling, found} -> {ruling, Enum.map(found, &"#{ref}: #{&1}")} end)
+      end)
+
+    Enum.reduce([Types.check(spec, actions, saved) | inside], fn child, all ->
+      Map.merge(all, child, fn _ruling, a, b -> a ++ b end)
+    end)
+  end
+
+  # Before `:actions` is given a program runs as it did, whatever its declared inputs say.
+  defp check_types_fit(problems, _types, false), do: problems
+  defp check_types_fit(problems, types, true), do: Enum.reverse(types.refused, problems)
 
   defp zero,
     do: %{tool: 0, ask: 0, decide: 0, program: 0, tools: MapSet.new(), tables: MapSet.new()}
