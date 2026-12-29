@@ -148,6 +148,7 @@ defmodule AshAgent.Test.Domain do
     resource AshAgent.Test.Readings.Task
     resource AshAgent.Test.Delegating.Invocation
     resource AshAgent.Test.Program.Visits
+    resource AshAgent.Test.Register
 
     resource AshAgent.Test.Tenant do
       define :create_tenant, action: :create

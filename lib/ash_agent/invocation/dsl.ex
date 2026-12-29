@@ -59,6 +59,16 @@ defmodule AshAgent.Invocation.Dsl do
         (`AshAgent.Effects.Footprint`).
         """
       ],
+      pass_execution_context?: [
+        type: :boolean,
+        default: false,
+        doc: """
+        Whether a target is told the mode its invocation runs in, as `context.execution_context`
+        (`:live`, `:eval` or `:shadow`). A target that reaches a provider only when it is told the
+        call is live (an `ash_operations` operation) refuses every call without it, so by default no
+        governed call reaches such a provider. Set it to true to let live invocations reach out.
+        """
+      ],
       max_attempts: [
         type: :pos_integer,
         default: 3,
