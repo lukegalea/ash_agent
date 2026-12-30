@@ -657,6 +657,11 @@ use Ash.Resource, domain: MyClinic.Execution, data_layer: AshPostgres.DataLayer,
 2. `ToolCall` is the journal of a run's tool calls, one row per call, numbered by `seq`, append-only. `args` and
    `result` are sensitive; seal them if you encrypt at rest. It sits beside `AshAgent.Step`, which holds the
    conversation.
+   `symbols` is what an applied edit touched, as `ash:v0:<Module>#<path>` selectors, written by your tool layer with
+   the digests. Leave it out when you did not resolve them, or cannot name what was touched: `nil` is "not recorded",
+   `[]` is "resolved, none touched", and a reader must show the two apart. It is the writer's claim, not proof, and its
+   form is not checked. Past 500 entries, or 512 characters in one, the whole row is refused: write `nil`, never a cut
+   list.
 3. `Checkpoint` is a numbered, append-only row with a `kind` (`:progress`, `:restart`, `:resume`, `:completion`) and
    seven free-form fields that say where a run stood. A restart is a `:restart` checkpoint, so count those.
 4. `Objection` is what a gate raised: `:nudge` (go on) or `:block`. `heed` and `override` resolve it, once; an override

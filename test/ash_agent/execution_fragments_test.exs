@@ -76,6 +76,63 @@ defmodule AshAgent.ExecutionFragmentsTest do
       assert {none.digest_before, none.digest_after} == {nil, nil}
     end
 
+    @selector "ash:v0:MyClinic.Referrals.Referral#actions/accept"
+
+    defp journaled(attrs) do
+      %{run_id: @run_id, seq: 1, tool: "edit_file"}
+      |> Map.merge(attrs)
+      |> Domain.record_tool_call()
+    end
+
+    # What the column holds, not what the create returned.
+    defp stored(id), do: Ash.get!(AshAgent.Test.ToolCall, id, authorize?: false).symbols
+
+    test "keeps the symbols a call is given, in order" do
+      symbols = [@selector, "ash:v0:MyClinic.Referrals.Referral#attributes/status"]
+      assert {:ok, row} = journaled(%{symbols: symbols})
+      assert stored(row.id) == symbols
+    end
+
+    test "symbols never given are nil, which is not the empty list" do
+      assert {:ok, absent} = journaled(%{seq: 1})
+      assert {:ok, unknown} = journaled(%{seq: 2, symbols: nil})
+      assert {:ok, none} = journaled(%{seq: 3, symbols: []})
+      assert {stored(absent.id), stored(unknown.id), stored(none.id)} == {nil, nil, []}
+    end
+
+    test "symbols are a list of strings, each one something" do
+      for bad <- [@selector, [42], [%{"id" => @selector}], [nil], [""], [@selector, " "]] do
+        assert {:error, %Ash.Error.Invalid{errors: errors}} = journaled(%{symbols: bad})
+        assert Enum.all?(errors, &(&1.field == :symbols)), "#{inspect(bad)}: #{inspect(errors)}"
+      end
+    end
+
+    test "symbols past a cap refuse the row, and are never cut" do
+      longest = String.duplicate("a", 512)
+      assert {:ok, row} = journaled(%{seq: 1, symbols: List.duplicate(longest, 500)})
+      assert length(stored(row.id)) == 500
+
+      for over <- [[longest <> "a"], List.duplicate(@selector, 501)] do
+        assert {:error, %Ash.Error.Invalid{}} = journaled(%{seq: 2, symbols: over})
+      end
+    end
+
+    test "a selector's form is the writer's to get right" do
+      assert {:ok, row} = journaled(%{symbols: ["not a selector"]})
+      assert stored(row.id) == ["not a selector"]
+    end
+
+    test "symbols are not written once the row is" do
+      assert {:ok, row} = journaled(%{})
+
+      assert_raise ArgumentError, fn ->
+        Ash.Changeset.for_update(row, :update, %{symbols: [@selector]})
+      end
+
+      assert {:error, %Ash.Error.Invalid{}} = journaled(%{symbols: [@selector]})
+      assert stored(row.id) == nil
+    end
+
     test "has no update or destroy action" do
       actions = AshAgent.Test.ToolCall |> Ash.Resource.Info.actions() |> Enum.map(& &1.type)
       assert Enum.sort(Enum.uniq(actions)) == [:create, :read]
