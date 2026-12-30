@@ -57,6 +57,12 @@ defmodule AshAgent.Run.ParkTest do
 
   defp resume(run, input \\ %{}, who), do: Domain.resume_run(reload(run), input, actor: who)
 
+  # Runs inside the telemetry dispatch: by then the park is already recorded, so what the
+  # run stores is its status.
+  def park_status([:ash_agent, :run, :park], %{count: 1}, %{run_id: id}, parent) do
+    send(parent, Domain.get_run!(id).status)
+  end
+
   defp journal(run),
     do: Domain.list_steps!(query: [filter: [run_id: run.id], sort: [seq: :asc]])
 
@@ -131,6 +137,27 @@ defmodule AshAgent.Run.ParkTest do
 
       assert_received {[:ash_agent, :run, :park], ^ref, %{count: 1},
                        %{blocked_on: :needs_person, reason: @reason, parks: 0, max_parks: 3}}
+    end
+
+    test "the park is announced only after it is recorded", %{run: run} do
+      parent = self()
+
+      :ok =
+        :telemetry.attach(
+          "park-after-write-test",
+          [:ash_agent, :run, :park],
+          &__MODULE__.park_status/4,
+          parent
+        )
+
+      on_exit(fn -> :telemetry.detach("park-after-write-test") end)
+
+      park_always()
+
+      assert {:ok, :waiting} = step(run)
+
+      assert_received status
+      assert status == :waiting
     end
   end
 
