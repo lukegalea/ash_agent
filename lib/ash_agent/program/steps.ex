@@ -67,35 +67,93 @@ defmodule AshAgent.Program.Steps do
     end)
   end
 
+  @started_without_result "started in an earlier run of this program and left no recorded result; it was not run again"
+
   @doc false
-  # Runs `fun` unless the journal already holds this step's result for this request. `keep?`
-  # says whether a result is recorded.
-  def journaled(context, request, fun, keep? \\ fn _result -> true end) do
+  def started_without_result, do: @started_without_result
+
+  @doc false
+  # Runs `fun` unless the journal already holds this step's result for this request. `keep?` says whether a
+  # result is recorded. An effectful step claims its key first, and a claim it left is never run again unless
+  # the host answers for it.
+  def journaled(context, request, fun, keep? \\ fn _result -> true end, effectful? \\ false) do
     program = program(context)
     path = path(context)
     key = {program.invocation_id, program.digest, path, digest(request)}
 
     case Journal.fetch(program.journal, key) do
       {:ok, result} ->
-        :telemetry.execute([:ash_agent, :program, :replay], %{count: 1}, %{
-          program_digest: program.digest,
-          path: path
-        })
-
-        {:ok, result}
+        replay(program, path, result)
 
       :error ->
-        call = %{
-          host_context: program.host_context,
-          invocation_id: program.invocation_id,
-          program_digest: program.digest,
-          path: path
-        }
+        start(program, key, path, fun, keep?, effectful?)
+    end
+  end
 
-        with {:ok, result} <- fun.(program.host, call) do
-          if keep?.(result), do: :ok = Journal.put(program.journal, key, result)
-          {:ok, result}
+  defp replay(program, path, result) do
+    :telemetry.execute([:ash_agent, :program, :replay], %{count: 1}, %{
+      program_digest: program.digest,
+      path: path
+    })
+
+    {:ok, result}
+  end
+
+  defp start(program, key, path, fun, keep?, effectful?) do
+    call = %{
+      host_context: program.host_context,
+      invocation_id: program.invocation_id,
+      program_digest: program.digest,
+      path: path
+    }
+
+    claim = if effectful?, do: Journal.claim(program.journal, key), else: :new
+
+    case claim do
+      :new ->
+        act(program, key, fun.(program.host, call), keep?)
+
+      :restarted ->
+        # The first driver may have recorded the result between this run's read and its claim.
+        case Journal.fetch(program.journal, key) do
+          {:ok, result} ->
+            replay(program, path, result)
+
+          :error ->
+            :telemetry.execute([:ash_agent, :program, :outcome_unknown], %{count: 1}, %{
+              program_digest: program.digest,
+              path: path,
+              invocation_id: program.invocation_id
+            })
+
+            recover(program, key, fun, call, keep?)
         end
+    end
+  end
+
+  defp act(program, key, {:ok, result}, keep?) do
+    if keep?.(result),
+      do: :ok = Journal.put(program.journal, key, result),
+      else: :ok = Journal.release(program.journal, key)
+
+    {:ok, result}
+  end
+
+  defp act(program, key, {:error, reason}, _keep?) do
+    :ok = Journal.release(program.journal, key)
+    {:error, reason}
+  end
+
+  defp recover(program, key, fun, call, keep?) do
+    if function_exported?(program.host, :recover, 1) do
+      case program.host.recover(call) do
+        {:ok, result} -> act(program, key, {:ok, result}, keep?)
+        :run -> act(program, key, fun.(program.host, call), keep?)
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      # The Tool step adds the step's path (`wrap/2`).
+      {:error, started_without_result()}
     end
   end
 
@@ -201,7 +259,8 @@ defmodule AshAgent.Program.Steps.Tool do
   declares (`AshAgent.Program.Types.accept/4`). A refused answer fails the step. It is journaled
   all the same unless the action is declared read-only or idempotent, so running the program
   again never repeats an effect because of what it answered; a replayed answer is held to the
-  declaration again.
+  declaration again. It claims its key before it calls when its tool may change something,
+  so a run that died mid-call does not repeat the effect.
   """
   use Reactor.Step
   alias AshAgent.Program.{Steps, Types}
@@ -210,14 +269,22 @@ defmodule AshAgent.Program.Steps.Tool do
   def run(arguments, context, options) do
     with {:ok, args} <-
            Steps.evaluate_values(options[:args], Steps.feel_context(arguments, context)) do
+      program = Steps.program(context)
       tool = options[:tool]
-      actions = Steps.program(context).actions
+      actions = program.actions
       accept = &Types.accept(tool, args, &1, actions)
       keep? = &(not Types.repeatable?(tool, actions) or accept.(&1) == :ok)
       call_tool = fn host, call -> host.call_tool(tool, args, call) end
       request = %{"tool" => tool, "args" => args}
 
-      with {:ok, answer} <- Steps.journaled(context, request, call_tool, keep?),
+      with {:ok, answer} <-
+             Steps.journaled(
+               context,
+               request,
+               call_tool,
+               keep?,
+               Types.effectful?(tool, actions, program.effects)
+             ),
            :ok <- accept.(answer),
            do: {:ok, answer}
     end

@@ -487,6 +487,15 @@ defmodule AshAgent.Program.Types do
     end
   end
 
+  @doc """
+  Whether a call of `tool` may change something, so its step claims its journal key: true
+  unless the action `actions` names for it is declared read-only or idempotent, or `effects`
+  names it `:read`.
+  """
+  @spec effectful?(String.t(), actions(), map()) :: boolean()
+  def effectful?(tool, actions, effects),
+    do: not repeatable?(tool, actions) and Map.get(effects, tool) != :read
+
   defp conforms(%{type: :action, returns: returns} = action, value) when returns != nil do
     if holds?(value, returns, action.constraints || [], action.allow_nil?),
       do: :ok,

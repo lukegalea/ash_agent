@@ -14,7 +14,8 @@ defmodule AshAgent.Program.Host do
 
   A host must route `call_tool/3` through its governed path (for `ash_agent`, an
   invocation of the run's toolset), so a program can never do what the run itself
-  may not. `gate/2` is where the host rules on a whole program before any step
+  may not. A host that keys those records by the invocation and the path implements
+  `recover/1` to answer a restarted step from them. `gate/2` is where the host rules on a whole program before any step
   runs (`AshAgent.Program.Preflight`), and every host has one.
 
   `decide/3`, `ask/3` and `program/2` are optional: a program with a step that needs one
@@ -54,5 +55,14 @@ defmodule AshAgent.Program.Host do
   @callback gate(AshAgent.Program.Preflight.Verdict.t(), host_context :: term()) ::
               :allow | {:deny, term()} | {:defer, term()}
 
-  @optional_callbacks decide: 3, ask: 3, program: 2
+  @doc """
+  Answers for a step that an earlier run of the program started and left no recorded result:
+  `{:ok, result}` from the host's own record, keyed by the invocation and the path; `:run`
+  when the host can run it again safely (a call routed through a governed invocation keyed
+  the same way returns the same request); or `{:error, reason}`. A host without this
+  callback cannot answer, and the step is not run again.
+  """
+  @callback recover(call()) :: {:ok, term()} | :run | {:error, term()}
+
+  @optional_callbacks decide: 3, ask: 3, program: 2, recover: 1
 end
