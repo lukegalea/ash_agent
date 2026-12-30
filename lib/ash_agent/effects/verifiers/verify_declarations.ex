@@ -38,6 +38,7 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
       read_only(effect, action),
       approval(effect),
       posture_floor(effect),
+      asks_when_tainted(effect),
       migration(effect),
       changes_access(effect),
       reconcile_with(effect, dsl),
@@ -99,6 +100,14 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
       "declares #{inspect(effect.name)} posture_floor?: true, which is accepted only with approval: :four_eyes"
 
   defp posture_floor(_effect), do: []
+
+  defp asks_when_tainted(%Effect{asks_when_tainted?: true, approval: :none}), do: []
+
+  defp asks_when_tainted(%Effect{asks_when_tainted?: true} = effect),
+    do:
+      "declares #{inspect(effect.name)} asks_when_tainted?: true, which is accepted only with approval: :none"
+
+  defp asks_when_tainted(_effect), do: []
 
   defp migration(%Effect{migration?: true, approval: :none} = effect),
     do:

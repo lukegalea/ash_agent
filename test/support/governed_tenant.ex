@@ -28,6 +28,9 @@ defmodule AshAgent.Test.GovernedTenant do
 
   actions do
     defaults [:read, :create]
+
+    update :touch_outside
+    update :touch_plain
   end
 
   effects do
@@ -39,6 +42,21 @@ defmodule AshAgent.Test.GovernedTenant do
       approval: :four_eyes,
       approver_role: :clinic_administrator,
       posture_floor?: true
+
+    # Escalates to `:confirm` for a run that has read from outside.
+    action :touch_outside,
+      kind: :edit,
+      destructive?: false,
+      open_world?: false,
+      intent: :execute,
+      approval: :none,
+      asks_when_tainted?: true
+
+    action :touch_plain,
+      kind: :edit,
+      destructive?: false,
+      open_world?: false,
+      intent: :execute
   end
 
   approval_posture do

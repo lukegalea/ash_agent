@@ -29,7 +29,7 @@ defmodule AshAgent.Invocation.Changes.Request do
        request, or the principal is not permitted (`invalid_arguments`,
        `outside_write_scope`, `mission_not_approved`, `invalid_request` or `not_permitted`
        as `error_code`, the per-field errors as `rejection_details`), `awaiting_approval` if the declaration asks for an
-       approval, `ready` otherwise. The subject's `version_number` is kept
+       approval, or the run is tainted and the effect says it asks then, `ready` otherwise. The subject's `version_number` is kept
        as a precondition, and so is the version of the agent a `delegate` call is for
        (`AshAgent.Delegation.Binding`). The resolved target and the subject (the record an update or
        destroy acts on, else nil) are put in the changeset context under `:ash_agent`,
@@ -72,7 +72,7 @@ defmodule AshAgent.Invocation.Changes.Request do
           delegation: AshAgent.ExecutionIdentity.delegation(principal),
           effects: Effect.to_map(target.effect),
           target_digest: Target.digest(target),
-          approval_mode: target.effect.approval
+          approval_mode: Effect.approval(target.effect, run)
         })
       )
       |> route(target, run, args, context)
@@ -162,7 +162,7 @@ defmodule AshAgent.Invocation.Changes.Request do
         with :ok <- in_scope(run, target, changeset.tenant),
              {:ok, changeset} <- precheck(changeset, target, mode, prepared),
              {:ok, bound} <- bound(changeset, target, mode, prepared) do
-          place(changeset, target, mode, prepared, bound)
+          place(changeset, target, run, mode, prepared, bound)
         else
           {:error, code, errors} -> reject(changeset, code, errors)
           {:error, error} -> Ash.Changeset.add_error(changeset, error)
@@ -203,14 +203,14 @@ defmodule AshAgent.Invocation.Changes.Request do
     end
   end
 
-  defp place(changeset, target, mode, prepared, bound) do
+  defp place(changeset, target, run, mode, prepared, bound) do
     changeset
     |> Ash.Changeset.force_change_attribute(
       :preconditions,
       Target.preconditions(target, prepared.subject) ++ bound
     )
     |> Ash.Changeset.set_context(%{ash_agent: %{target: target, subject: prepared.subject}})
-    |> AshStateMachine.transition_state(first_state(target.effect, mode))
+    |> AshStateMachine.transition_state(first_state(target.effect, mode, run))
     |> Ash.Changeset.force_change_attribute(
       :approval_expires_at,
       if(mode == :live, do: Approval.expires_at(target.effect, DateTime.utc_now()))
@@ -309,9 +309,10 @@ defmodule AshAgent.Invocation.Changes.Request do
 
   # A row that will not run asks nobody to approve it; `approval_mode` still says it
   # would have.
-  defp first_state(_effect, mode) when mode != :live, do: :ready
-  defp first_state(%Effect{approval: :none}, _mode), do: :ready
-  defp first_state(%Effect{}, _mode), do: :awaiting_approval
+  defp first_state(_effect, mode, _run) when mode != :live, do: :ready
+
+  defp first_state(effect, _mode, run),
+    do: if(Effect.approval(effect, run) == :none, do: :ready, else: :awaiting_approval)
 
   # The active release, when the host declares one: kept as the row's lineage, and its
   # digest is bound by an approval.

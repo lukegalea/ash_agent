@@ -32,6 +32,13 @@ posture `:standard`.
    the approver (`AshAgent.Invocation.Approval.basis/3`), so the row records what the rule says, whoever
    reports the decision.
 
+## Runs that read from outside
+
+A run that has read from outside is `tainted?`. An effect declared `approval: :none, asks_when_tainted?: true`
+asks a person (`:confirm`) when such a run requests it, and nothing when the run has stayed inside: the outside
+result may be what asked for the call. An escalated approval records `approval_basis: :confirm` and has no
+expiry of its own; the declaration carries no `approval_expires_in`.
+
 ## What the host supplies
 
 `AshAgent.Approval.Authority`, named as `authority` in the `invocation` section (required):
