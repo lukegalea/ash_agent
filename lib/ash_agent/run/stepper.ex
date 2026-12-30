@@ -559,16 +559,31 @@ defmodule AshAgent.Run.Stepper do
   # `max_parks`; past that, and for a child (whose run above waits on it), it fails.
   defp park(run, blocked_on, %{kind: kind, detail: reason, evidence: evidence}, opts) do
     max = Info.max_parks(run.__struct__)
+    result = parked(run, blocked_on, kind, reason, evidence, max, opts)
 
-    :telemetry.execute([:ash_agent, :run, :park], %{count: 1}, %{
-      run_id: run.id,
-      blocked_on: blocked_on,
-      kind: kind,
-      reason: reason,
-      parks: run.park_count,
-      max_parks: max
-    })
+    # Announce only what was written: `record/3` answers `{:ok, :superseded}` when the lease
+    # moved on, and then nothing was parked.
+    case result do
+      {:ok, status} when status in [:waiting, :failed] ->
+        :telemetry.execute([:ash_agent, :run, :park], %{count: 1}, %{
+          run_id: run.id,
+          blocked_on: blocked_on,
+          kind: kind,
+          reason: reason,
+          parks: run.park_count,
+          max_parks: max
+        })
 
+      _other ->
+        :ok
+    end
+
+    result
+  end
+
+  # Writes first (`fail/4` and `record/3` both record before they answer), and answers with
+  # what the run became.
+  defp parked(run, blocked_on, kind, reason, evidence, max, opts) do
     cond do
       Child.child?(run) ->
         Logger.warning("agent run #{run.id}: a child cannot be parked: #{blocked_on} (#{reason})")
