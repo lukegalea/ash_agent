@@ -26,7 +26,24 @@ defmodule AshAgent.ToolCall do
   `:refused`: a call a gate or a scope turned away), `exit_code`, `duration_ms` and `paths`
   (the files the call read or wrote, as the host reports them, for a reader that shows what
   changed), and `digest_before` and `digest_after` (what the call changed, digested by the
-  host before and after it ran, so a later edit can be checked against what this one left).
+  host before and after it ran, so a later edit can be checked against what this one left),
+  and `symbols` (the code symbols an applied edit touched, see below).
+
+  ## The symbols of an edit
+
+  `symbols` lists what an applied edit touched, as selectors such as
+  `ash:v0:MyClinic.Referrals.Referral#actions/accept`, so a review page can read a change set
+  by symbol. The host's tool layer resolves them as it takes the digests.
+
+    * `nil` means not recorded: the row is older than the field, the host does not write it,
+      or the writer could not tell, or could not name what it touched. `[]` means the writer
+      resolved them and the call touched none. A reader shows the two apart; `nil` never
+      reads as "nothing changed".
+    * It is what the writer claimed, not proof. The package does not check that a symbol
+      exists, that the edit touched it, that the list is complete, or a selector's form.
+    * At most 500 entries of at most 512 characters. More refuses the whole row, digests and
+      all, so a writer with more leaves the field `nil` and never cuts the list: a cut list
+      reads as a complete one.
 
   ## Actions
 
@@ -60,7 +77,8 @@ defmodule AshAgent.ToolCall do
         :duration_ms,
         :paths,
         :digest_before,
-        :digest_after
+        :digest_after,
+        :symbols
       ]
     end
   end
@@ -130,6 +148,16 @@ defmodule AshAgent.ToolCall do
       public? true
       constraints max_length: 128
       description "The digest of the same thing after the call ran."
+    end
+
+    attribute :symbols, {:array, :string} do
+      public? true
+      constraints max_length: 500, items: [max_length: 512]
+
+      description """
+      The code symbols an applied edit touched, as the writer claims them (selectors such as
+      `ash:v0:<Module>#<path>`). Nil when not recorded; empty when resolved and none was touched.
+      """
     end
 
     create_timestamp :recorded_at, public?: true
