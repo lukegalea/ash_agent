@@ -129,6 +129,25 @@ defmodule AshAgent.Effects do
         Inputs of the action that name records whose state must not change between approval and execution.
         """
       ],
+      needs: [
+        type: {:list, {:one_of, AshAgent.Effects.Effect.needs()}},
+        default: [],
+        doc: """
+        The outside resources the action touches, from the closed set `AshAgent.Effects.Effect.needs/0`:
+        `:clock` reads wall or monotonic time; `:random` draws randomness; `:http` reaches a provider
+        transport; `:llm` calls a model; `:fs` touches files outside the data layer; `:tasks` enqueues jobs or
+        starts processes outside the action's transaction. The data layer is the application's own state and
+        is not a need. Outside `:live`, an unmet need refuses (`AshAgent.Provide.NotProvided`) instead of
+        touching the resource.
+        """
+      ],
+      fails: [
+        type: {:list, :atom},
+        default: [],
+        doc: """
+        The exception modules (each defining `exception/1`) the action may raise; Ash error classes qualify.
+        """
+      ],
       edits: [
         type:
           {:list, {:tuple, [:atom, {:list, {:one_of, AshAgent.Effects.Effect.write_types()}}]}},
@@ -218,7 +237,9 @@ defmodule AshAgent.Effects do
         idempotent?: true,
         approval: :four_eyes,
         approver_role: :credentialing_committee,
-        reconcile_with: :lookup_activation
+        reconcile_with: :lookup_activation,
+        needs: [:http],
+        fails: [MyApp.Error.ProviderDown]
     end
   end
   ```
@@ -234,7 +255,9 @@ defmodule AshAgent.Effects do
       with `read_only?: true`;
     * `reconcile_with` names a `:read` or generic action of the resource;
     * `edits` names Ash resources that have an action of each type listed, each resource once;
-    * `preconditions` name arguments or accepted attributes of the action.
+    * `preconditions` name arguments or accepted attributes of the action;
+    * `needs` come from the closed set, and a `read_only?` action never needs `:fs` or `:tasks`;
+    * `fails` names modules that define `exception/1`.
 
   `AshAgent.Effects.Domain` checks, on a domain, that the actions it exposes as tools are declared.
 

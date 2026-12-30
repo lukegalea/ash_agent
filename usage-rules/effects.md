@@ -62,6 +62,13 @@ end
   what its `manage_relationship` changes can write (`AshAgent.Effects.Footprint.derive/2`); declare what change
   modules, hooks, generic action implementations and inline signal listeners write. It is part of the target's digest
   only when declared. It describes code: a write outside it is reported, never refused.
+- `needs` names the outside resources the action touches, from the closed set (`:clock`, `:random`, `:http`,
+  `:llm`, `:fs`, `:tasks`; `AshAgent.Effects.Effect.needs/0`). `:clock` reads wall or monotonic time,
+  `:random` draws randomness, `:http` reaches a provider transport, `:llm` calls a model, `:fs` touches files
+  outside the data layer, `:tasks` enqueues jobs or starts processes outside the action's transaction. The data
+  layer is the application's own state and is not a need. It is part of the target's digest only when declared.
+- `fails` names the exception modules (each defining `exception/1`) the action may raise; Ash error classes
+  qualify. Part of the target's digest only when declared.
 
 ## Rules
 
@@ -79,7 +86,10 @@ end
    default) and `:flag` pass the result.
 6. Spark reports these verifier errors as compile diagnostics, so build with `mix compile --warnings-as-errors` for
    them to fail the build.
-6. Run a governed action under `AshAgent.Effects.Footprint.assert_within!/5` in its test, passing the host's own
+7. Declare `needs` from the closed set; a `read_only?` action never needs `:fs` or `:tasks`; `fails` names
+   exception modules. A non-live invocation of a target with an unmet need refuses `AshAgent.Provide.NotProvided`
+   instead of touching the resource.
+8. Run a governed action under `AshAgent.Effects.Footprint.assert_within!/5` in its test, passing the host's own
    audit and lineage resources as `machinery:`. The invocation executor emits `[:ash_agent, :footprint, :undeclared]`
    (measurements `%{count: 1}`; metadata `target`, `resource`, `action_type`, never a value) for a write outside the
    footprint, and lets it go ahead. List the host's machinery resources once, in the `invocation` section's

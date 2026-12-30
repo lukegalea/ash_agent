@@ -42,7 +42,9 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
       changes_access(effect),
       reconcile_with(effect, dsl),
       edits(effect),
-      preconditions(effect, action)
+      preconditions(effect, action),
+      needs(effect),
+      fails(effect)
     ]
     |> List.flatten()
   end
@@ -53,6 +55,39 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
   end
 
   defp read_only(_effect, _action), do: []
+
+  defp needs(%Effect{needs: []}), do: []
+
+  defp needs(%Effect{needs: declared} = effect) do
+    Enum.flat_map(declared, fn need ->
+      unknown_need(effect, need) ++ read_only_need(effect, need)
+    end)
+  end
+
+  defp unknown_need(effect, need) do
+    if need in Effect.needs() do
+      []
+    else
+      [
+        "declares #{inspect(effect.name)} unknown need :#{need}; " <>
+          "the closed set is #{inspect(Effect.needs())}"
+      ]
+    end
+  end
+
+  defp read_only_need(%Effect{read_only?: true} = effect, need) when need in [:fs, :tasks],
+    do: ["declares #{inspect(effect.name)} read_only? and needs :#{need}"]
+
+  defp read_only_need(_effect, _need), do: []
+
+  defp fails(%Effect{fails: []}), do: []
+
+  defp fails(%Effect{fails: declared} = effect) do
+    for module <- declared,
+        not (Code.ensure_compiled?(module) and function_exported?(module, :exception, 1)) do
+      "declares #{inspect(effect.name)} fails entry #{inspect(module)}, which does not define exception/1"
+    end
+  end
 
   defp approval(%Effect{approval: :four_eyes, approver_role: nil} = effect),
     do: "declares #{inspect(effect.name)} approval: :four_eyes without an approver_role"

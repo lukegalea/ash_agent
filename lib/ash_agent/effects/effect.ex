@@ -10,6 +10,9 @@ defmodule AshAgent.Effects.Effect do
   false, `open_world?` true. `kind` is an ACP tool kind and is always stated,
   because the hints cannot express `search`, `fetch`, `move` or `think`.
 
+  `needs` names the outside resources the action touches, from the closed set
+  `AshAgent.Effects.Effect.needs/0`; `fails` names the exception modules it may raise.
+
   Read one with `AshAgent.Effects.Info.effect/2`.
   """
 
@@ -17,6 +20,7 @@ defmodule AshAgent.Effects.Effect do
   @approvals [:none, :confirm, :four_eyes]
   @intents [:inspect, :propose, :approve, :test, :execute]
   @write_types [:create, :update, :destroy]
+  @needs [:clock, :random, :http, :llm, :fs, :tasks]
 
   defstruct [
     :name,
@@ -36,6 +40,8 @@ defmodule AshAgent.Effects.Effect do
     changes_access?: false,
     migration?: false,
     preconditions: [],
+    needs: [],
+    fails: [],
     result_checks: [],
     __identifier__: nil,
     __spark_metadata__: nil
@@ -53,6 +59,7 @@ defmodule AshAgent.Effects.Effect do
           | :switch_mode
           | :other
 
+  @type need :: :clock | :random | :http | :llm | :fs | :tasks
   @type t :: %__MODULE__{
           name: atom(),
           kind: kind(),
@@ -69,6 +76,8 @@ defmodule AshAgent.Effects.Effect do
           intent: :inspect | :propose | :approve | :test | :execute | nil,
           reconcile_with: atom() | nil,
           preconditions: [atom()],
+          needs: [need()],
+          fails: [module()],
           result_checks: [module() | {module(), keyword()}],
           verify_with: keyword() | nil,
           edits: [{module(), [:create | :update | :destroy]}],
@@ -84,14 +93,18 @@ defmodule AshAgent.Effects.Effect do
   def approvals, do: @approvals
   @doc false
   def intents, do: @intents
+  @doc "The closed set of outside resources a declaration may name in `needs`."
+  def needs, do: @needs
 
   @doc """
   The declaration as a map with string keys and string values, in a fixed shape:
   what a host stores as a snapshot of the declaration or feeds to a digest.
   Absent options are `nil`; `approval_expires_in` becomes a map of unit to count.
-  `changes_access` and `migration` are written only when true. `edits` (each resource's name with the sorted action types), `result_checks` (each check's name) and `verify_with` (its question, id, version,
-  against, on_low and judge) are written only when declared, like `posture_floor`; the
-  judge's options and the recorder are the host's wiring and are left out.
+  `changes_access` and `migration` are written only when true. `edits` (each resource's name with the sorted
+  action types), `result_checks` (each check's name), `verify_with` (its question, id, version, against, on_low
+  and judge), and `needs` and `fails` (the world the action touches and the failures it may raise) are written
+  only when declared, like `posture_floor`; the judge's options and the recorder are the host's wiring and are
+  left out.
   """
   @spec to_map(t()) :: %{String.t() => term()}
   def to_map(%__MODULE__{} = effect) do
@@ -113,6 +126,7 @@ defmodule AshAgent.Effects.Effect do
     |> flag("changes_access", effect.changes_access?)
     |> flag("migration", effect.migration?)
     |> edits(effect)
+    |> world(effect)
     |> result_checks(effect)
     |> verify_with(effect)
   end
@@ -149,6 +163,21 @@ defmodule AshAgent.Effects.Effect do
       |> Enum.sort_by(& &1["resource"])
 
     Map.put(map, "edits", declared)
+  end
+
+  # The declared world and failure set, only when declared, so a declaration without either keeps the digest
+  # it had before they existed. Sorted, so the order they are written in does not change the digest.
+  defp world(map, %{needs: [], fails: []}), do: map
+
+  defp world(map, effect) do
+    map =
+      if effect.needs == [],
+        do: map,
+        else: Map.put(map, "needs", effect.needs |> Enum.uniq() |> Enum.sort() |> Enum.map(&Atom.to_string/1))
+
+    if effect.fails == [],
+      do: map,
+      else: Map.put(map, "fails", effect.fails |> Enum.uniq() |> Enum.sort() |> Enum.map(&Atom.to_string/1))
   end
 
   # Checks and a verifier question change what a model reads of the action's results, so

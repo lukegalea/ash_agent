@@ -81,7 +81,40 @@ defmodule AshAgent.EffectsTest do
       assert Effect.to_map(floored)["posture_floor"] == true
       refute Map.has_key?(Effect.to_map(Info.effect(Credential, :activate)), "posture_floor")
     end
-  end
+
+    test "Info reads needs and fails" do
+      defmodule Elixir.AshAgent.EffectsTest.World do
+        use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+        effects do
+          action :ship, kind: :execute, needs: [:clock, :http], fails: [RuntimeError]
+        end
+
+        actions do
+          action :ship, :string do
+            run fn _input, _context -> {:ok, "shipped"} end
+          end
+        end
+
+        attributes do
+          uuid_primary_key :id
+        end
+      end
+
+      assert Info.effect(Elixir.AshAgent.EffectsTest.World, :ship).needs == [:clock, :http]
+      assert Info.effect(Elixir.AshAgent.EffectsTest.World, :ship).fails == [RuntimeError]
+    end
+
+    test "to_map/1 names needs and fails only when declared, so other digests hold" do
+      effect = Info.effect(Credential, :activate)
+      refute Map.has_key?(Effect.to_map(effect), "needs")
+      refute Map.has_key?(Effect.to_map(effect), "fails")
+
+      world = %{effect | needs: [:clock], fails: [RuntimeError]}
+      assert Effect.to_map(world)["needs"] == ["clock"]
+      assert Effect.to_map(world)["fails"] == ["Elixir.RuntimeError"]
+    end
+   end
 
   describe "compile-time verification" do
     # Spark reports verifier errors as compile diagnostics, which is what fails a
@@ -375,6 +408,104 @@ defmodule AshAgent.EffectsTest do
         end
 
       assert error.message =~ "duplicate"
+    end
+
+    test "a need outside the closed set fails compilation" do
+      error =
+        assert_dsl_error %DslError{path: [:effects, :action, :suspend]} do
+          defmodule Elixir.AshAgent.EffectsTest.UnknownNeed do
+            use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+            effects do
+              action :suspend, kind: :edit, needs: [:nope]
+            end
+
+            actions do
+              update :suspend
+            end
+
+            attributes do
+              uuid_primary_key :id
+            end
+          end
+        end
+
+      assert error.message =~ "unknown need :nope"
+      assert error.message =~ "closed set"
+    end
+
+    test "a read-only action never needs :fs or :tasks" do
+      error =
+        assert_dsl_error %DslError{path: [:effects, :action, :archive]} do
+          defmodule Elixir.AshAgent.EffectsTest.ReadOnlyNeed do
+            use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+            effects do
+              action :archive, kind: :read, read_only?: true, needs: [:fs]
+            end
+
+            actions do
+              read :archive
+            end
+
+            attributes do
+              uuid_primary_key :id
+            end
+          end
+        end
+
+      assert error.message =~ "read_only? and needs :fs"
+    end
+
+    test "a fails entry that does not define exception/1 fails compilation" do
+      error =
+        assert_dsl_error %DslError{path: [:effects, :action, :suspend]} do
+          defmodule Elixir.AshAgent.EffectsTest.FailsNotException do
+            use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+            effects do
+              action :suspend, kind: :edit, fails: [String]
+            end
+
+            actions do
+              update :suspend
+            end
+
+            attributes do
+              uuid_primary_key :id
+            end
+          end
+        end
+
+      assert error.message =~ "does not define exception/1"
+    end
+
+    test "a declaration with needs and fails compiles cleanly" do
+      refute_dsl_errors do
+        refute_dsl_warnings do
+          defmodule Elixir.AshAgent.EffectsTest.ValidWorld do
+            use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+            effects do
+              action :sync,
+                kind: :execute,
+                needs: [:clock, :http],
+                fails: [RuntimeError],
+                approval: :confirm
+            end
+
+            actions do
+              action :sync, :string do
+                run fn _input, _context -> {:ok, "synced"} end
+              end
+            end
+
+            attributes do
+              uuid_primary_key :id
+            end
+          end
+        end
+      end
     end
 
     test "a valid declaration compiles cleanly" do
