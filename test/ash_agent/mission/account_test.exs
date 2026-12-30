@@ -25,6 +25,7 @@ defmodule AshAgent.Mission.AccountTest do
         budget_spent: 0,
         budget_holds: %{},
         prompt_tokens_used: 0,
+        cached_prompt_tokens_used: 0,
         output_tokens_used: 0,
         tool_call_count: 0,
         delegated: %{}

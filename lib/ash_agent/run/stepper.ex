@@ -1202,11 +1202,21 @@ defmodule AshAgent.Run.Stepper do
   end
 
   # What a call used, by its usage as the provider reports it; nothing when it reports none.
-  defp used(usage),
-    do: %{
-      prompt_tokens: usage(usage, :input_tokens),
-      output_tokens: usage(usage, :output_tokens)
+  defp used(usage) do
+    prompt = usage(usage, :input_tokens)
+
+    %{
+      prompt_tokens: prompt,
+      output_tokens: usage(usage, :output_tokens),
+      cached_prompt_tokens: usage |> cached() |> min(prompt)
     }
+  end
+
+  # The input tokens read from the provider's cache, only when the usage says its input tokens
+  # include them: a provider that counts them apart has left them out already, and usage that
+  # does not say is counted at face value.
+  defp cached(%{input_includes_cached: true} = usage), do: usage(usage, :cached_tokens)
+  defp cached(_usage), do: 0
 
   defp usage(usage, key) when is_map(usage) do
     case Map.get(usage, key) do

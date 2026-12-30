@@ -24,6 +24,7 @@ defmodule AshAgent.Delegation.GrantTest do
         budget_reserved: 0,
         budget_holds: %{},
         prompt_tokens_used: 0,
+        cached_prompt_tokens_used: 0,
         output_tokens_used: 0,
         tool_call_count: 0,
         delegated: %{},
@@ -211,6 +212,21 @@ defmodule AshAgent.Delegation.GrantTest do
                "tokens" => 100,
                "seconds" => 100
              }
+    end
+
+    test "what its provider's cache answered is not charged, nor counted as split by nobody" do
+      fields = %{
+        prompt_tokens_used: 900,
+        cached_prompt_tokens_used: 860,
+        output_tokens_used: 10,
+        budget_spent: 50
+      }
+
+      assert %{"prompt_tokens" => 40, "output_tokens" => 10, "tokens" => 50} = used(fields)
+
+      # The control: tokens a dead worker's call spent are still charged to both.
+      assert %{"prompt_tokens" => 70, "output_tokens" => 40, "tokens" => 80} =
+               used(%{fields | budget_spent: 80})
     end
 
     test "nothing when it never started" do

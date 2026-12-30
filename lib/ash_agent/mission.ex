@@ -32,7 +32,7 @@ defmodule AshAgent.Mission do
   | Field | Content |
   |---|---|
   | goal | `goal_item` (the acceptance item's id) and `goal_version`, the `criteria` themselves as data, and `criteria_lock`, the digest of the criteria's lock entries as the host's acceptance tooling computes it |
-  | envelope | `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls`, which all the mission's runs share (`AshAgent.Mission.Account`), and `deadline` (seconds from each run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
+  | envelope | `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls`, which all the mission's runs share (`AshAgent.Mission.Account`; `max_prompt_tokens` does not count what a provider read from its cache), and `deadline` (seconds from each run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
   | write scope | `write_scope`: what a run of the mission may call or change, `%{"actions" => [...], "paths" => [...]}` (`AshAgent.Mission.Scope`). One that names no action allows none |
   | admitted agents | `admitted_agents`: the agents its runs may delegate to, each a key with an optional pinned version (`AshAgent.Mission.Admission`). `nil` admits any published agent, `[]` none |
   | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |

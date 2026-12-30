@@ -87,6 +87,8 @@ defmodule AshAgent.Delegation.Changes.End do
       run =
         Map.merge(run, %{
           prompt_tokens_used: Ash.Changeset.get_attribute(changeset, :prompt_tokens_used),
+          cached_prompt_tokens_used:
+            Ash.Changeset.get_attribute(changeset, :cached_prompt_tokens_used),
           output_tokens_used: Ash.Changeset.get_attribute(changeset, :output_tokens_used),
           tool_call_count: calls |> min(Child.call_limit(run)) |> max(0)
         })
