@@ -56,29 +56,16 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
 
   defp read_only(_effect, _action), do: []
 
+  # An unknown need is rejected by the option's schema type before any verifier
+  # runs; this rule enforces the `read_only?` interaction only.
   defp needs(%Effect{needs: []}), do: []
 
-  defp needs(%Effect{needs: declared} = effect) do
-    Enum.flat_map(declared, fn need ->
-      unknown_need(effect, need) ++ read_only_need(effect, need)
-    end)
-  end
-
-  defp unknown_need(effect, need) do
-    if need in Effect.needs() do
-      []
-    else
-      [
-        "declares #{inspect(effect.name)} unknown need :#{need}; " <>
-          "the closed set is #{inspect(Effect.needs())}"
-      ]
+  defp needs(%Effect{needs: declared, read_only?: true} = effect) do
+    for need <- declared, need in [:fs, :tasks] do
+      "declares #{inspect(effect.name)} read_only? and needs :#{need}"
     end
   end
 
-  defp read_only_need(%Effect{read_only?: true} = effect, need) when need in [:fs, :tasks],
-    do: ["declares #{inspect(effect.name)} read_only? and needs :#{need}"]
-
-  defp read_only_need(_effect, _need), do: []
 
   defp fails(%Effect{fails: []}), do: []
 

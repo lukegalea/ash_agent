@@ -430,8 +430,8 @@ defmodule AshAgent.EffectsTest do
           end
         end
 
-      assert error.message =~ "unknown need :nope"
-      assert error.message =~ "closed set"
+      assert error.message =~ ":nope"
+      assert error.message =~ "expected one of [:clock, :random, :http, :llm, :fs, :tasks]"
     end
 
     test "a read-only action never needs :fs or :tasks" do
