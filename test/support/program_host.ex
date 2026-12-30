@@ -16,6 +16,7 @@ defmodule AshAgent.Test.ProgramHost do
   @impl true
   def call_tool(tool, args, call) do
     record(call, {:tool, tool, args})
+    if ms = Agent.get(call.host_context, &Map.get(&1, :sleep_ms)), do: Process.sleep(ms)
 
     if fail?(call),
       do: {:error, "unavailable"},

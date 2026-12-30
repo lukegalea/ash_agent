@@ -32,7 +32,9 @@ defmodule AshAgent.Program do
     where independent, each reported through `Reactor.Middleware.Telemetry`.
   * **Replayable** (`AshAgent.Program.Journal`): an effectful step recorded for the same
     invocation returns its result instead of acting again, so a program that crashed
-    resumes by being run again.
+    resumes by being run again. A step that would change something claims its key before it
+    acts, and one that an earlier run started without recording a result is not run again
+    unless the host answers for it (`AshAgent.Program.Host.recover/1`).
   * **Reviewable**: `to_mermaid/2` draws the compiled graph.
 
   A run lasts one request: seconds to minutes. A program that must wait on a
@@ -116,6 +118,7 @@ defmodule AshAgent.Program do
           invocation_id: invocation_id,
           journal: Keyword.get(options, :journal),
           actions: Types.actions(options),
+          effects: Keyword.get(options, :effects, %{}),
           programs: programs,
           digest: spec.digest,
           names: compiled.names,
