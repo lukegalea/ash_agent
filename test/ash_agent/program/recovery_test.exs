@@ -105,20 +105,7 @@ defmodule AshAgent.Program.RecoveryTest do
   defp with_agent(%{agent: agent}, updates), do: Agent.update(agent, &Map.merge(&1, updates))
 
   defp outcome_unknown_events do
-    ref = make_ref()
-    test = self()
-
-    :ok =
-      :telemetry.attach(
-        "outcome-unknown-#{inspect(ref)}",
-        [:ash_agent, :program, :outcome_unknown],
-        fn _event, _measurements, metadata, _config ->
-          send(test, {:outcome_unknown, metadata})
-        end,
-        nil
-      )
-
-    :ok
+    :telemetry_test.attach_event_handlers(self(), [[:ash_agent, :program, :outcome_unknown]])
   end
 
   describe "a claim with no result" do
@@ -134,7 +121,8 @@ defmodule AshAgent.Program.RecoveryTest do
 
       assert count_calls(agent, "close") == 1
 
-      assert_received {:outcome_unknown, %{path: "close"}}
+      assert_received {[:ash_agent, :program, :outcome_unknown], _ref, %{count: 1},
+                       %{path: "close"}}
     end
 
     test "is answered when the host answers from its own record", %{agent: agent} do
