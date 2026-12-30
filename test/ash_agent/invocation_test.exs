@@ -10,8 +10,10 @@ defmodule AshAgent.InvocationTest do
   import Ecto.Query, only: [from: 2]
 
   alias AshAgent.Invocation.{Approval, Executor, IdempotencyConflict, NoPrincipal}
+  alias AshAgent.Test.Agents.CheckReader
   alias AshAgent.Test.{CredentialCheck, Domain, ExecutionIdentity, Invocation, ReleaseManifest}
 
+  @check_reader "clinic.check_reader"
   @record "AshAgent.Test.CredentialCheck.record"
   @reviewed "AshAgent.Test.CredentialCheck.record_reviewed"
   @notify "AshAgent.Test.CredentialCheck.notify_board"
@@ -20,7 +22,11 @@ defmodule AshAgent.InvocationTest do
 
   setup do
     on_exit(&ExecutionIdentity.restore/0)
-    %{nurse: %{id: Ash.UUID.generate()}, lead: %{id: Ash.UUID.generate()}}
+    nurse = %{id: Ash.UUID.generate()}
+
+    ExecutionIdentity.grant_start(nurse.id, @check_reader)
+
+    %{nurse: nurse, lead: %{id: Ash.UUID.generate()}}
   end
 
   defp args(n \\ 1), do: %{"licence_number" => "RN-#{n}", "clinician_name" => "Dana Reyes"}
@@ -315,6 +321,80 @@ defmodule AshAgent.InvocationTest do
       end
 
       assert Domain.get_invocation!(row.id).status == :awaiting_approval
+    end
+  end
+
+  describe "an effect that asks when the run is tainted" do
+    @touch_outside "AshAgent.Test.GovernedTenant.touch_outside"
+    @touch_plain "AshAgent.Test.GovernedTenant.touch_plain"
+
+    test "a tainted run's call of a declared effect waits for a person", %{nurse: nurse} do
+      run = start_tainted_run!(nurse)
+
+      row = invoke!(nurse, @touch_outside, tenant_args(), %{parent: %{run_id: run.id}})
+      assert {row.status, row.approval_mode} == {:awaiting_approval, :confirm}
+    end
+
+    test "an untainted run's call of the same effect asks nobody", %{nurse: nurse} do
+      run = start_run!(nurse)
+
+      row = invoke!(nurse, @touch_outside, tenant_args(), %{parent: %{run_id: run.id}})
+      assert {row.status, row.approval_mode} == {:ready, :none}
+    end
+
+    test "a tainted run's call of an effect without the flag asks nobody", %{nurse: nurse} do
+      run = start_tainted_run!(nurse)
+
+      row = invoke!(nurse, @touch_plain, tenant_args(), %{parent: %{run_id: run.id}})
+      assert {row.status, row.approval_mode} == {:ready, :none}
+    end
+
+    test "a run that is not live is never asked for, whatever its taint", %{nurse: nurse} do
+      run = start_tainted_run!(nurse, mode: :shadow)
+
+      row = invoke!(nurse, @touch_outside, tenant_args(), %{parent: %{run_id: run.id}})
+      assert {row.status, row.approval_mode} == {:ready, :confirm}
+    end
+
+    test "an approval of an escalated row rests on :confirm", %{nurse: nurse, lead: lead} do
+      run = start_tainted_run!(nurse)
+
+      row = invoke!(nurse, @touch_outside, tenant_args(), %{parent: %{run_id: run.id}})
+
+      approved = Domain.apply_decision!(row, %{outcome: :approved, decided_by_id: lead.id})
+      assert approved.approval_basis == :confirm
+    end
+
+    test "the snapshot records the flag only when it is declared" do
+      effects =
+        AshAgent.Test.GovernedTenant
+        |> AshAgent.Effects.Info.effects()
+        |> Map.new(&{&1.name, AshAgent.Effects.Effect.to_map(&1)})
+
+      refute Map.has_key?(effects.touch_plain, "asks_when_tainted")
+      assert effects.touch_outside["asks_when_tainted"] == true
+    end
+
+    # An update target carries its subject's primary key with its inputs.
+    defp tenant_args,
+      do: %{"id" => Ash.Seed.seed!(AshAgent.Test.GovernedTenant, %{}).id}
+
+    defp start_run!(nurse, extra \\ %{}) do
+      CheckReader
+      |> Domain.register_agent!()
+      |> Domain.publish_agent_version!()
+
+      Domain.start_run!(
+        @check_reader,
+        "SYNTHETIC: what is missing for clinician RN-1?",
+        extra,
+        actor: nurse
+      )
+    end
+
+    defp start_tainted_run!(nurse, extra \\ %{}) do
+      run = start_run!(nurse, extra)
+      Ash.Seed.update!(run, %{tainted?: true})
     end
   end
 

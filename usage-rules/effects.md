@@ -44,6 +44,9 @@ end
 - `posture_floor?` (only with `approval: :four_eyes`) keeps the effect at `:standard` behaviour under every
   posture: another holder of the approver role approves, the requester excluded, always. Use it for the
   actions that change the posture itself.
+- `asks_when_tainted?` (only with `approval: :none`) makes an effect ask a person (`:confirm`) when the run
+  asking for it is `tainted?` — it has taken in a result from outside, which may be what asked for the call. An
+  untainted run is asked nothing.
 - `intent` is `:inspect`, `:propose`, `:approve`, `:test` or `:execute`.
 - `reconcile_with` names a `:read` or generic action on the same resource that finds out whether an outside effect
   happened.

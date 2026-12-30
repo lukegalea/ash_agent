@@ -83,7 +83,9 @@ defmodule AshAgent.Invocation.Approval do
   """
   @spec rule(Ash.Resource.record(), keyword()) :: Posture.rule()
   def rule(invocation, opts \\ []) do
-    effect = invocation.effects || %{}
+    # The row's mode, which a tainted run may have raised above the declaration's.
+    effect =
+      Map.put(invocation.effects || %{}, "approval", Atom.to_string(invocation.approval_mode))
 
     if invocation.approval_mode == :four_eyes do
       now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)

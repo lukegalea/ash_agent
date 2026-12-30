@@ -259,7 +259,9 @@ defmodule AshAgent.Run do
 
   A run is `tainted?` once a call that reaches outside (`open_world?`) has answered it: the
   answer is content its host did not write. In-loop reads and writes inside the
-  application never taint. Taint is recorded and never enforced here.
+  application never taint. Taint is recorded here; whether it asks is each effect's own
+  declaration (`asks_when_tainted?`). An escalated approval has no expiry of its own: the
+  declaration carries no `approval_expires_in`.
 
   A run started with `mode: :eval` (a suite case) or `:shadow` (a candidate beside live
   work) takes its steps and model calls like any run, and its in-loop reads run as its

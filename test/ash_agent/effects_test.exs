@@ -267,6 +267,30 @@ defmodule AshAgent.EffectsTest do
                "posture_floor?: true, which is accepted only with approval: :four_eyes"
     end
 
+    test "asks_when_tainted is accepted only without an approval" do
+      error =
+        assert_dsl_error %DslError{path: [:effects, :action, :suspend]} do
+          defmodule Elixir.AshAgent.EffectsTest.AsksOnConfirm do
+            use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+            effects do
+              action :suspend, kind: :edit, approval: :confirm, asks_when_tainted?: true
+            end
+
+            actions do
+              update :suspend
+            end
+
+            attributes do
+              uuid_primary_key :id
+            end
+          end
+        end
+
+      assert error.message =~
+               "asks_when_tainted?: true, which is accepted only with approval: :none"
+    end
+
     test "a migration without an approval, or an access change that only reads, fails compilation" do
       errors =
         dsl_errors do

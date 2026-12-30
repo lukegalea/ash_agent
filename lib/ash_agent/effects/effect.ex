@@ -37,6 +37,7 @@ defmodule AshAgent.Effects.Effect do
     open_world?: true,
     approval: :none,
     posture_floor?: false,
+    asks_when_tainted?: false,
     changes_access?: false,
     migration?: false,
     preconditions: [],
@@ -69,6 +70,7 @@ defmodule AshAgent.Effects.Effect do
           open_world?: boolean(),
           approval: :none | :confirm | :four_eyes,
           posture_floor?: boolean(),
+          asks_when_tainted?: boolean(),
           changes_access?: boolean(),
           migration?: boolean(),
           approver_role: atom() | nil,
@@ -123,6 +125,7 @@ defmodule AshAgent.Effects.Effect do
       "preconditions" => Enum.map(effect.preconditions, &Atom.to_string/1)
     }
     |> floor(effect)
+    |> flag("asks_when_tainted", effect.asks_when_tainted?)
     |> flag("changes_access", effect.changes_access?)
     |> flag("migration", effect.migration?)
     |> edits(effect)
@@ -130,6 +133,13 @@ defmodule AshAgent.Effects.Effect do
     |> result_checks(effect)
     |> verify_with(effect)
   end
+
+  @doc "The approval a request of `effect` asks for `run` (nil when the request is not a run's): the declared one, or `:confirm` when the run is `tainted?` and the effect `asks_when_tainted?`."
+  @spec approval(t(), term() | nil) :: :none | :confirm | :four_eyes
+  def approval(%__MODULE__{asks_when_tainted?: true, approval: :none}, %{tainted?: true}),
+    do: :confirm
+
+  def approval(%__MODULE__{approval: approval}, _run), do: approval
 
   @doc "The declaration's verifier question with its defaults, or `nil` when it has none."
   @spec verify_with(t()) :: keyword() | nil

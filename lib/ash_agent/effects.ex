@@ -85,6 +85,12 @@ defmodule AshAgent.Effects do
         `approval: :four_eyes`.
         """
       ],
+      asks_when_tainted?: [
+        type: :boolean,
+        default: false,
+        doc:
+          "A run that has read from outside (`tainted?`) asks a person before this effect, although it is declared `approval: :none`."
+      ],
       changes_access?: [
         type: :boolean,
         default: false,
@@ -250,7 +256,8 @@ defmodule AshAgent.Effects do
     * `read_only?: true` is accepted only on an Ash `:read` action, because "read-only" is a fact about the action's
       type, not a hint someone may get wrong;
     * `approval: :four_eyes` names an `approver_role`, `approver_role` and `approval_expires_in` appear only
-      with an approval, and `posture_floor?: true` appears only with `approval: :four_eyes`;
+      with an approval, `posture_floor?: true` appears only with `approval: :four_eyes`, and
+      `asks_when_tainted?: true` appears only with `approval: :none`;
     * `migration?: true` needs an `approval` other than `:none`, and `changes_access?: true` is not accepted
       with `read_only?: true`;
     * `reconcile_with` names a `:read` or generic action of the resource;
