@@ -66,12 +66,14 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
     end
   end
 
+  defp needs(%Effect{}), do: []
 
   defp fails(%Effect{fails: []}), do: []
 
   defp fails(%Effect{fails: declared} = effect) do
     for module <- declared,
-        not (Code.ensure_compiled?(module) and function_exported?(module, :exception, 1)) do
+        not (match?({:module, _}, Code.ensure_compiled(module)) and
+               function_exported?(module, :exception, 1)) do
       "declares #{inspect(effect.name)} fails entry #{inspect(module)}, which does not define exception/1"
     end
   end

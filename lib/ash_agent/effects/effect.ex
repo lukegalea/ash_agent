@@ -173,11 +173,21 @@ defmodule AshAgent.Effects.Effect do
     map =
       if effect.needs == [],
         do: map,
-        else: Map.put(map, "needs", effect.needs |> Enum.uniq() |> Enum.sort() |> Enum.map(&Atom.to_string/1))
+        else:
+          Map.put(
+            map,
+            "needs",
+            effect.needs |> Enum.uniq() |> Enum.sort() |> Enum.map(&Atom.to_string/1)
+          )
 
     if effect.fails == [],
       do: map,
-      else: Map.put(map, "fails", effect.fails |> Enum.uniq() |> Enum.sort() |> Enum.map(&Atom.to_string/1))
+      else:
+        Map.put(
+          map,
+          "fails",
+          effect.fails |> Enum.uniq() |> Enum.sort() |> Enum.map(&Atom.to_string/1)
+        )
   end
 
   # Checks and a verifier question change what a model reads of the action's results, so

@@ -114,7 +114,7 @@ defmodule AshAgent.EffectsTest do
       assert Effect.to_map(world)["needs"] == ["clock"]
       assert Effect.to_map(world)["fails"] == ["Elixir.RuntimeError"]
     end
-   end
+  end
 
   describe "compile-time verification" do
     # Spark reports verifier errors as compile diagnostics, which is what fails a
@@ -411,27 +411,27 @@ defmodule AshAgent.EffectsTest do
     end
 
     test "a need outside the closed set fails compilation" do
-      error =
-        assert_dsl_error %DslError{path: [:effects, :action, :suspend]} do
-          defmodule Elixir.AshAgent.EffectsTest.UnknownNeed do
-            use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+      # The option's schema type rejects the value at entity build, before any
+      # verifier runs, so the raise happens inside `defmodule` itself.
+      assert_raise Spark.Error.DslError,
+                   ~r/expected one of \[:clock, :random, :http, :llm, :fs, :tasks\], got: :nope/,
+                   fn ->
+                     defmodule Elixir.AshAgent.EffectsTest.UnknownNeed do
+                       use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
 
-            effects do
-              action :suspend, kind: :edit, needs: [:nope]
-            end
+                       effects do
+                         action :suspend, kind: :edit, needs: [:nope]
+                       end
 
-            actions do
-              update :suspend
-            end
+                       actions do
+                         update :suspend
+                       end
 
-            attributes do
-              uuid_primary_key :id
-            end
-          end
-        end
-
-      assert error.message =~ ":nope"
-      assert error.message =~ "expected one of [:clock, :random, :http, :llm, :fs, :tasks]"
+                       attributes do
+                         uuid_primary_key :id
+                       end
+                     end
+                   end
     end
 
     test "a read-only action never needs :fs or :tasks" do
@@ -455,6 +455,30 @@ defmodule AshAgent.EffectsTest do
         end
 
       assert error.message =~ "read_only? and needs :fs"
+    end
+
+    test "a non-read-only action with needs compiles cleanly" do
+      # regression: the verifier's needs clauses once matched only the empty and
+      # read-only cases, so a plain `needs` declaration crashed verification
+      refute_dsl_errors do
+        defmodule Elixir.AshAgent.EffectsTest.PlainNeeds do
+          use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+          effects do
+            action :sync, kind: :execute, needs: [:http]
+          end
+
+          actions do
+            action :sync, :string do
+              run fn _input, _context -> {:ok, "synced"} end
+            end
+          end
+
+          attributes do
+            uuid_primary_key :id
+          end
+        end
+      end
     end
 
     test "a fails entry that does not define exception/1 fails compilation" do
