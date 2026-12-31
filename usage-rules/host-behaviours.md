@@ -7,7 +7,8 @@ SPDX-License-Identifier: MIT
 
 The package calls these instead of reading your actors, grants or keys. Name your implementations in the
 `invocation` section of the resource that includes `AshAgent.Invocation`, and `AshAgent.Runtime` in the `run` section
-of the resource that includes `AshAgent.Run`.
+of the resource that includes `AshAgent.Run`. Tool programs have their own, `AshAgent.Program.Host` and
+`AshAgent.Program.Journal` (programs.md).
 
 ## `AshAgent.ExecutionIdentity`
 
@@ -15,6 +16,8 @@ of the resource that includes `AshAgent.Run`.
 @callback principal_for(actor, context) :: {:ok, principal} | {:error, term}
 @callback actor_for(invocation) :: {:ok, actor} | {:error, term}
 @callback principal_of(actor) :: {:ok, principal} | :error
+# optional: the actor a live request is prechecked as, from the row not yet stored
+@callback precheck_actor(request) :: {:ok, actor} | {:error, term}
 # for agent runs (optional callbacks; required once a resource uses AshAgent.Run):
 @callback run_principal(actor, agent_version, context) :: {:ok, principal} | {:error, term}
 @callback requester_for(run) :: {:ok, actor} | {:error, term}
@@ -120,6 +123,7 @@ use AshAgent.Mission.DoneCondition   # the staged check, every callback below ov
 @callback evaluator() :: module | nil       # default AshAcceptance.AgentRun.Criterion when loaded
 @callback journeys(run, mission, observed, opts) :: {:ok, [entry]} | {:error, term}  # default {:ok, []}
 @callback judge(criterion, run, mission, opts) :: entry               # default insufficient
+@callback lease_for(run, mission) :: non_neg_integer()   # ms the check may take; default the claim's lease
 ```
 
 1. The staged check runs observed criteria (deterministic, over `evidence/4`), then `journeys/4`, then `judge/4` for

@@ -14,6 +14,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Nothing has been released yet.
 
+- The usage rules say how to declare and run a tool program (a new `programs` sub-rule) and how the provide seam works, and are brought up to date on `changes_access?`, `migration?`, `asks_when_tainted?`, cached prompt tokens and the park telemetry.
 - A tool program with a map whose result nothing reads no longer fails with `MissingResultError`. Reactor's async executor drops the result of a step nothing depends on, and a map needs its own to go on to its next batch. The program's return now waits for such a map; every other program compiles as it did.
 - Configuration is read through `ScopedEnv.get_env/3` ([scoped_env](https://github.com/lukegalea/scoped_env)), which is `Application.get_env/3` outside a test build. A host whose test build sets `config :scoped_env, process_overrides?: true` can set `:open_lineage`, `:open_lineage_run_facets` or `AshAgent.VerifyWith`'s settings for one test with `ScopedEnv.Test.put_env(:ash_agent, key, value)`, so that test can run async.
 - Added the `AshAgent.Workspace`, `AshAgent.ToolCall`, `AshAgent.Checkpoint` and `AshAgent.Objection` fragments, and `AshAgent.Roles`: instructions for the planner, coder, reviewer and verifier roles, with their variables.
