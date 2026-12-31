@@ -290,22 +290,63 @@ defmodule AshAgent.Program.Compiler do
   end
 
   defp add_return(reactor, %Spec{return: nil, steps: steps}, _level, _inputs, _env, slots) do
-    Builder.return(reactor, Map.fetch!(slots, {:name, List.last(steps).id}))
+    last = Map.fetch!(slots, {:name, List.last(steps).id})
+
+    case unread_maps(reactor, steps, slots) -- [last] do
+      [] ->
+        Builder.return(reactor, last)
+
+      unread ->
+        slot = Map.fetch!(slots, :return)
+        arguments = Enum.map([last | unread], &Argument.from_result(&1, &1))
+
+        with {:ok, reactor} <-
+               Builder.add_step(reactor, slot, {Steps.Result, of: last}, arguments,
+                 max_retries: 0
+               ) do
+          Builder.return(reactor, slot)
+        end
+    end
   end
 
-  defp add_return(reactor, %Spec{return: expr}, level, inputs, env, slots) do
+  defp add_return(reactor, %Spec{return: expr, steps: steps}, level, inputs, env, slots) do
     slot = Map.fetch!(slots, :return)
+    read = arguments(feel_deps(expr), level, inputs, nil, env)
+    names = Enum.map(read, & &1.name)
+
+    unread =
+      for map <- unread_maps(reactor, steps, slots), map not in names do
+        Argument.from_result(map, map)
+      end
 
     with {:ok, reactor} <-
            Builder.add_step(
              reactor,
              slot,
              {Steps.Value, expr: expr},
-             arguments(feel_deps(expr), level, inputs, nil, env),
+             read ++ unread,
              max_retries: 0
            ) do
       Builder.return(reactor, slot)
     end
+  end
+
+  # The program's maps whose result no step reads. The return waits for them:
+  # Reactor's async executor drops the result of a step nothing depends on, and
+  # `Reactor.Step.Map` reads its own to go on to its next batch, so a map nothing
+  # read failed the program (`MissingResultError`, reactor 1.0.8). Only the top
+  # level runs async: a switch's bodies and a nested map's run synchronously.
+  defp unread_maps(reactor, steps, slots) do
+    read =
+      for step <- reactor.steps,
+          %{source: %Reactor.Template.Result{name: name}} <- step.arguments,
+          into: MapSet.new(),
+          do: name
+
+    for %Step{kind: :map} = step <- steps,
+        slot = name(step, slots),
+        not MapSet.member?(read, slot),
+        do: slot
   end
 
   # The arguments for the names a step reads: those bound at this level, as a
