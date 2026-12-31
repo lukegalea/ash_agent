@@ -41,6 +41,10 @@ dev), `mix test` against Postgres 16, `mix ash.codegen --check`, `mix dialyzer`,
 `mix deps.unlock --check-unused`, `mix deps.audit`, `mix hex.audit`, `scripts/check-boundary.sh`,
 `scripts/check-boundary-self-test.sh` and a REUSE check. Run them before you finish.
 
+`scripts/check-usage-rules` also fails when a change to what `lib/` offers its callers (functions, options, actions,
+tasks, refusals) leaves `usage-rules.md` as it was. Update the rules in the same pull request; only when callers need no
+new rule, end the commit message with `Usage-rules: unchanged, <why>`.
+
 ## Generated sections
 
 This repository does not run `mix usage_rules.sync` today. If it starts to, the task adds its own section at the end

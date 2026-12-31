@@ -125,7 +125,6 @@ end)
    run provides nothing to the jobs that carry it out.
 5. An invocation of a run that is not live, to a target that is not a read that stays inside, never runs its target; it
    is answered from the run's fixtures. First, every need in the row's effects snapshot must have a provider in the
-   process that executes the row. An unmet one is meant to end the row `failed` / `:denied` / `"not_provided"`.
-6. Known defect: that refusal cannot be written yet (`rejection_details` is a map and is given a string), so executing
-   such a row returns an error and the row stays `ready`, as it does in every worker when the target declares `needs`.
-   Do not rely on finding `"not_provided"` on a row.
+   process that executes the row. An unmet one ends the row `failed` / `:denied` / `"not_provided"`, with the need named
+   in its `rejection_details`. No worker has a scope of its own, so there every such row ends that way unless the worker
+   opens one.
