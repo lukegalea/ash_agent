@@ -3,28 +3,25 @@
 
 defmodule AshAgent.Provide do
   @moduledoc """
-  A scoped provider map for an action's declared `needs` (ADR 0101): substitutes
-  the outside world for the run of the calling process.
+  Stand-ins for an action's declared `needs`, in scope for the calling process (ADR 0101).
 
-  `with/3` scopes a map of `need => provider` to the calling process for the
-  duration of `fun`: merged per key over any outer scope, recorded beside the
-  execution context it runs under, and restored on exit. Outside `:live`, an
-  invocation whose target declares a need with no provider refuses — recorded
-  `failed` / `:denied` / `"not_provided"` on the executor's `simulate` path, the
-  way a context refusal is recorded — instead of touching the real resource; in
-  `:live`, providers are not consulted — a scope never widens liveness.
+  `with/3` holds a map of `need => provider` while `fun` runs, merged key by key over any
+  outer scope, and restores the outer scope afterwards. Nothing is swapped in for you: an
+  action uses a provider only where its code asks for one, with
+  `AshAgent.Provide.Clock.now/0` for the time and `get/1` for any other need.
 
-  The map is process-dictionary scoped on purpose: a spawned process inherits
-  neither the providers nor their context, which is the rule ADR 0080 already
-  states for execution contexts (an Oban job sees neither).
+      clock = AshAgent.Provide.Clock.Fixed.at(~U[2026-01-01 00:00:00Z])
 
-  ```
+      AshAgent.Provide.with(%{clock: clock}, fn ->
+        MyApp.Billing.overdue_invoices()
+      end)
 
-  AshAgent.Provide.with(%{clock: %MyClock{}, http: %MyTransport{}}, fn ->
-    My.Run.start(input)
-  end)
+  The scope belongs to one process. A spawned process has none, and nor has an Oban job, so
+  wrapping the call that starts a run provides nothing to the jobs that carry the run out.
 
-  ```
+  An invocation of a run that is not `:live` is refused when its target declares a need with
+  no provider in the process that executes it: the row ends `failed` / `:denied` /
+  `"not_provided"` and the target is not called.
   """
 
   @typedoc "A provider for one declared need: any term the host reads back."
