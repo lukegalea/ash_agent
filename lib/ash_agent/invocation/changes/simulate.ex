@@ -17,6 +17,8 @@ defmodule AshAgent.Invocation.Changes.Simulate do
 
   use Ash.Resource.Change
 
+  alias AshAgent.Provide.NotProvided
+
   @impl true
   def change(changeset, _opts, _context) do
     common = %{simulated: true, next_attempt_at: nil, lease_expires_at: nil}
@@ -24,18 +26,16 @@ defmodule AshAgent.Invocation.Changes.Simulate do
     # A host that encrypts `result` at rest turns the accepted attribute into an argument.
     case Ash.Changeset.fetch_argument_or_change(changeset, :refusal) do
       {:ok, %{need: need} = refusal} when is_atom(need) ->
+        message = Exception.message(struct(NotProvided, Map.take(refusal, [:need, :target])))
+
         changeset
         |> Ash.Changeset.clear_change(:result)
         |> Ash.Changeset.force_delete_argument(:result)
         |> AshStateMachine.transition_state(:failed)
         |> Ash.Changeset.force_change_attributes(
-          Map.merge(common, %{
-            failure_class: :denied,
-            error_code: "not_provided",
-            rejection_details:
-              "need :#{need} of #{Map.get(refusal, :target)} is not provided outside :live"
-          })
+          Map.merge(common, %{failure_class: :denied, error_code: "not_provided"})
         )
+        |> put_details(%{"errors" => [%{"message" => message}]})
 
       _not_refused ->
         # A host that encrypts `result` at rest turns the accepted attribute into an argument.
@@ -55,5 +55,13 @@ defmodule AshAgent.Invocation.Changes.Simulate do
             )
         end
     end
+  end
+
+  # The attribute, or, on a host that encrypts it, the argument its encryption reads
+  # (as `AshAgent.Invocation.Changes.Request`).
+  defp put_details(changeset, details) do
+    if Ash.Resource.Info.attribute(changeset.resource, :rejection_details),
+      do: Ash.Changeset.force_change_attribute(changeset, :rejection_details, details),
+      else: Ash.Changeset.force_set_argument(changeset, :rejection_details, details)
   end
 end
