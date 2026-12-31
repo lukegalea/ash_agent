@@ -9,6 +9,7 @@ defmodule AshAgent.Program.Steps do
   a deploy renames).
 
     * `Value`: a FEEL expression (reduce, collect, return).
+    * `Result`: an earlier step's result, as it is.
     * `Source`: a map's list, checked against the map's `max`.
     * `Filter`: the elements for which a FEEL predicate holds.
     * `Tool`, `Decide`, `Ask`: effects, through the host
@@ -195,6 +196,14 @@ defmodule AshAgent.Program.Steps.Value do
       {:error, message} -> Steps.error(context, message)
     end
   end
+end
+
+defmodule AshAgent.Program.Steps.Result do
+  @moduledoc "The result of the step named by `of`, unchanged."
+  use Reactor.Step
+
+  @impl true
+  def run(arguments, _context, options), do: {:ok, Map.fetch!(arguments, options[:of])}
 end
 
 defmodule AshAgent.Program.Steps.Source do

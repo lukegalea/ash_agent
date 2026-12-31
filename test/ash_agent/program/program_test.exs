@@ -88,6 +88,63 @@ defmodule AshAgent.ProgramTest do
 
   defp calls(agent), do: agent |> Agent.get(& &1.calls) |> Enum.reverse()
 
+  # Each of these failed the program: Reactor dropped the result of a map nothing read.
+  test "a map nothing reads runs, and the program gives its return", %{agent: agent} do
+    listing = tool("visits", "list_visits")
+    read = tool("visit", "read_visit", %{"id" => "visit_id"})
+
+    map = fn id, steps ->
+      %{
+        "id" => id,
+        "kind" => "map",
+        "over" => "visits.ids",
+        "as" => "#{id}_id",
+        "max" => 50,
+        "steps" => steps
+      }
+    end
+
+    notes = Map.put(map.("notes", [read]), "as", "visit_id")
+    more = map.("more", [%{"id" => "copy", "kind" => "reduce", "expr" => "more_id"}])
+    count = %{"id" => "total", "kind" => "reduce", "expr" => "visits.count"}
+    return = &%{"kind" => "return", "value" => &1}
+
+    for {steps, value} <- [
+          {[listing, notes, return.("visits.count")], 3},
+          {[listing, notes, return.("1")], 1},
+          {[listing, notes, more, return.("visits.count")], 3},
+          {[listing, notes, more, return.("count(more)")], 3},
+          {[listing, notes, count], 3},
+          {[listing, notes, more], ["v1", "v2", "v3"]}
+        ] do
+      Agent.update(agent, &%{&1 | calls: []})
+      assert {:ok, %{value: ^value}} = run(%{"steps" => steps}, %{}, agent)
+      assert length(calls(agent)) == 4
+    end
+  end
+
+  test "a map nothing reads still fails the program when it fails", %{agent: agent} do
+    Agent.update(agent, &%{&1 | fail: MapSet.new(["notes[1].visit"])})
+
+    document = %{
+      "steps" => [
+        tool("visits", "list_visits"),
+        %{
+          "id" => "notes",
+          "kind" => "map",
+          "over" => "visits.ids",
+          "as" => "visit_id",
+          "max" => 50,
+          "steps" => [tool("visit", "read_visit", %{"id" => "visit_id"})]
+        },
+        %{"kind" => "return", "value" => "visits.count"}
+      ]
+    }
+
+    assert {:error, {:failed, error}} = run(document, %{}, agent)
+    assert Exception.message(error) =~ "notes[1].visit: unavailable"
+  end
+
   test "a map over a tool's list, a filter and a return run without a model", %{agent: agent} do
     assert {:ok, result} = run(@long_notes, %{"clinic" => "north"}, agent)
     assert result.value == %{"ids" => ["v1"], "total" => 2}
