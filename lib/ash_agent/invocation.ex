@@ -562,10 +562,17 @@ defmodule AshAgent.Invocation do
       description """
       Answer a ready row of a run that is not live from the run's fixture for its target,
       given as `result`, without running it: `succeeded` with it, or `failed` when there
-      is none.
+      is none. A `refusal` (the provide seam's `NotProvided`, as `need` and `target`)
+      answers `failed` / `:denied` / `"not_provided"` instead: the declared need has no
+      provider outside `:live` (ADR 0101).
       """
 
       accept [:result]
+
+      argument :refusal, :map do
+        description "The provide seam's refusal, as `%{need: atom, target: string}`."
+      end
+
       require_atomic? false
 
       change filter(expr(status == :ready and mode != :live))
