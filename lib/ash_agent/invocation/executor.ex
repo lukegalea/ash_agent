@@ -153,18 +153,41 @@ defmodule AshAgent.Invocation.Executor do
   end
 
   # A row of a run that is not live, whose target is not a read: answered from the run's
-  # fixtures, never claimed, never run.
+  # fixtures, never claimed, never run. First the provide seam (ADR 0101): a declared
+  # need with no provider in scope refuses the row `failed` / `:denied` /
+  # `"not_provided"` — recorded, never raised out of the executor (its totality
+  # invariant: every failure class lands in a governed state). In `:live` this path
+  # never runs, and providers are not consulted.
   defp simulate(row, opts) do
-    with {:ok, result} <- fixture(row, opts) do
-      row
-      |> Ash.Changeset.for_update(:simulate, %{result: result}, opts)
-      |> Ash.update()
-      |> case do
-        {:ok, %{status: status}} -> {:ok, status}
-        {:error, error} -> if lost_claim?(error), do: {:ok, :skipped}, else: {:error, error}
-      end
+    case AshAgent.Provide.check_needs(row_effect_needs(row), Map.get(row, :target)) do
+      {:ok, refusal} when is_map(refusal) ->
+        row
+        |> Ash.Changeset.for_update(:simulate, %{refusal: refusal}, opts)
+        |> Ash.update()
+        |> case do
+          {:ok, %{status: status}} -> {:ok, status}
+          {:error, error} -> if lost_claim?(error), do: {:ok, :skipped}, else: {:error, error}
+        end
+
+      :ok ->
+        with {:ok, result} <- fixture(row, opts) do
+          row
+          |> Ash.Changeset.for_update(:simulate, %{result: result}, opts)
+          |> Ash.update()
+          |> case do
+            {:ok, %{status: status}} -> {:ok, status}
+            {:error, error} -> if lost_claim?(error), do: {:ok, :skipped}, else: {:error, error}
+          end
+        end
     end
   end
+
+  # the declared needs of the invocation's effects snapshot, as atoms (the
+  # snapshot carries them only when the declaration names any)
+  defp row_effect_needs(%{effects: %{"needs" => needs}}) when is_list(needs),
+    do: needs
+
+  defp row_effect_needs(_row), do: []
 
   defp fixture(%{run_id: run_id, target: target} = row, opts) when is_binary(run_id) do
     row.__struct__

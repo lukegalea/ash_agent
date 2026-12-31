@@ -9,7 +9,10 @@ defmodule AshAgent.Invocation.Changes.Simulate do
   A fixture (the `result` given) makes the row `succeeded`, with the fixture as its
   `result` and `simulated: true`. None makes it `failed`, `:permanent`, with
   `error_code: "no_fixture"`: the run asked for something its fixtures do not answer,
-  and nothing stands in for it.
+  and nothing stands in for it. A `refusal` (the provide seam's `NotProvided`, as a
+  map of `need` and `target`) makes it `failed`, `:denied`, with
+  `error_code: "not_provided"`: the declared need has no provider outside `:live`,
+  the way a context refusal is recorded.
   """
 
   use Ash.Resource.Change
@@ -19,20 +22,38 @@ defmodule AshAgent.Invocation.Changes.Simulate do
     common = %{simulated: true, next_attempt_at: nil, lease_expires_at: nil}
 
     # A host that encrypts `result` at rest turns the accepted attribute into an argument.
-    case Ash.Changeset.fetch_argument_or_change(changeset, :result) do
-      {:ok, result} when is_map(result) ->
-        changeset
-        |> AshStateMachine.transition_state(:succeeded)
-        |> Ash.Changeset.force_change_attributes(common)
-
-      _none ->
+    case Ash.Changeset.fetch_argument_or_change(changeset, :refusal) do
+      {:ok, %{need: need} = refusal} when is_atom(need) ->
         changeset
         |> Ash.Changeset.clear_change(:result)
         |> Ash.Changeset.force_delete_argument(:result)
         |> AshStateMachine.transition_state(:failed)
         |> Ash.Changeset.force_change_attributes(
-          Map.merge(common, %{failure_class: :permanent, error_code: "no_fixture"})
+          Map.merge(common, %{
+            failure_class: :denied,
+            error_code: "not_provided",
+            rejection_details:
+              "need :#{need} of #{Map.get(refusal, :target)} is not provided outside :live"
+          })
         )
+
+      _not_refused ->
+        # A host that encrypts `result` at rest turns the accepted attribute into an argument.
+        case Ash.Changeset.fetch_argument_or_change(changeset, :result) do
+          {:ok, result} when is_map(result) ->
+            changeset
+            |> AshStateMachine.transition_state(:succeeded)
+            |> Ash.Changeset.force_change_attributes(common)
+
+          _none ->
+            changeset
+            |> Ash.Changeset.clear_change(:result)
+            |> Ash.Changeset.force_delete_argument(:result)
+            |> AshStateMachine.transition_state(:failed)
+            |> Ash.Changeset.force_change_attributes(
+              Map.merge(common, %{failure_class: :permanent, error_code: "no_fixture"})
+            )
+        end
     end
   end
 end
