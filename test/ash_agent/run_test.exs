@@ -1214,6 +1214,50 @@ defmodule AshAgent.RunTest do
       assert needs_step?(run)
     end
 
+    # An eval run waiting on one call whose effects snapshot declares `need`, which the
+    # run's fixtures answer.
+    defp waiting_on_a_need(nurse, need) do
+      fixture = %{"value" => %{"id" => "SYNTHETIC-CHECK-1"}}
+      ScriptedModel.script!([{:tools, [record_call("call_a", "RN-1")]}])
+      run = start_unlive!(nurse, :eval, %{@recorded => fixture})
+      assert {:ok, :waiting} = step(run)
+      [row] = invocations(run)
+
+      AshAgent.Test.Repo.query!(
+        "UPDATE invocations SET effects = effects || jsonb_build_object('needs', jsonb_build_array($2::text)) WHERE id = $1",
+        [Ecto.UUID.dump!(row.id), need]
+      )
+
+      {run, row, fixture}
+    end
+
+    test "a call whose declared need nothing provides fails as not_provided", %{nurse: nurse} do
+      {run, row, _fixture} = waiting_on_a_need(nurse, "clock")
+
+      assert {:ok, :failed} = Executor.execute(Invocation, row.id, machinery())
+
+      assert [%{status: :failed, simulated: true, failure_class: :denied} = done] =
+               invocations(run)
+
+      assert {done.error_code, done.result, done.lease_epoch} == {"not_provided", nil, 0}
+
+      assert %{"errors" => [%{"message" => "need :clock of " <> _}]} =
+               Ash.load!(done, [:rejection_details], authorize?: false).rejection_details
+
+      assert needs_step?(run)
+    end
+
+    test "a call whose declared need is provided is answered from the fixtures", %{nurse: nurse} do
+      {run, row, fixture} = waiting_on_a_need(nurse, "clock")
+
+      AshAgent.Provide.with(%{clock: fn -> ~U[2026-01-01 00:00:00Z] end}, fn ->
+        assert {:ok, :succeeded} = Executor.execute(Invocation, row.id, machinery())
+      end)
+
+      assert [%{status: :succeeded, result: ^fixture}] = invocations(run)
+      assert Ash.read!(CredentialCheck, actor: nurse) == []
+    end
+
     test "a request outside a run is live, and a live run's calls run as before", %{nurse: nurse} do
       ScriptedModel.script!([{:tools, [record_call("call_a", "RN-1")]}])
       run = start!(nurse)
