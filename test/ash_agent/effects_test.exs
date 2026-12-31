@@ -458,14 +458,14 @@ defmodule AshAgent.EffectsTest do
                    end
     end
 
-    test "a read-only action never needs :fs or :tasks" do
+    test "a read-only action never needs :tasks" do
       error =
         assert_dsl_error %DslError{path: [:effects, :action, :archive]} do
           defmodule Elixir.AshAgent.EffectsTest.ReadOnlyNeed do
             use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
 
             effects do
-              action :archive, kind: :read, read_only?: true, needs: [:fs]
+              action :archive, kind: :read, read_only?: true, needs: [:tasks]
             end
 
             actions do
@@ -478,7 +478,29 @@ defmodule AshAgent.EffectsTest do
           end
         end
 
-      assert error.message =~ "read_only? and needs :fs"
+      assert error.message =~ "read_only? and needs :tasks"
+    end
+
+    test "a read-only action may need :fs — reading files is read-only" do
+      # accepted with this narrowing, 2026-12-31: an honest declaration of the
+      # files a read reads beats a silent gap
+      refute_dsl_errors do
+        defmodule Elixir.AshAgent.EffectsTest.ReadOnlyFs do
+          use Ash.Resource, domain: nil, extensions: [AshAgent.Effects]
+
+          effects do
+            action :snapshot, kind: :read, read_only?: true, needs: [:fs]
+          end
+
+          actions do
+            read :snapshot
+          end
+
+          attributes do
+            uuid_primary_key :id
+          end
+        end
+      end
     end
 
     test "a non-read-only action with needs compiles cleanly" do

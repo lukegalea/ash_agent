@@ -62,7 +62,10 @@ defmodule AshAgent.Effects.Verifiers.VerifyDeclarations do
   defp needs(%Effect{needs: []}), do: []
 
   defp needs(%Effect{needs: declared, read_only?: true} = effect) do
-    for need <- declared, need in [:fs, :tasks] do
+    # :fs is legal here — reading a file does not modify the environment, and
+    # refusing the honest declaration would leave the world unrecorded where it
+    # is most useful (accepted with this narrowing, 2026-12-31).
+    for need <- declared, need in [:tasks] do
       "declares #{inspect(effect.name)} read_only? and needs :#{need}"
     end
   end

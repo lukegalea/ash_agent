@@ -89,8 +89,8 @@ end
    default) and `:flag` pass the result.
 6. Spark reports these verifier errors as compile diagnostics, so build with `mix compile --warnings-as-errors` for
    them to fail the build.
-7. Declare `needs` from the closed set; a `read_only?` action never needs `:fs` or `:tasks`; `fails` names
-   exception modules. A non-live invocation of a target with an unmet need refuses `AshAgent.Provide.NotProvided`
+7. Declare `needs` from the closed set; a `read_only?` action never needs `:tasks` (`:fs` is legal —
+   reading files does not modify the environment); `fails` names exception modules. A non-live invocation of a target with an unmet need refuses `AshAgent.Provide.NotProvided`
    instead of touching the resource.
 8. Run a governed action under `AshAgent.Effects.Footprint.assert_within!/5` in its test, passing the host's own
    audit and lineage resources as `machinery:`. The invocation executor emits `[:ash_agent, :footprint, :undeclared]`
