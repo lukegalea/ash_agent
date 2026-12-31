@@ -263,7 +263,7 @@ defmodule AshAgent.Effects do
     * `reconcile_with` names a `:read` or generic action of the resource;
     * `edits` names Ash resources that have an action of each type listed, each resource once;
     * `preconditions` name arguments or accepted attributes of the action;
-    * `needs` come from the closed set, and a `read_only?` action never needs `:fs` or `:tasks`;
+    * `needs` come from the closed set, and a `read_only?` action never needs `:tasks` (`:fs` is legal — reading files does not modify the environment);
     * `fails` names modules that define `exception/1`.
 
   `AshAgent.Effects.Domain` checks, on a domain, that the actions it exposes as tools are declared.
