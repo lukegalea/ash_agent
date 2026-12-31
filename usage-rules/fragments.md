@@ -380,19 +380,24 @@ end
     A hold whose worker died is released by the run's next lease. Usage is known only after a call, so one call can
     use more than it held: that is recorded as spent, and the run waits on its budget at its next claim. Give the job
     runner alone `reserve` and `settle`; `extend` is for whoever may lift a run's budget (an operator, say).
+    Input a provider read from its cache, when the call's usage says the input count includes it, is not added to
+    `budget_spent`: `prompt_tokens_used` keeps the provider's total and `cached_prompt_tokens_used` records the cached
+    part. Hosts generate a migration for that column.
 12. A run started with `mode: :eval` (a suite case) or `:shadow` (a candidate beside live work) causes no effects.
     Name your run resource on the invocation resource (`run` in its `invocation` section) so each tool call takes the
     run's mode, read from the run row, never from the caller. Such a call never awaits an approval and is never
     claimed unless its target is a read that stays inside (`read_only?`, not `open_world?`); any other target is
     answered by `simulate` from the run's `fixtures` (`%{"Resource.Module.action" => result}`): `succeeded` with
-    `simulated: true`, or `failed` with `"no_fixture"`. `prohibited_effect`-style checks are then queries over the
+    `simulated: true`, or `failed` with `"no_fixture"` (a target that declares `needs` is checked for providers first:
+    effects.md). `prohibited_effect`-style checks are then queries over the
     run's invocations. `run_principal/3` is told the mode (`:mode` in its context), so you can run such a run as an
     evaluation principal whose grants exist only where evaluations run. Give the job runner alone `simulate`.
 
 13. A run records `tainted?` once a call that reaches outside (`open_world?`, or an effects snapshot that says
     nothing) has succeeded and answered it: the answer is content the host did not write. In-loop reads and writes
-    that stay inside never taint it. It is set once and never cleared, and nothing here enforces it: a host reports it
-    (an evaluation's injection lane) or admits on it. Hosts generate a migration for the column.
+    that stay inside never taint it. It is set once and never cleared. On its own it refuses nothing: an effect declared
+    `asks_when_tainted?` asks a person once it is set (effects.md), and a host may also report it (an evaluation's
+    injection lane) or admit on it. Hosts generate a migration for the column.
 14. `pause` holds a run that has not finished (`paused_at`) and `resume` lets it go on. Both are for a person acting as
     themselves. A paused run claims no step, whatever finds it (a job, the sweep, a wake-up, `recover`, `extend`). A
     step already claimed is finished and recorded, the run's tool calls are not held, and its deadline keeps running.
@@ -410,6 +415,9 @@ end
     `parked_at` with `blocked_on`, as `request_cancel` does. `reason` may be an `AshAgent.Run.Park` instead of a string
     (host-behaviours.md): the run then says what kind of help it needs in `park_kind` and on what in `park_evidence`.
     Show them as untrusted text; they grant nothing. Hosts generate a migration for the columns.
+    To tell someone, attach to the `[:ash_agent, :run, :park]` telemetry event (metadata `run_id`, `blocked_on`, `kind`,
+    `reason`, `parks` counted before this one, `max_parks`). It is emitted after the run is written, also when the park
+    failed the run instead (`"park_limit"`, `"park_in_child"`), so read the run's status.
 
 ### What you add on the resources
 

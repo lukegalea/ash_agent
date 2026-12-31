@@ -46,7 +46,11 @@ end
   actions that change the posture itself.
 - `asks_when_tainted?` (only with `approval: :none`) makes an effect ask a person (`:confirm`) when the run
   asking for it is `tainted?` — it has taken in a result from outside, which may be what asked for the call. An
-  untainted run is asked nothing.
+  untainted run is asked nothing, nor is a request outside a run, a run that is not live, or an in-loop read. The
+  escalated approval has no expiry.
+- `changes_access?` (not with `read_only?: true`) marks an action that changes who may do what. No mission's write
+  scope may name it, and a live governed call to it under a mission is rejected as `"outside_write_scope"`.
+- `migration?` (needs an `approval` other than `:none`) marks an action that changes a schema or moves data in bulk.
 - `intent` is `:inspect`, `:propose`, `:approve`, `:test` or `:execute`.
 - `reconcile_with` names a `:read` or generic action on the same resource that finds out whether an outside effect
   happened.
@@ -90,11 +94,37 @@ end
 6. Spark reports these verifier errors as compile diagnostics, so build with `mix compile --warnings-as-errors` for
    them to fail the build.
 7. Declare `needs` from the closed set; a `read_only?` action never needs `:tasks` (`:fs` is legal —
-   reading files does not modify the environment); `fails` names exception modules. A non-live invocation of a target with an unmet need refuses `AshAgent.Provide.NotProvided`
-   instead of touching the resource.
+   reading files does not modify the environment); `fails` names exception modules.
 8. Run a governed action under `AshAgent.Effects.Footprint.assert_within!/5` in its test, passing the host's own
    audit and lineage resources as `machinery:`. The invocation executor emits `[:ash_agent, :footprint, :undeclared]`
    (measurements `%{count: 1}`; metadata `target`, `resource`, `action_type`, never a value) for a write outside the
    footprint, and lets it go ahead. List the host's machinery resources once, in the `invocation` section's
    `footprint_machinery`. Writes made in another process, through a raw `Repo` call or by a database trigger are not
    seen.
+
+## Needs and the provide seam
+
+`AshAgent.Provide` puts a stand-in for a declared need in scope for the calling process:
+
+```elixir
+clock = AshAgent.Provide.Clock.Fixed.at(~U[2026-01-01 00:00:00Z])
+
+AshAgent.Provide.with(%{clock: clock}, fn ->
+  MyClinic.Credentialing.expiring_credentials()
+end)
+```
+
+1. The package swaps nothing in. An action uses a provider only if its code asks for it: read time with
+   `AshAgent.Provide.Clock.now/0` (the clock in scope, else `DateTime.utc_now/0`), and any other need with
+   `AshAgent.Provide.get/1` (`{:ok, provider}` or `:error`). Neither looks at the invocation's mode.
+2. A clock is a struct whose module implements `AshAgent.Provide.Clock` (`now/1`), a zero-arity function, or a module
+   with `now/0`. Every other provider is whatever term your code expects.
+3. `with/3` merges over an outer scope key by key, returns the function's result and restores the outer scope, also on
+   a raise. `context:` is `:eval` (the default) or `:scenario`, read with `context/0`; anything else raises.
+4. The scope belongs to one process. A process you spawn, an Oban job included, has none, so wrapping the start of a
+   run provides nothing to the jobs that carry it out.
+5. An invocation of a run that is not live, to a target that is not a read that stays inside, never runs its target; it
+   is answered from the run's fixtures. First, every need in the row's effects snapshot must have a provider in the
+   process that executes the row. An unmet one ends the row `failed` / `:denied` / `"not_provided"`, with the need named
+   in its `rejection_details`. No worker has a scope of its own, so there every such row ends that way unless the worker
+   opens one.
