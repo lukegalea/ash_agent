@@ -121,6 +121,7 @@ defmodule AshAgent.Run.ParkTest do
                failure_class: :permanent,
                error_code: "park_limit",
                blocked_on: nil,
+               blocked_reason: @reason,
                park_count: 3
              } = reload(run)
 
@@ -227,7 +228,7 @@ defmodule AshAgent.Run.ParkTest do
       assert {:ok, _} = resume(run, nurse)
       park_always()
       ExUnit.CaptureLog.capture_log(fn -> assert {:ok, :failed} = step(run) end)
-      assert %{error_code: "park_limit", park_count: 3} = reload(run)
+      assert %{error_code: "park_limit", park_count: 3, blocked_reason: @reason} = reload(run)
     end
 
     test "of a parked run is a person's act", %{nurse: nurse, run: run} do

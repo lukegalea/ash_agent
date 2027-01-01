@@ -10,6 +10,18 @@ defmodule AshAgent.Loop.Guards do
   The history is the state. Every count is recomputed from the messages on each call,
   so the guards keep no storage and give the same answer when a step is repeated.
 
+  ## A user turn starts the counts again
+
+  The identical-call, reading and rerun counts are read over what follows the last
+  `:user` message: the task, or the latest turn since. A person's note (`resume`,
+  `continue`, a `decide :repair`) is one, so a run carried on does not meet the count
+  it was stopped on before the model has read the note. So is a turn the run adds
+  itself (a repair request, a self-check, the report prompt); each of those is capped,
+  by `max_repairs` or to once a run.
+
+  The edits are read over the whole conversation: an edit not yet checked by a passing
+  test, or one that added print debugging, is still in the workspace after the turn.
+
   | guard | steer at | fail at | code |
   |---|---|---|---|
   | an identical tool call repeated since the last edit | 3 | 5 | `loop_repeat` |
@@ -39,7 +51,7 @@ defmodule AshAgent.Loop.Guards do
 
   ## What counts as a repeat
 
-  A repeat counts only since the last successful edit. An edit changes the
+  A repeat counts only since the last user turn and the last successful edit. An edit changes the
   workspace, so a call identical to one made before it (running the test that covers
   the edited file, reading the edited range) can return something new; only an
   identical call with no change in between cannot. A failed edit changes nothing and
@@ -68,15 +80,16 @@ defmodule AshAgent.Loop.Guards do
     classes = classes(opts)
     failed? = Keyword.get(opts, :failed?, &default_failed?/2)
     calls = calls(messages, classes, failed?)
+    turn_calls = messages |> since_user_turn() |> calls(classes, failed?)
     {repeat_steer, repeat_fail} = Keyword.get(opts, :repeat, {3, 5})
     {reads_steer, reads_fail} = Keyword.get(opts, :reads, {15, 40})
     {reruns_steer, reruns_fail} = Keyword.get(opts, :reruns, {2, 4})
 
     stats = %{
       tool_calls: length(calls),
-      max_repeat: max_repeat(calls),
-      reads_since_edit: reads_since_edit(calls),
-      failing_reruns: failing_reruns(calls),
+      max_repeat: max_repeat(turn_calls),
+      reads_since_edit: reads_since_edit(turn_calls),
+      failing_reruns: failing_reruns(turn_calls),
       unverified_edits: unverified_edits(calls),
       edits: Enum.count(calls, &(&1.class == :edit))
     }
@@ -105,6 +118,14 @@ defmodule AshAgent.Loop.Guards do
       test: @test ++ Keyword.get(extra, :test, []),
       read: @read ++ Keyword.get(extra, :read, [])
     }
+  end
+
+  # What follows the last user turn; the whole conversation when it has none.
+  defp since_user_turn(messages) do
+    messages
+    |> Enum.reverse()
+    |> Enum.take_while(&(not match?(%{role: :user}, &1)))
+    |> Enum.reverse()
   end
 
   defp calls(messages, classes, failed?) do

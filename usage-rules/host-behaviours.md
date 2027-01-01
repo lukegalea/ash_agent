@@ -95,7 +95,9 @@ of the resource that includes `AshAgent.Run`. Tool programs have their own, `Ash
    return them.
 3. `around_step/2` wraps a whole step: restore the run's correlation id and trace context there.
 4. `prepare_messages/2` answers before each model call: the messages to call with (`AshAgent.Loop.prepare_messages/2`
-   is a ready answer), a failure, or a park. Park a run a person could put right (`{:park, :needs_person, reason}`): it waits
+   is a ready answer), a failure, or a park. The guards of that answer count identical calls, reads and failing
+   reruns since the last `:user` message, so the note of a `resume` or a `continue` starts them again; a user message
+   your own callback adds before it calls them does the same. Park a run a person could put right (`{:park, :needs_person, reason}`): it waits
    on `:needs_person` with `reason` in `blocked_reason`, takes no step until a person calls `resume` (with a `note` that
    becomes its next user turn, or without), and its time parked does not count against its deadline. Past the `run`
    section's `max_parks` a park fails the run with `"park_limit"`; a child run fails with `"park_in_child"`. A sweep of

@@ -67,6 +67,22 @@ defmodule AshAgent.Run.ParkPayloadTest do
     assert length(String.codepoints(detail)) == 2_000
   end
 
+  test "cuts a detail that is too long on a word boundary" do
+    words = String.duplicate("licence ", 300)
+    assert {:ok, %{detail: detail}} = Park.new(%{@valid | detail: words})
+    assert detail == String.trim_trailing(String.duplicate("licence ", 250))
+
+    # A word that ends on the limit is kept whole.
+    exact = String.duplicate("a", 1_996) <> " end more"
+    assert {:ok, %{detail: detail}} = Park.new(%{@valid | detail: exact})
+    assert String.ends_with?(detail, " end")
+
+    # One long token near the start: cut mid-word rather than lose most of the text.
+    token = "see " <> String.duplicate("x", 3_000)
+    assert {:ok, %{detail: detail}} = Park.new(%{@valid | detail: token})
+    assert String.length(detail) == 2_000
+  end
+
   test "keeps what a text column can hold: a NUL is shown, a bad byte replaced" do
     assert {:ok, park} = Park.new(%{kind: :other, detail: "a\0b\xFFc", evidence: ["x\0"]})
     assert park.detail == "a\\u0000b\uFFFDc"

@@ -595,7 +595,9 @@ defmodule AshAgent.Run.Stepper do
             "#{blocked_on} (#{reason})"
         )
 
-        fail(run, :permanent, "park_limit", opts)
+        # The run keeps what it kept meeting.
+        input = %{outcome: :failed, failure_class: :permanent, error_code: "park_limit"}
+        record(run, Map.put(input, :blocked_reason, reason), opts)
 
       true ->
         Logger.info("agent run #{run.id}: parked for a person: #{blocked_on} (#{reason})")

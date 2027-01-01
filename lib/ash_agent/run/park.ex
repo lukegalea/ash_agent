@@ -17,7 +17,7 @@ defmodule AshAgent.Run.Park do
   | Field | Content |
   |---|---|
   | `kind` | what sort of help it needs, one of `kinds/0`. Required |
-  | `detail` | what is wrong, for a person to read. Required, not blank; what is past 2,000 characters is cut |
+  | `detail` | what is wrong, for a person to read. Required, not blank; what is past 2,000 characters is cut, on a word boundary |
   | `evidence` | references to what it rests on (a tool call, a file), at most 20 of at most 500 characters |
 
   The run keeps them in `park_kind`, `blocked_reason` and `park_evidence` until the park is
@@ -55,6 +55,8 @@ defmodule AshAgent.Run.Park do
   ]
 
   @max_detail 2_000
+  # The most a cut gives up to end on a whole word.
+  @max_word 200
 
   typed_struct do
     field :kind, :atom, allow_nil?: false, constraints: [one_of: @kinds]
@@ -93,9 +95,28 @@ defmodule AshAgent.Run.Park do
 
   @doc false
   # The text of a park as its run's `blocked_reason` holds it. Counted in codepoints, the
-  # larger of the two ways a host may have Ash count (`:default_string_length_count`).
+  # larger of the two ways a host may have Ash count (`:default_string_length_count`), and
+  # cut after a whole word when one ends near enough to the limit.
   @spec clip(String.t()) :: String.t()
-  def clip(text), do: text |> String.codepoints() |> Enum.take(@max_detail) |> Enum.join()
+  def clip(text) do
+    case text |> String.codepoints() |> Enum.split(@max_detail) do
+      {_all, []} -> text
+      {kept, [next | _]} -> whole_words(Enum.join(kept), next)
+    end
+  end
+
+  defp whole_words(kept, next) do
+    words =
+      if String.match?(next, ~r/\A\s/u),
+        do: kept,
+        else: String.replace(kept, ~r/(?<=\s)\S+\z/u, "")
+
+    words = String.trim_trailing(words)
+
+    if words != "" and length(String.codepoints(words)) >= @max_detail - @max_word,
+      do: words,
+      else: kept
+  end
 
   @doc false
   # Command output need not be text a column can hold.

@@ -33,7 +33,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
   `outcome` moves the run: `:running` (it carries on: only messages are appended, and
   `lease_for` renews the lease under the same epoch),
   `:queued`, `:waiting` (on `blocked_on`), `:completed` (with `output`) or `:failed`
-  (with `failure_class` and `error_code`). The counters add up what the step did. A step
+  (with `failure_class` and `error_code`, and with `blocked_reason` when it failed rather
+  than park once more). The counters add up what the step did. A step
   that parks the run (`parks`) waits on a park reason with `blocked_reason`, `park_kind` and
   `park_evidence`, and records when in `parked_at`.
   """
@@ -104,6 +105,7 @@ defmodule AshAgent.Run.Changes.RecordStep do
     do: %{
       failure_class: Ash.Changeset.get_argument(changeset, :failure_class) || :permanent,
       error_code: Ash.Changeset.get_argument(changeset, :error_code),
+      blocked_reason: Ash.Changeset.get_argument(changeset, :blocked_reason),
       lease_expires_at: nil
     }
 

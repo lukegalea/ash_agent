@@ -163,7 +163,8 @@ defmodule AshAgent.Run do
       `deadline_at` on by it.
     * A run that comes back to the same place parks again. Past the `run` section's
       `max_parks` (3 unless the host sets it) a park fails the run as `:permanent` with
-      `"park_limit"`. A run started by another run (`AshAgent.Delegation`) is not parked: it
+      `"park_limit"` and keeps the reason in `blocked_reason`. A run started by another run
+      (`AshAgent.Delegation`) is not parked: it
       fails as `:permanent` with `"park_in_child"`, and the run that started it reads that.
     * `person_held/0` lists what a person, and only a person, takes a run off (`:review` and the
       park reasons), so a host's own sweep that fails waiting runs past their deadline can leave
@@ -482,7 +483,11 @@ defmodule AshAgent.Run do
       argument :blocked_on, :atom, constraints: [one_of: @blocked_on]
 
       argument :blocked_reason, :string do
-        description "With `blocked_on` a park reason: why the host parked the run."
+        description """
+        With `blocked_on` a park reason: why the host parked the run. With `outcome`
+        `:failed`: why it would have parked once more.
+        """
+
         constraints max_length: 2_000
         sensitive? true
       end
@@ -878,7 +883,11 @@ defmodule AshAgent.Run do
       public? true
       sensitive? true
       constraints max_length: 2_000
-      description "Why its host parked a run that waits on a park reason (`park_reasons/0`)."
+
+      description """
+      Why its host parked a run that waits on a park reason (`park_reasons/0`), or would
+      have parked one that failed as `"park_limit"`.
+      """
     end
 
     attribute :park_kind, :atom do
