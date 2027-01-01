@@ -409,7 +409,9 @@ end
     it spent parked. `resume` takes an optional `note`, appended as the next user turn as `decide :repair` appends a
     reviewer's; a note is refused on a `running` run, on one waiting on its tool calls, and on one waiting on `:review`
     (send a reviewer's note through `decide :repair`). A resume read before a later park is refused as stale. The `run`
-    section's `max_parks` (default 3) caps parks: past it the run fails as `:permanent`, `"park_limit"`. A sweep of your
+    section's `max_parks` (default 3) caps parks: past it the run fails as `:permanent`, `"park_limit"`, and keeps
+    that park's reason in `blocked_reason` (`blocked_on` is nil), so read `blocked_on`, not `blocked_reason`, to tell
+    a parked run. A sweep of your
     own that fails waiting runs past their deadline must leave alone `AshAgent.Run.person_held/0` (`:review`,
     `:needs_person`); one that ends a parked run clears `blocked_reason`, `park_kind`, `park_evidence` and
     `parked_at` with `blocked_on`, as `request_cancel` does. `reason` may be an `AshAgent.Run.Park` instead of a string

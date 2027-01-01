@@ -190,4 +190,44 @@ defmodule AshAgent.Loop.GuardsTest do
     assert %{notes: [], fail: nil} = Guards.evaluate(:nope)
     assert %{fail: nil} = Guards.evaluate([%{role: :assistant, tool_calls: [:junk, %{}]}, 1, nil])
   end
+
+  describe "a user turn" do
+    @note %{role: :user, content: "the register is fixed: try again"}
+
+    test "starts the repeat, rerun and reading counts again" do
+      repeats = history(for _ <- 1..5, do: {"read_file", %{"path" => "a"}, @ok})
+      reruns = history(for _ <- 1..4, do: {"test", %{"target" => "t"}, @red})
+      reads = history(for i <- 1..40, do: {"read", %{"path" => "f#{i}"}, @ok})
+
+      for {messages, code} <- [
+            {repeats, "loop_repeat"},
+            {reruns, "rerun_failing"},
+            {reads, "no_progress_reading"}
+          ] do
+        assert {^code, _reason} = Guards.evaluate(messages).fail
+
+        verdict = Guards.evaluate(messages ++ [@note])
+        assert verdict.fail == nil
+        assert %{max_repeat: 0, reads_since_edit: 0, failing_reruns: 0} = verdict.stats
+        assert verdict.stats.tool_calls == Guards.evaluate(messages).stats.tool_calls
+      end
+    end
+
+    test "is counted from: what follows it trips the guards as before" do
+      five = history(for _ <- 1..5, do: {"read_file", %{"path" => "a"}, @ok})
+      task = %{role: :user, content: "do x"}
+
+      assert {"loop_repeat", _reason} = Guards.evaluate([task | five]).fail
+      assert {"loop_repeat", _reason} = Guards.evaluate(five ++ [@note] ++ five).fail
+    end
+
+    test "leaves what the workspace still holds: unchecked edits and debug prints" do
+      edit = {"edit", %{"path" => "lib/a.ex", "new_text" => "IO.inspect(x)"}, @ok}
+      verdict = Guards.evaluate(history([edit]) ++ [@note])
+
+      assert %{unverified_edits: 1, edits: 1} = verdict.stats
+      assert Enum.any?(verdict.notes, &(&1 =~ "print debugging"))
+      assert Enum.any?(verdict.notes, &(&1 =~ "not yet checked"))
+    end
+  end
 end

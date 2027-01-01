@@ -22,7 +22,7 @@ defmodule AshAgent.Run.PrepareMessagesTest do
 
     CheckReader |> Domain.register_agent!() |> Domain.publish_agent_version!()
     run = Domain.start_run!(@agent, "SYNTHETIC: check RN-1", actor: nurse)
-    %{run: run}
+    %{run: run, nurse: nurse}
   end
 
   defp step(run), do: Stepper.step(Run, run.id, actor: %{id: "machinery"})
@@ -121,6 +121,56 @@ defmodule AshAgent.Run.PrepareMessagesTest do
     Application.delete_env(:ash_agent, :test_prepare)
     assert {:ok, _outcome} = step(run)
     assert length(ScriptedModel.requests()) == 1
+  end
+
+  # Five identical reads in one turn: the guards fail the step after it.
+  defp loops! do
+    calls = for n <- 1..5, do: {"call_#{n}", "credential_check_read", %{}}
+    ScriptedModel.script!([{:tools, calls}])
+  end
+
+  @note "SYNTHETIC: the register is fixed; read it once and answer."
+
+  test "a run a loop guard failed is continued with a note the model gets to read", %{
+    run: run,
+    nurse: nurse
+  } do
+    prepare(fn _run, messages -> AshAgent.Loop.prepare_messages(messages) end)
+    loops!()
+
+    assert {:ok, :queued} = step(run)
+    assert {:ok, :failed} = step(run)
+    assert %{error_code: "loop_repeat"} = reload(run)
+
+    continuation = Domain.continue_run!(run.id, @note, actor: nurse)
+    ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+    assert {:ok, :completed} = step(continuation)
+    assert [_request] = ScriptedModel.requests()
+  end
+
+  test "a run parked on a loop guard and resumed with a note reaches the model", %{
+    run: run,
+    nurse: nurse
+  } do
+    prepare(fn _run, messages ->
+      case AshAgent.Loop.prepare_messages(messages) do
+        {:fail, :permanent, code, _reason} -> {:park, :needs_person, code}
+        ok -> ok
+      end
+    end)
+
+    loops!()
+
+    assert {:ok, :queued} = step(run)
+    assert {:ok, :waiting} = step(run)
+    assert %{blocked_reason: "loop_repeat"} = reload(run)
+
+    assert {:ok, _} = Domain.resume_run(reload(run), %{note: @note}, actor: nurse)
+    ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+    assert {:ok, :completed} = step(run)
+    assert [_request] = ScriptedModel.requests()
   end
 
   test "AshAgent.Loop.prepare_messages/2 is a ready callback answer", %{run: run} do
