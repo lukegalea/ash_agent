@@ -93,7 +93,11 @@ defmodule AshAgent.Delegation.GrantTest do
             {"seconds", 400}
           ] do
         assert {:ok, %{^meter => ^most}} = carve(run(), %{meter => most})
-        message = "at most #{most} #{meter} can be given, not #{most + 1}"
+
+        message =
+          "at most #{most} #{meter} can be given, not #{most + 1}: " <>
+            "call again with less, or leave #{meter} out to give the most"
+
         assert carve(run(), %{meter => most + 1}) == {:error, message}
       end
     end
@@ -104,10 +108,14 @@ defmodule AshAgent.Delegation.GrantTest do
       assert {:ok, %{"tokens" => 400}} = carve(tokens, fits)
 
       assert carve(tokens, %{fits | "output_tokens" => 151}) ==
-               {:error, "at most 400 tokens in all can be given, not 401"}
+               {:error,
+                "at most 400 tokens in all can be given, not 401: " <>
+                  "call again with less, or with only one of the two"}
 
       assert carve(tokens, fits, %{"token_budget" => 399}) ==
-               {:error, "that agent may use at most 399 tokens in all, not 400"}
+               {:error,
+                "that agent may use at most 399 tokens in all, not 400: " <>
+                  "call again with less, or with only one of the two"}
 
       # One left out takes what is left to it, within the one budget.
       assert {:ok, %{"prompt_tokens" => 400, "output_tokens" => 200, "tokens" => 400}} =
@@ -121,7 +129,9 @@ defmodule AshAgent.Delegation.GrantTest do
                carve(run(), %{}, child)
 
       assert carve(run(), %{"tool_calls" => 3}, child) ==
-               {:error, "that agent may use at most 2 tool_calls, not 3"}
+               {:error,
+                "that agent may use at most 2 tool_calls, not 3: " <>
+                  "call again with less, or leave tool_calls out to give the most"}
     end
 
     test "a run with no limit on a meter, or too little of it, shares nothing" do
