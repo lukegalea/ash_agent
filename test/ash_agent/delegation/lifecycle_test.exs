@@ -209,7 +209,11 @@ defmodule AshAgent.Delegation.LifecycleTest do
 
       assert call.rejection_details == %{
                "errors" => [
-                 %{"message" => "at most 3980 prompt_tokens can be given, not 3981"}
+                 %{
+                   "message" =>
+                     "at most 3980 prompt_tokens can be given, not 3981: " <>
+                       "call again with less, or leave prompt_tokens out to give the most"
+                 }
                ]
              }
 

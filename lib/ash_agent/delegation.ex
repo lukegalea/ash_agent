@@ -162,22 +162,22 @@ defmodule AshAgent.Delegation do
       end
 
       argument :prompt_tokens, :integer do
-        description "Prompt tokens it may use. The most you can give when left out."
+        description "Prompt tokens it may use. Leave it out to give the most you can: at most 40% of what you have free. More is refused."
         constraints min: 1
       end
 
       argument :output_tokens, :integer do
-        description "Output tokens it may use. The most you can give when left out."
+        description "Output tokens it may use. Leave it out to give the most you can: at most 40% of what you have free. More is refused."
         constraints min: 1
       end
 
       argument :tool_calls, :integer do
-        description "Tool calls it may make. The most you can give when left out."
+        description "Tool calls it may make. Leave it out to give the most you can: at most 40% of what you have free. More is refused."
         constraints min: 1
       end
 
       argument :seconds, :integer do
-        description "Seconds it has. The most you can give when left out."
+        description "Seconds it has. Leave it out to give the most you can: at most 40% of what you have free. More is refused."
         constraints min: 1
       end
 

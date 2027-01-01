@@ -14,6 +14,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Nothing has been released yet.
 
+- `delegate` tells the model its limits: each amount's description says the most is 40% of what is free and to leave it out to give that, and a refusal for asking too much says to call again with less or leave it out. The descriptions are in the tool's schema, so the digest of a `delegate` target changes: an agent version that holds it must be published again.
 - The usage rules say how to declare and run a tool program (a new `programs` sub-rule) and how the provide seam works, and are brought up to date on `changes_access?`, `migration?`, `asks_when_tainted?`, cached prompt tokens and the park telemetry.
 - A call that is not live to a target whose declared need nothing provides now ends `failed` / `:denied` / `"not_provided"`, as documented. The refusal could not be saved (its details were text where the attribute is a map), so executing the row returned an error and left it `ready`. The details are `%{"errors" => [%{"message" => _}]}`, as every other refusal's.
 - A tool program with a map whose result nothing reads no longer fails with `MissingResultError`. Reactor's async executor drops the result of a step nothing depends on, and a map needs its own to go on to its next batch. The program's return now waits for such a map; every other program compiles as it did.

@@ -144,12 +144,23 @@ defmodule AshAgent.Delegation.Grant do
     most = least(cap, own)
 
     cond do
-      is_nil(asked) -> {:ok, most}
-      asked > cap -> {:error, "at most #{cap} #{meter} can be given, not #{asked}"}
-      asked > most -> {:error, "that agent may use at most #{most} #{meter}, not #{asked}"}
-      true -> {:ok, asked}
+      is_nil(asked) ->
+        {:ok, most}
+
+      asked > cap ->
+        {:error, "at most #{cap} #{meter} can be given, not #{asked}#{retry(meter)}"}
+
+      asked > most ->
+        {:error, "that agent may use at most #{most} #{meter}, not #{asked}#{retry(meter)}"}
+
+      true ->
+        {:ok, asked}
     end
   end
+
+  # The refusal is the tool result a model reads, so it says how to call again.
+  defp retry("tokens in all"), do: ": call again with less, or with only one of the two"
+  defp retry(meter), do: ": call again with less, or leave #{meter} out to give the most"
 
   defp cap_of(run, limits, meter),
     do: cap(limit(run, limits, meter), own(run, meter) + spent(run, meter), held(run, meter))

@@ -496,7 +496,8 @@ end
    `rejection_details`.
 2. One level. A child delegates again only when its published version holds nothing but `delegate` and in-loop reads,
    and then only to a child that reads.
-3. A grant is at most 40% of what is free of each meter, and the parent keeps at least 40% of what is unspent. A run
+3. A grant is at most 40% of what is free of each meter, and the parent keeps at least 40% of what is unspent. An
+   amount left out is the most that can be given, so an agent's instructions should say to leave them out. A run
    with no limit on a meter cannot delegate. `extend` refuses a child.
 4. `budget_spent` of a run includes its children; `prompt_tokens_used`, `output_tokens_used` and `tool_call_count` are
    its own. Neither `budget_spent` nor the `prompt_tokens` meter counts what a provider read from its cache
