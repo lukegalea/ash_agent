@@ -148,7 +148,7 @@ defmodule AshAgent.Invocation.Executor do
 
     :telemetry.span([:ash_agent, :invocation, :execute], metadata, fn ->
       result = run_claimed(claimed, opts)
-      {result, Map.put(metadata, :result, result)}
+      {result, Map.put(metadata, :result, AshAgent.Sealed.result(result, claimed.__struct__))}
     end)
   end
 
@@ -292,7 +292,7 @@ defmodule AshAgent.Invocation.Executor do
 
       outcome =
         try do
-          watched(claimed, target, fn -> run_outside(target, args, target_opts) end)
+          watched(claimed, target, fn -> run_outside(claimed, target, args, target_opts) end)
         after
           LeaseRenewal.stop(renewal)
         end
@@ -345,13 +345,13 @@ defmodule AshAgent.Invocation.Executor do
   # An outside target that raises is recorded like an error once it started: its effect
   # may have happened, and a raise left alone would leave the row to its lease and run
   # it again at every expiry.
-  defp run_outside(target, args, target_opts) do
+  defp run_outside(claimed, target, args, target_opts) do
     Target.run(target, args, target_opts)
   rescue
     error ->
       Logger.error(
         "invocation target #{Target.name(target.resource, target.action.name)} raised: " <>
-          Exception.format(:error, error, __STACKTRACE__)
+          AshAgent.Sealed.error(error, claimed.__struct__, __STACKTRACE__)
       )
 
       {:error, :raised}

@@ -19,6 +19,8 @@ defmodule AshAgent.Test.Domain do
     end
 
     tool(:delegate, AshAgent.Test.Delegating.Run, :delegate)
+    tool(:delegate_sealed, AshAgent.Test.Sealed.Run, :delegate)
+    tool(:delegate_readings, AshAgent.Test.Readings.Run, :delegate)
     tool(:delegate_reviewed, AshAgent.Test.Delegating.ReviewedRun, :delegate)
   end
 
@@ -142,6 +144,12 @@ defmodule AshAgent.Test.Domain do
       define :start_reviewed_run, action: :start, args: [:agent, :input]
     end
 
+    resource AshAgent.Test.Sealed.Run do
+      define :start_sealed_run, action: :start, args: [:agent, :input]
+    end
+
+    resource AshAgent.Test.Sealed.Step
+    resource AshAgent.Test.Sealed.Invocation
     resource AshAgent.Test.Delegating.Step
     resource AshAgent.Test.Readings.Run
     resource AshAgent.Test.Readings.Step

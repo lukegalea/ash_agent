@@ -14,22 +14,55 @@ defmodule AshAgent.Run.Journal do
   require Ash.Query
 
   alias AshAgent.Run.Info
+  alias AshAgent.Sealed
   alias AshAi.Transcript
   alias ReqLLM.Context
 
   @doc "The steps of `run`, in order, with their parts readable."
   @spec steps(Ash.Resource.record(), keyword()) ::
           {:ok, [Ash.Resource.record()]} | {:error, term()}
-  def steps(run, opts) do
-    step = Info.step(run.__struct__)
-    read_opts = [tenant: opts[:tenant], authorize?: false]
+  def steps(run, opts), do: read_steps(run, tenant: opts[:tenant], authorize?: false)
 
-    step
+  @doc """
+  The steps of `run` as `steps/2` reads them, for a person: `opts` names the actor they are
+  read as. `:forbidden` when that actor cannot read all of them, in every field, as many as the
+  run counts in its `step_seq`: a journal is never answered for in part.
+  """
+  @spec steps_as(Ash.Resource.record(), keyword()) ::
+          {:ok, [Ash.Resource.record()]} | :forbidden | {:error, term()}
+  def steps_as(run, opts) do
+    case read_steps(run, opts) do
+      {:ok, steps} ->
+        # A policy that hides a step leaves it out of the read, without a word.
+        if length(steps) == run.step_seq and not Enum.any?(steps, &hidden?/1),
+          do: {:ok, steps},
+          else: :forbidden
+
+      {:error, %Ash.Error.Forbidden{}} ->
+        :forbidden
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  @copied [:seq, :role, :parts, :tool_calls, :prompt_fingerprint]
+
+  defp hidden?(step), do: Enum.any?(@copied, &match?(%Ash.ForbiddenField{}, Map.get(step, &1)))
+
+  defp steps_query(run) do
+    run.__struct__
+    |> Info.step()
     |> Ash.Query.filter(run_id == ^run.id)
+  end
+
+  defp read_steps(run, read_opts) do
+    run
+    |> steps_query()
     |> Ash.Query.sort(seq: :asc)
     |> Ash.read(read_opts)
     |> case do
-      {:ok, steps} -> readable(steps, step, :parts, read_opts)
+      {:ok, steps} -> Sealed.open(steps, Info.step(run.__struct__), [:parts], read_opts)
       {:error, error} -> {:error, error}
     end
   end
@@ -94,7 +127,8 @@ defmodule AshAgent.Run.Journal do
 
   @doc """
   `field` of `record`, readable: a host that seals it at rest turns the attribute into
-  a calculation that opens it, which is loaded here.
+  a calculation that opens it, which is loaded here: for the machinery, unless `opts` names
+  an `actor` and `authorize?`. What that actor may not see is then an `Ash.ForbiddenField`.
   """
   @spec value(Ash.Resource.record(), atom(), keyword()) :: term()
   def value(record, field, opts) do
@@ -102,14 +136,11 @@ defmodule AshAgent.Run.Journal do
       Map.get(record, field)
     else
       record
-      |> Ash.load!([field], tenant: opts[:tenant], authorize?: false)
+      |> Ash.load!(
+        [field],
+        Keyword.merge([authorize?: false], Keyword.take(opts, [:tenant, :actor, :authorize?]))
+      )
       |> Map.get(field)
     end
-  end
-
-  defp readable(records, resource, field, opts) do
-    if Ash.Resource.Info.attribute(resource, field),
-      do: {:ok, records},
-      else: Ash.load(records, [field], opts)
   end
 end

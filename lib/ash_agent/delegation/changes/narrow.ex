@@ -97,7 +97,7 @@ defmodule AshAgent.Delegation.Changes.Narrow do
   # `start` refused a declared variable with no value; a value for one that is not declared is
   # a mistake the model should hear about, not a column nobody reads.
   defp variables(changeset, version) do
-    given = Map.keys(Ash.Changeset.get_attribute(changeset, :variables) || %{})
+    given = Map.keys(changeset.context.ash_agent_variables.())
 
     case Enum.map(given, &to_string/1) -- Definition.variables(version.instructions) do
       [] ->

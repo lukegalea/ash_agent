@@ -226,7 +226,9 @@ defmodule AshAgent.Run do
   mission's envelope like any start. A run still under way is refused (one waiting on review is
   decided with `decide`, a paused or parked one resumed), as is a cancelled one and one another run
   started (`AshAgent.Delegation`: continue the run that started it). Who may continue which run
-  is the host's policy; the run continued is read as the actor.
+  is the host's policy; the run continued is read as the actor, and so is everything copied
+  from it, the report of a run it delegated to included: a person who may not read one of its
+  steps is refused.
 
   ## Accepting a run that completed
 
@@ -238,14 +240,19 @@ defmodule AshAgent.Run do
 
   `digest` names what the person read: the host computes it, over the change the run made, and
   compares `accepted_digest` with the digest of what it is about to use. It is required, and the
-  package does not interpret it. The run records `accepted_digest`, `accepted_by` (the person's
-  principal, with string keys) and `accepted_at`, together or not at all. There is only one
-  decision to record, so a run with an `accepted_at` is accepted and one without is not.
+  package does not interpret it: it has no account of its own of what the person read, so it
+  stores the digest the caller sends and compares it with nothing. An `accepted_digest` is the
+  caller's word until the host compares it. Compute it on the server, from what was shown, and
+  never take one a browser or a client sent. The run records `accepted_digest`, `accepted_by` (the
+  person's principal, with string keys) and `accepted_at`, together or not at all. There is only
+  one decision to record, so a run with an `accepted_at` is accepted and one without is not.
 
     * Only a person acting as themselves accepts (`AshAgent.Mission.Person`), as for `decide`.
       Who may is the host's policy.
     * Only a `completed` run is accepted. One waiting on `:review` is decided with `decide`
       first. `decide :accept` completes a run and is not this record: it names no digest.
+    * A run whose `input`, steps or `output` can no longer be read, because the host sealed
+      them and their key is gone, is refused: nobody can have read what they accept.
     * It is recorded once. A second acceptance is refused, of the same digest or another, by the
       same person or another, and so is the later of two at once; no action changes or clears
       it. A caller that may ask twice reads `accepted_digest` first. Work that changed since is
@@ -287,8 +294,11 @@ defmodule AshAgent.Run do
   ## What the fragment does not declare
 
   Tenancy, ownership, policies, triggers, relationships to host resources, encryption
-  and the `postgres` block. `input`, `output` and `variables` are marked `sensitive?`; a host that
-  encrypts content at rest seals them.
+  and the `postgres` block. `input`, `output`, `variables`, `blocked_reason` and `park_evidence`
+  are marked `sensitive?`; a host that encrypts content at rest seals them, and may seal
+  `verdict`, which holds the reasons of the checks and a person's note and so may quote the
+  answer. The package reads and writes each of the six through `AshAgent.Sealed`. Any other
+  attribute of the fragment must stay as it is.
   """
 
   use Spark.Dsl.Fragment,
@@ -674,9 +684,8 @@ defmodule AshAgent.Run do
       change transition_state(:cancelled)
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
       change set_attribute(:blocked_on, nil)
-      change set_attribute(:blocked_reason, nil)
+      change {AshAgent.Run.Changes.Clear, fields: [:blocked_reason, :park_evidence]}
       change set_attribute(:park_kind, nil)
-      change set_attribute(:park_evidence, nil)
       change set_attribute(:parked_at, nil)
       # Its lease stays: the worker that holds it may be in a model call, which nobody has
       # counted yet (`AshAgent.Mission.Account`). `settle` ends it.

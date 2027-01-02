@@ -106,16 +106,18 @@ defmodule AshAgent.Mission.Verdict do
 
   @doc """
   Emits the verdict event for `run`, just recorded under a verdict, from `source`
-  (`:done_condition` or `:decision`).
+  (`:done_condition` or `:decision`). `verdict` is what was recorded, for a caller whose host
+  seals the run's; without it the run's own is read.
   """
-  @spec emit(struct(), :done_condition | :decision) :: :ok
-  def emit(run, source) when source in [:done_condition, :decision] do
-    condition = recorded_condition(run.verdict)
+  @spec emit(struct(), :done_condition | :decision, map() | nil) :: :ok
+  def emit(run, source, verdict \\ nil) when source in [:done_condition, :decision] do
+    verdict = verdict || run.verdict
+    condition = recorded_condition(verdict)
 
     :telemetry.execute(@event, %{system_time: System.system_time()}, %{
       run_id: run.id,
       mission_id: run.mission_id,
-      verdict: normal(recorded_verdict(run.verdict)),
+      verdict: normal(recorded_verdict(verdict)),
       outcome: run.status,
       source: source,
       done_condition: condition["name"],

@@ -112,7 +112,7 @@ defmodule AshAgent.Loop do
       # message, which can quote the conversation.
       Logger.error(
         "ash_agent loop: prepare failed, run stopped: #{inspect(error.__struct__)}\n" <>
-          Exception.format_stacktrace(__STACKTRACE__)
+          AshAgent.Sealed.stack(__STACKTRACE__)
       )
 
       %{

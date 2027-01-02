@@ -86,6 +86,9 @@ defmodule AshAgent.MixProject do
       {:boxic_feel, "~> 0.2"},
       # The test host's data layer. A consuming application brings its own.
       {:ash_postgres, "~> 2.14", only: [:dev, :test]},
+      # A test host that encrypts what it stores (`AshAgent.Test.Sealed.Run`). The package
+      # reaches it by name only, on a host that has it.
+      {:ash_cloak, "~> 0.5", only: :test},
       # The SAT solver Ash's policy authorizer needs, for the test host's policies.
       {:simple_sat, "~> 0.1", only: :test},
       # Spark.Formatter, the formatter plugin, needs it.

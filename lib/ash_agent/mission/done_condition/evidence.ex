@@ -6,13 +6,14 @@ defmodule AshAgent.Mission.DoneCondition.Evidence do
   The default evidence of a run under a mission: the run, its steps and its invocations,
   read from the host's resources and given to `AshAcceptance.AgentRun.Records.from_records/4`
   (reached by name at run time; this package does not depend on it), with the run read as
-  completed and the cast answer as its answer. What the rows do not hold (code checks, the
+  completed and the cast answer as its answer. What the host seals is opened. What the rows do not hold (code checks, the
   files changed, the tree) comes from the done-condition's `evidence_opts/3`.
   """
 
   require Ash.Query
 
-  alias AshAgent.Run.Info
+  alias AshAgent.Run.{Info, Journal}
+  alias AshAgent.Sealed
 
   @records AshAcceptance.AgentRun.Records
 
@@ -26,24 +27,23 @@ defmodule AshAgent.Mission.DoneCondition.Evidence do
       resource = run.__struct__
       read = [tenant: opts[:tenant], authorize?: false]
 
-      steps =
-        resource
-        |> Info.step()
-        |> Ash.Query.filter(run_id == ^run.id)
-        |> Ash.read!(read)
-
-      invocations =
-        resource
-        |> Info.invocation()
-        |> Ash.Query.filter(run_id == ^run.id)
-        |> Ash.read!(read)
+      steps = rows!(Info.step(resource), run, [:parts], read)
+      calls = [:args, :result, :rejection_details]
+      invocations = rows!(Info.invocation(resource), run, calls, read)
 
       extra = module.evidence_opts(run, mission, opts)
       answer = (output || %{})["value"]
 
       # Reached by name at run time: this package does not depend on it.
       args = [
-        %{Map.from_struct(run) | status: :completed, output: output},
+        run
+        |> Map.from_struct()
+        |> Map.merge(%{
+          status: :completed,
+          output: output,
+          input: Journal.value(run, :input, read),
+          variables: Journal.value(run, :variables, read)
+        }),
         steps,
         invocations,
         Keyword.merge([answer: answer], extra)
@@ -53,5 +53,11 @@ defmodule AshAgent.Mission.DoneCondition.Evidence do
     else
       {:error, "#{inspect(records)} is not loaded"}
     end
+  end
+
+  defp rows!(resource, run, content, read) do
+    rows = resource |> Ash.Query.filter(run_id == ^run.id) |> Ash.read!(read)
+    {:ok, rows} = Sealed.open(rows, resource, content, read)
+    rows
   end
 end

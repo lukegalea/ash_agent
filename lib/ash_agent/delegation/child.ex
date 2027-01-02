@@ -17,6 +17,9 @@ defmodule AshAgent.Delegation.Child do
   @none_left "you have no tool calls left: answer with what you have"
   @final [:completed, :failed, :cancelled]
 
+  # What an envelope (`AshAgent.Delegation.Report.envelope/2`) says of a child, its output aside.
+  @told [:status, :failure_class, :error_code, :agent_key, :delegation, :tainted?]
+
   @doc "Whether `resource` includes the `AshAgent.Delegation` fragment."
   @spec adopted?(Ash.Resource.t() | Spark.Dsl.t()) :: boolean()
   def adopted?(resource), do: AshAgent.Delegation.Dsl in Spark.extensions(resource)
@@ -211,6 +214,28 @@ defmodule AshAgent.Delegation.Child do
         nil -> nil
         child -> {envelope(row, child, opts), child.tainted?}
       end
+    end
+  end
+
+  @doc """
+  Whether the actor of `opts` may read the child the `delegate` call `row` of `run` started, and
+  all of it that `outcome/3` tells: its status, its budget and its output. True when it
+  started none.
+  """
+  @spec seen?(Ash.Resource.record(), Ash.Resource.record(), keyword()) :: boolean()
+  def seen?(%resource{}, row, opts) do
+    with true <- adopted?(resource) and row.target == target(resource),
+         %{id: id} <- find(resource, row.id, tenant: opts[:tenant]) do
+      case Ash.get(resource, id, Keyword.put(opts, :not_found_error?, false)) do
+        {:ok, %{} = child} ->
+          told = [Journal.value(child, :output, opts) | Enum.map(@told, &Map.get(child, &1))]
+          not Enum.any?(told, &match?(%Ash.ForbiddenField{}, &1))
+
+        _hidden ->
+          false
+      end
+    else
+      _no_child -> true
     end
   end
 

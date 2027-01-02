@@ -91,6 +91,7 @@ defmodule AshAgent.Run.Stepper do
   alias AshAgent.Invocation.Failure
   alias AshAgent.Mission.{Authority, NamedCondition, Scope, Verdict}
   alias AshAgent.Run.{Budget, Info, Journal, Output, Park, ToolResult, Toolset}
+  alias AshAgent.Sealed
 
   @outcomes [
     :completed,
@@ -492,13 +493,24 @@ defmodule AshAgent.Run.Stepper do
     route(run, version, output, verdict, %{}, opts)
   end
 
+  # A host that seals the variables reads them as something else once their key is gone.
   defp ask_model(run, version, toolset, actor, messages, opts) do
+    case Journal.value(run, :variables, opts) do
+      %{} = variables when not is_struct(variables) ->
+        ask_model(run, version, variables, toolset, actor, messages, opts)
+
+      _unreadable ->
+        fail(run, :permanent, "journal_unreadable", opts)
+    end
+  end
+
+  defp ask_model(run, version, variables, toolset, actor, messages, opts) do
     runtime = Info.runtime(run.__struct__)
     caller = "run:#{run.id}:#{run.step_seq + 1}"
 
     case runtime.loop_options(version, run, caller) do
       {:ok, loop_opts} ->
-        instructions = Definition.render(version.instructions, run.variables)
+        instructions = Definition.render(version.instructions, variables)
         fingerprint = AshAi.Transcript.fingerprint(instructions, toolset.tools)
 
         messages =
@@ -526,14 +538,14 @@ defmodule AshAgent.Run.Stepper do
 
           {:fail, class, code, reason} ->
             Logger.warning(
-              "agent run #{run.id}: failed before the model call: #{code} (#{reason})"
+              "agent run #{run.id}: failed before the model call: #{code}#{shown(run, reason)}"
             )
 
             :telemetry.execute([:ash_agent, :run, :fail_fast], %{count: 1}, %{
               run_id: run.id,
               class: class,
               code: code,
-              reason: reason
+              reason: said(run, reason)
             })
 
             class = if class in AshAgent.Invocation.failure_classes(), do: class, else: :permanent
@@ -544,7 +556,10 @@ defmodule AshAgent.Run.Stepper do
         end
 
       {:error, reason} ->
-        Logger.warning("agent run #{run.id}: no model to call: #{inspect(reason)}")
+        Logger.warning(
+          "agent run #{run.id}: no model to call: " <> Sealed.error(reason, run.__struct__)
+        )
+
         {:ok, :interrupted}
     end
   end
@@ -562,7 +577,7 @@ defmodule AshAgent.Run.Stepper do
           # The kind and the stack, not the message: it can quote the conversation.
           Logger.error(
             "agent run #{run.id}: prepare_messages #{kind}: #{error_kind(kind, reason)}\n" <>
-              Exception.format_stacktrace(__STACKTRACE__)
+              Sealed.stack(__STACKTRACE__)
           )
 
           {:fail, :permanent, "prepare_messages_raised", "prepare_messages #{kind}"}
@@ -623,7 +638,7 @@ defmodule AshAgent.Run.Stepper do
           run_id: run.id,
           blocked_on: blocked_on,
           kind: kind,
-          reason: reason,
+          reason: said(run, reason),
           parks: run.park_count,
           max_parks: max
         })
@@ -635,18 +650,26 @@ defmodule AshAgent.Run.Stepper do
     result
   end
 
+  # The host's reason, for the log and for telemetry: not where the host seals what the run
+  # keeps of it.
+  defp said(run, reason), do: Sealed.unless_sealed(reason, run.__struct__, [:blocked_reason])
+  defp shown(run, reason), do: if(text = said(run, reason), do: " (#{text})", else: "")
+
   # Writes first (`fail/4` and `record/3` both record before they answer), and answers with
   # what the run became.
   defp parked(run, blocked_on, kind, reason, evidence, max, opts) do
     cond do
       Child.child?(run) ->
-        Logger.warning("agent run #{run.id}: a child cannot be parked: #{blocked_on} (#{reason})")
+        Logger.warning(
+          "agent run #{run.id}: a child cannot be parked: #{blocked_on}#{shown(run, reason)}"
+        )
+
         fail(run, :permanent, "park_in_child", opts)
 
       run.park_count >= max ->
         Logger.warning(
           "agent run #{run.id}: parked #{run.park_count} of #{max} times, failed: " <>
-            "#{blocked_on} (#{reason})"
+            "#{blocked_on}#{shown(run, reason)}"
         )
 
         # The run keeps what it kept meeting.
@@ -654,7 +677,9 @@ defmodule AshAgent.Run.Stepper do
         record(run, Map.put(input, :blocked_reason, reason), opts)
 
       true ->
-        Logger.info("agent run #{run.id}: parked for a person: #{blocked_on} (#{reason})")
+        Logger.info(
+          "agent run #{run.id}: parked for a person: #{blocked_on}#{shown(run, reason)}"
+        )
 
         record(
           run,
@@ -783,7 +808,7 @@ defmodule AshAgent.Run.Stepper do
     error ->
       Logger.error(
         "agent run #{acc.run.id}: model call raised: " <>
-          Exception.format(:error, error, __STACKTRACE__)
+          Sealed.error(error, acc.run.__struct__, __STACKTRACE__)
       )
 
       {:interrupted, acc}
@@ -1156,11 +1181,11 @@ defmodule AshAgent.Run.Stepper do
   # --- records -------------------------------------------------------------
 
   # A record that moves a run under a mission on its verdict: as `record/3`, and once the
-  # write holds, the verdict event (`AshAgent.Mission.Verdict.emit/2`).
+  # write holds, the verdict event (`AshAgent.Mission.Verdict.emit/3`).
   defp record_verdict(run, input, opts) do
     case record_step(run, input, opts) do
       {:ok, recorded} ->
-        Verdict.emit(recorded, :done_condition)
+        Verdict.emit(recorded, :done_condition, input[:verdict])
         {:ok, recorded.status}
 
       {:stop, result} ->
@@ -1201,9 +1226,20 @@ defmodule AshAgent.Run.Stepper do
   end
 
   # A refused step write that fails the run is logged in full: the row keeps only its
-  # class and code (`fail_with/3`), and a host's own records may say nothing more.
+  # class and code (`fail_with/3`), and a host's own records may say nothing more. An error
+  # quotes the value it refuses, so a host that encrypts content gets its kind only.
   defp log_refused(run, error) do
-    Logger.error("agent run #{run.id}: step write refused: " <> Exception.message(error))
+    text =
+      if Sealed.encrypts?(run.__struct__),
+        do: refused_kind(error),
+        else: Exception.message(error)
+
+    Logger.error("agent run #{run.id}: step write refused: " <> text)
+  end
+
+  defp refused_kind(error) do
+    {class, code} = Failure.classify(error)
+    "#{class} #{with_cause(code, error)} (#{cause(error)})"
   end
 
   # A record under the lease is refused as stale for two reasons: another claim holds the
@@ -1309,7 +1345,7 @@ defmodule AshAgent.Run.Stepper do
 
     :telemetry.span([:ash_agent, :run, :step], metadata, fn ->
       result = run_claimed(run, opts)
-      {result, Map.put(metadata, :result, result)}
+      {result, Map.put(metadata, :result, Sealed.result(result, run.__struct__))}
     end)
   end
 

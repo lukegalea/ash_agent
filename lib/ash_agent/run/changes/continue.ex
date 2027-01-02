@@ -27,7 +27,15 @@ defmodule AshAgent.Run.Changes.Continue do
       acting at once, start one run and not two in the same workspace: the run's identity on
       `continued_from_id` refuses the second of two that race. To carry on again, continue the
       latest continuation;
-    * its conversation can no longer be read (`AshAgent.Run.Journal.messages/2`);
+    * the actor may not read all of what it carries: every step of its journal, its `input`
+      and `variables`, the invocation of each call it answers (below), and the run a `delegate`
+      call started, whose report is the answer. They are read as the
+      actor, since the copy is theirs to read, and one that is hidden refuses the continuation:
+      it never carries a shortened conversation. So on a host with policies `continue` asks for
+      read on the steps as well as whatever it asks for on the run. A child's report is its own
+      output. What the child took into it from a run it started in turn is the child's to tell,
+      and that run is not asked about;
+    * its conversation can no longer be read by anyone (`AshAgent.Run.Journal.messages/2`);
     * the actor is not a person acting as themselves (`AshAgent.Mission.Person`);
     * `start` refuses it: it is started as `start` starts a run, with the actor as the person
       starting it (`AshAgent.Run.Changes.Start`).
@@ -71,6 +79,7 @@ defmodule AshAgent.Run.Changes.Continue do
   alias AshAgent.Mission.Person
   alias AshAgent.Run.Changes.{RecordStep, Start}
   alias AshAgent.Run.{Info, Journal, Stepper, Toolset}
+  alias AshAgent.Sealed
 
   @continuable [:completed, :failed]
 
@@ -82,11 +91,12 @@ defmodule AshAgent.Run.Changes.Continue do
     with {:ok, run} <- ended_run(changeset, context),
          :ok <- continuable(run),
          :ok <- not_continued(changeset, run),
-         {:ok, version} <- version(changeset, run) do
+         {:ok, version} <- version(changeset, run),
+         {:ok, variables} <- seen(run, :variables, reading(changeset, context)) do
       changeset
-      |> carry(run)
+      |> carry(run, variables, context)
       |> Ash.Changeset.before_transaction(&person(&1, context))
-      |> Ash.Changeset.before_transaction(&journal(&1, run, version))
+      |> Ash.Changeset.before_transaction(&journal(&1, run, version, context))
       |> Ash.Changeset.after_action(&seed(&1, &2, context))
       |> Start.change(opts, context)
     else
@@ -112,8 +122,33 @@ defmodule AshAgent.Run.Changes.Continue do
            Ash.Context.to_opts(context, tenant: changeset.tenant, not_found_error?: false)
          ) do
       {:ok, nil} -> refuse("no such run")
-      {:ok, run} -> {:ok, run}
+      {:ok, run} -> shown(run)
       {:error, error} -> {:error, error}
+    end
+  end
+
+  # What a continuation takes from the ended run's row, or is decided by.
+  @read [
+    :status,
+    :agent_version_id,
+    :executing_principal,
+    :parent_run_id,
+    :mode,
+    :fixtures,
+    :origin,
+    :subject_type,
+    :subject_id,
+    :mission_id,
+    :tainted?,
+    :correlation_id,
+    :step_seq
+  ]
+
+  # A field policy of the host's leaves a hidden field in the row it answers with.
+  defp shown(run) do
+    case Enum.find(@read, &match?(%Ash.ForbiddenField{}, Map.get(run, &1))) do
+      nil -> {:ok, run}
+      field -> hidden("its #{field}")
     end
   end
 
@@ -162,20 +197,31 @@ defmodule AshAgent.Run.Changes.Continue do
 
   # --- the new run ---------------------------------------------------------
 
-  defp carry(changeset, run) do
+  # What the ended run holds is read as the actor.
+  defp reading(changeset, context),
+    do: Ash.Context.to_opts(context, tenant: changeset.tenant)
+
+  defp seen(run, field, opts) do
+    case Journal.value(run, field, opts) do
+      %Ash.ForbiddenField{} -> hidden("its #{field}")
+      value -> {:ok, value}
+    end
+  end
+
+  defp carry(changeset, run, variables, context) do
     changeset
     |> Ash.Changeset.set_context(%{ash_agent_continue: run})
     |> Ash.Changeset.force_change_attributes(%{
       continued_from_id: run.id,
       mode: run.mode,
       fixtures: run.fixtures,
-      variables: Journal.value(run, :variables, tenant: changeset.tenant),
       origin: run.origin,
       subject_type: run.subject_type,
       subject_id: run.subject_id,
       mission_id: run.mission_id,
       tainted?: run.tainted?
     })
+    |> Sealed.put(:variables, variables, context)
     |> keep(:correlation_id, run.correlation_id)
   end
 
@@ -193,21 +239,20 @@ defmodule AshAgent.Run.Changes.Continue do
     end)
   end
 
-  # The ended run's journal, read before the transaction that writes the continuation opens: a
+  # The ended run's journal, read as the actor before the transaction that writes the continuation opens: a
   # final run takes no more steps, so it is the journal the person read, and the results it
   # never read are checked (`AshAgent.Run.ToolResult`, which may ask a judge) with no
   # transaction held open.
-  defp journal(%{valid?: false} = changeset, _run, _version), do: changeset
+  defp journal(%{valid?: false} = changeset, _run, _version, _context), do: changeset
 
-  defp journal(changeset, run, version) do
-    opts = [tenant: changeset.tenant]
+  defp journal(changeset, run, version, context) do
+    opts = reading(changeset, context)
     note = Ash.Changeset.get_argument(changeset, :note)
-    input = Journal.value(run, :input, opts)
 
-    with {:ok, steps} <- Journal.steps(run, opts),
-         {:ok, messages} <- readable(input, steps) do
-      {answers, tainted?} = unanswered(run, version, messages, steps, opts)
-
+    with {:ok, input} <- seen(run, :input, opts),
+         {:ok, steps} <- steps(run, opts),
+         {:ok, messages} <- readable(input, steps),
+         {:ok, answers, tainted?} <- unanswered(run, version, messages, steps, opts) do
       seeded =
         opening(input) ++
           Enum.map(steps, &Map.take(&1, [:role, :parts, :tool_calls, :prompt_fingerprint])) ++
@@ -218,9 +263,18 @@ defmodule AshAgent.Run.Changes.Continue do
       |> then(
         &if(tainted?, do: Ash.Changeset.force_change_attribute(&1, :tainted?, true), else: &1)
       )
-      |> Ash.Changeset.put_context(:ash_agent_continue_steps, seeded)
+      # A function, so that a changeset shown in an error or a log does not show the
+      # conversation.
+      |> Ash.Changeset.put_context(:ash_agent_continue_steps, fn -> seeded end)
     else
       {:error, error} -> Ash.Changeset.add_error(changeset, error)
+    end
+  end
+
+  defp steps(run, opts) do
+    case Journal.steps_as(run, opts) do
+      :forbidden -> hidden("all of its steps")
+      answer -> answer
     end
   end
 
@@ -239,24 +293,34 @@ defmodule AshAgent.Run.Changes.Continue do
   defp unanswered(run, version, messages, steps, opts) do
     case AshAi.ToolLoop.pending_tool_calls(messages) do
       [] ->
-        {[], false}
+        {:ok, [], false}
 
       calls ->
         answer = answerer(run, version, steps, opts)
 
-        {answers, tainted} =
-          Enum.map_reduce(calls, false, fn call, tainted? ->
-            id = AshAgent.Storable.mark(call.id)
-            {content, taints?} = answer.(id, call.name)
-            {Journal.step(Journal.tool_result(id, content), nil), tainted? or taints?}
-          end)
+        calls
+        |> Enum.reduce_while({:ok, [], false}, fn call, {:ok, answers, tainted?} ->
+          id = AshAgent.Storable.mark(call.id)
 
-        {answers, tainted}
+          case answer.(id, call.name) do
+            {:error, error} ->
+              {:halt, {:error, error}}
+
+            {content, taints?} ->
+              step = Journal.step(Journal.tool_result(id, content), nil)
+              {:cont, {:ok, [step | answers], tainted? or taints?}}
+          end
+        end)
+        |> case do
+          {:ok, answers, tainted?} -> {:ok, Enum.reverse(answers), tainted?}
+          refused -> refused
+        end
     end
   end
 
   defp answerer(run, version, steps, opts) do
     unknown = {Jason.encode!(%{error: @unknown_outcome}), false}
+    machinery = [tenant: opts[:tenant]]
 
     case Info.execution_identity(run.__struct__).actor_for(run) do
       {:ok, actor} ->
@@ -265,9 +329,12 @@ defmodule AshAgent.Run.Changes.Continue do
 
         fn id, name ->
           with %{in_loop?: false} = tool <- Toolset.lookup(toolset, name),
-               row <- Stepper.call_invocation(run, Map.get(seqs, id), id, opts),
+               row <- Stepper.call_invocation(run, Map.get(seqs, id), id, machinery),
                true <- Stepper.final_invocation?(row) do
-            Stepper.recorded_answer(run, row, tool, actor, opts)
+            # The answer is the actor's to read from now on.
+            if sees?(row, opts) and Child.seen?(run, row, opts),
+              do: Stepper.recorded_answer(run, row, tool, actor, machinery),
+              else: hidden("the results of all its tool calls")
           else
             _not_finished -> unknown
           end
@@ -278,12 +345,28 @@ defmodule AshAgent.Run.Changes.Continue do
     end
   end
 
+  # Whether the actor may read an invocation, and what it answered with.
+  defp sees?(%resource{id: id}, opts) do
+    case Ash.get(resource, id, Keyword.put(opts, :not_found_error?, false)) do
+      {:ok, %{} = row} ->
+        not Enum.any?(
+          [:result, :rejection_details],
+          &match?(%Ash.ForbiddenField{}, Journal.value(row, &1, opts))
+        )
+
+      _hidden ->
+        false
+    end
+  end
+
   defp seed(changeset, run, context) do
-    steps = changeset.context[:ash_agent_continue_steps] || []
+    steps = changeset.context.ash_agent_continue_steps.()
 
     with :ok <- RecordStep.append(changeset, context, run, 0, steps),
          do: {:ok, run}
   end
+
+  defp hidden(what), do: refuse("you cannot read #{what}, which a continuation copies")
 
   defp refuse(message),
     do: {:error, Ash.Error.Changes.InvalidArgument.exception(field: :run_id, message: message)}

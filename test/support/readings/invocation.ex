@@ -46,6 +46,11 @@ defmodule AshAgent.Test.Readings.Invocation do
   end
 
   policies do
+    # Who may write is not what these hosts are for.
+    policy action_type([:create, :update, :action]) do
+      authorize_if always()
+    end
+
     policy action_type(:read) do
       authorize_if actor_attribute_equals(:role, :admin)
       authorize_if expr(shared? == true)
