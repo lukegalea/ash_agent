@@ -68,6 +68,20 @@ defmodule AshAgent.Mission.DoneCondition do
   reason names the type only, because a message may quote a check's output;
   return `{:error, reason}` to say more.
 
+  ## What a check must not do
+
+  The stages run in the step's own process, one after the other. That process is what holds the
+  host's process-local state (a trace context, `AshAgent.Provide`, a database connection), and
+  a check may rely on it. So a process the check links to, and that dies, ends the step: a
+  `Task.async/1` that raises, for example. There is then no verdict, the other criteria's
+  results are lost, and the run waits for its lease to run out before `recover` queues it and the
+  model is asked again. Start such work unlinked, with `Task.Supervisor.async_nolink/2`, and
+  return `{:error, reason}` when it fails.
+
+  A check that ends the step, or outlives its lease, on three answers in a row is not tried
+  again: the run waits on a person with its last answer and an `insufficient` verdict that says
+  so.
+
   An evaluator's `verdict/2` and a judge's `judge/4` return an entry map, or
   `{:ok, entry}` / `{:error, reason}` (the shape `AshAcceptance.AgentRun.Judged.verdict/4`
   returns, so a host's `judge/4` may return it as is). `{:error, reason}` is
@@ -393,7 +407,7 @@ defmodule AshAgent.Mission.DoneCondition do
   end
 
   defp exit_type(type) when type in @exits, do: type
-  defp exit_type(%{__exception__: true} = error), do: Storable.raised(error)
+  defp exit_type(%_{__exception__: true} = error), do: Storable.raised(error)
   defp exit_type({reason, _call_or_stacktrace}), do: exit_type(reason)
   defp exit_type(_other), do: nil
 

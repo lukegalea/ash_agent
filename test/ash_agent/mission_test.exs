@@ -84,6 +84,29 @@ defmodule AshAgent.MissionTest do
   defp step(run), do: Stepper.step(Run, run.id, machinery())
   defp reload(run), do: Domain.get_run!(run.id)
 
+  # The step in a process of its own, as a worker takes it: what kills it does not kill the test.
+  defp step_apart(run) do
+    test = self()
+    callers = [test | Process.get(:"$callers", [])]
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.put(:"$callers", callers)
+        send(test, {:stepped, self(), step(run)})
+      end)
+
+    receive do
+      {:stepped, ^pid, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        {:died, reason}
+    after
+      5_000 -> flunk("the step neither answered nor died")
+    end
+  end
+
   defp steps(run),
     do: Domain.list_steps!(query: [filter: [run_id: run.id], sort: [seq: :asc]])
 
@@ -982,6 +1005,9 @@ defmodule AshAgent.MissionTest do
             {fn -> exit({raised, {GenServer, :call, ["SYNTHETIC-OUTPUT"]}}) end,
              "the check of AC-2 exited: RuntimeError"},
             {fn -> exit("SYNTHETIC-OUTPUT") end, "the check of AC-2 exited"},
+            # Looks like an exception, and is none.
+            {fn -> exit(%{__exception__: true, message: "SYNTHETIC-OUTPUT"}) end,
+             "the check of AC-2 exited"},
             {fn -> exit(:SYNTHETIC_OUTPUT) end, "the check of AC-2 exited"},
             {fn -> throw("SYNTHETIC-OUTPUT") end, "the check of AC-2 threw a value"},
             {fn -> raise "SYNTHETIC-OUTPUT" end, "the check of AC-2 raised: RuntimeError"},
@@ -1027,6 +1053,8 @@ defmodule AshAgent.MissionTest do
       for {settings, id, reason} <- [
             {[evidence: fn _run -> hung.() end], "AC-1",
              "no evidence: evidence/4 exited: timeout"},
+            {[evidence: fn _run -> {:error, %{__exception__: true}} end], "AC-1",
+             "no evidence: %{__exception__: true}"},
             {[evidence: fn _run -> throw("SYNTHETIC-OUTPUT") end], "AC-1",
              "no evidence: evidence/4 threw a value"},
             {[evaluator: AshAgent.Test.HungEvaluator], "AC-1",
@@ -1043,6 +1071,107 @@ defmodule AshAgent.MissionTest do
         assert %{"reasons" => [^reason]} = Enum.find(entries, &(&1["id"] == id))
         refute inspect(entries) =~ "SYNTHETIC-OUTPUT"
       end
+    end
+
+    @tag :capture_log
+    test "a check whose process dies is tried three times, and then a person decides",
+         %{nurse: nurse} do
+      # A linked task that raises takes the judge's process, which is the step's, with it.
+      done_condition(
+        lease_for: 0,
+        judge: fn _criterion, _run, _mission, _opts ->
+          fn -> exit(:SYNTHETIC_OUTPUT) end |> Task.async() |> Task.await()
+        end
+      )
+
+      ScriptedModel.script!(for n <- 1..6, do: {:text, ~s({"missing": #{n}})})
+      run = published!() |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+
+      for n <- 1..3 do
+        assert {:died, :SYNTHETIC_OUTPUT} = step_apart(run)
+        assert %{status: :running, verdict: nil, step_count: ^n} = reload(run)
+        assert %{status: :queued} = Domain.recover_run!(reload(run), machinery())
+      end
+
+      assert {:ok, :waiting} = step_apart(run)
+
+      assert %{status: :waiting, blocked_on: :review, step_count: 3, verdict: verdict} =
+               run = reload(run)
+
+      assert length(ScriptedModel.requests()) == 3
+      assert run.output == %{"value" => %{"missing" => 3}}
+
+      assert %{
+               "verdict" => "insufficient",
+               "reasons" => [reason],
+               "done_condition" => %{"from" => "run"}
+             } = verdict
+
+      assert reason =~ "the done-condition was started on 3 answers and finished on none"
+      refute inspect(verdict) =~ "SYNTHETIC_OUTPUT"
+
+      # A person's repair starts the count over.
+      done_condition([])
+      Domain.decide_run!(run, :repair, %{note: "SYNTHETIC: again."}, actor: nurse)
+      assert {:ok, :waiting} = step(run)
+      assert %{step_count: 4, verdict: %{"criteria" => [%{"id" => "AC-2"}]}} = reload(run)
+    end
+
+    @tag :capture_log
+    test "a turn with nothing in it is no answer a check was started on", %{nurse: nurse} do
+      done_condition(
+        judge: fn _criterion, _run, _mission, _opts ->
+          fn -> exit(:SYNTHETIC_OUTPUT) end |> Task.async() |> Task.await()
+        end
+      )
+
+      ScriptedModel.script!([{:text, ~s({"missing": 1})}, {:text, ~s({"missing": 2})}])
+      run = published!() |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+
+      # Two empty turns the model was called again after, with nothing said to it between.
+      for seq <- 1..2 do
+        Ash.Seed.seed!(AshAgent.Test.Step, %{
+          run_id: run.id,
+          seq: seq,
+          role: :assistant,
+          parts: [%{"type" => "text", "text" => " "}],
+          tool_calls: []
+        })
+      end
+
+      Ash.Seed.update!(run, %{step_seq: 2, step_count: 2})
+
+      assert {:died, _reason} = step_apart(run)
+      restart!(run)
+      assert {:died, _reason} = step_apart(run)
+      assert length(ScriptedModel.requests()) == 2
+    end
+
+    test "a check that outlives its lease is tried three times too", %{nurse: nurse} do
+      test = self()
+
+      # The sweep comes round while the check runs, and the run is taken from it.
+      done_condition(
+        lease_for: 0,
+        judge: fn _criterion, run, _mission, _opts ->
+          send(test, :judged)
+          Domain.recover_run!(reload(run), machinery())
+          %{"verdict" => "met"}
+        end
+      )
+
+      ScriptedModel.script!(for n <- 1..6, do: {:text, ~s({"missing": #{n}})})
+      run = published!() |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+
+      for _n <- 1..3 do
+        assert {:ok, :superseded} = step(run)
+        assert_received :judged
+      end
+
+      assert {:ok, :waiting} = step(run)
+      refute_received :judged
+      assert length(ScriptedModel.requests()) == 3
+      assert %{blocked_on: :review, verdict: %{"verdict" => "insufficient"}} = reload(run)
     end
 
     test "a lease the run cannot take leaves it to a person, and nil is the default",

@@ -7,6 +7,9 @@ defmodule AshAgent.Mission.Verifiers.VerifyHost do
   `AshAgent.ExecutionIdentity` implementation in the `mission` section, and that each module in
   its `done_conditions` implements `AshAgent.Mission.DoneCondition`.
 
+  Spark reports what a verifier finds as a compiler warning, which is an error only with
+  `--warnings-as-errors`, and only when the mission resource itself is compiled.
+
   A verifier runs once the project's modules are compiled, and the list adds no compile-time
   dependency on the modules in it, so a listed module may itself need the mission resource to
   compile. A module that loses the behaviour later does not recompile the resource: the name is
