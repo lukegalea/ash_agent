@@ -301,7 +301,8 @@ defmodule AshAgent.Mission do
 
     attribute :done_condition, :string do
       public? true
-      constraints max_length: 512
+      # A blank name is kept as one, so that it is refused and does not read as none.
+      constraints max_length: 512, allow_empty?: true
 
       description """
       The name of the `AshAgent.Mission.DoneCondition` module that decides this mission's runs,

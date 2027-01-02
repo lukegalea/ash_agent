@@ -884,6 +884,7 @@ defmodule AshAgent.Run.Stepper do
         with {:ok, condition} <- condition,
              {:ok, nil} <- guarded(fn -> self_check(condition, run, mission) end),
              {:ok, lease_for} <- guarded(fn -> lease_for(condition, run, mission) end),
+             {:ok, lease_for} <- usable_lease(lease_for),
              {:renewed, run} <- renew(run, lease_for, opts) do
           verdict = bound_verdict(condition, run, mission, output, counts, opts)
           route(run, version, output, decided_by(verdict, recorded), counts, opts)
@@ -969,6 +970,20 @@ defmodule AshAgent.Run.Stepper do
     if exported?(condition, :lease_for, 2),
       do: condition.lease_for(run, mission),
       else: AshAgent.Mission.DoneCondition.default_lease_for()
+  end
+
+  # A lease the run's row cannot take would fail the step's write, and the run with it. What
+  # was returned is not quoted: it is the host's.
+  defp usable_lease(nil), do: {:ok, AshAgent.Mission.DoneCondition.default_lease_for()}
+
+  defp usable_lease(ms) do
+    max = AshAgent.Mission.DoneCondition.max_lease_for()
+
+    if is_integer(ms) and ms in 0..max//1,
+      do: {:ok, ms},
+      else:
+        {:error,
+         "the done-condition's lease_for/2 returned no whole number of milliseconds from 0 to #{max}"}
   end
 
   # The done-condition gets a lease of its own (`c:AshAgent.Mission.DoneCondition.lease_for/2`),

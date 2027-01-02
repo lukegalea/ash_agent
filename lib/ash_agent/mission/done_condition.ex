@@ -62,9 +62,10 @@ defmodule AshAgent.Mission.DoneCondition do
     3. **Judged**: every criterion without `"observe"` goes to `judge/4`. The default
        returns `insufficient`: with no judge, a person decides.
 
-  A stage that raises or returns an error makes the criteria it covers `insufficient`,
-  with the reason: a check that could not run never passes. Of what it raised the
-  reason names the type only, because an exception's message may quote a check's output;
+  A stage that raises, exits (a call that timed out), throws or returns an error makes the
+  criteria it covers `insufficient`, with the reason: a check that could not run never passes,
+  and the other criteria keep their results. Of what it raised or exited with the
+  reason names the type only, because a message may quote a check's output;
   return `{:error, reason}` to say more.
 
   An evaluator's `verdict/2` and a judge's `judge/4` return an entry map, or
@@ -154,10 +155,13 @@ defmodule AshAgent.Mission.DoneCondition do
   @doc """
   How long, in milliseconds, the done-condition may take: before it runs, the run's lease
   is renewed for this long from now, so a slow check is not taken over by `recover`.
-  Default `default_lease_for/0`, the claim's default lease.
+  Default `default_lease_for/0`, the claim's default lease, which `nil` stands for too.
+
+  A whole number from 0 to `max_lease_for/0`. With anything else the check does not run and
+  the run waits on a person with an `insufficient` verdict.
   """
   @callback lease_for(run :: Ash.Resource.record(), mission :: Ash.Resource.record()) ::
-              non_neg_integer()
+              non_neg_integer() | nil
 
   @optional_callbacks self_check_prompt: 2,
                       lease_for: 2,
@@ -222,6 +226,13 @@ defmodule AshAgent.Mission.DoneCondition do
   @doc "The done-condition's lease when it names none: 300 000 ms, the claim's default."
   @spec default_lease_for() :: non_neg_integer()
   def default_lease_for, do: 300_000
+
+  @doc """
+  The longest lease a done-condition may ask for: 86 400 000 ms, a day. A run whose worker
+  died waits this long at most before `recover` takes it over.
+  """
+  @spec max_lease_for() :: pos_integer()
+  def max_lease_for, do: 86_400_000
 
   @doc """
   `AshAcceptance.AgentRun.Criterion` when it is loaded, else `nil`. Reached by name at run
@@ -298,6 +309,8 @@ defmodule AshAgent.Mission.DoneCondition do
     end
   rescue
     error -> {:error, "evidence/4 raised #{Storable.raised(error)}"}
+  catch
+    kind, value -> {:error, "evidence/4 #{not_returned(kind, value)}"}
   end
 
   defp journeys(module, run, mission, entries, opts) do
@@ -309,32 +322,30 @@ defmodule AshAgent.Mission.DoneCondition do
         end)
 
       {:error, reason} ->
-        [
-          %{
-            "id" => "journeys",
-            "stage" => "journeys",
-            "verdict" => "insufficient",
-            "reasons" => ["the journeys could not be run: #{Storable.reason(reason)}"]
-          }
-        ]
+        no_journeys(Storable.reason(reason))
     end
   rescue
-    error ->
-      [
-        %{
-          "id" => "journeys",
-          "stage" => "journeys",
-          "verdict" => "insufficient",
-          "reasons" => ["the journeys could not be run: #{Storable.raised(error)}"]
-        }
-      ]
+    error -> no_journeys(Storable.raised(error))
+  catch
+    kind, value -> no_journeys("journeys/4 #{not_returned(kind, value)}")
+  end
+
+  defp no_journeys(why) do
+    [
+      %{
+        "id" => "journeys",
+        "stage" => "journeys",
+        "verdict" => "insufficient",
+        "reasons" => ["the journeys could not be run: #{why}"]
+      }
+    ]
   end
 
   defp judge(module, criterion, run, mission, opts),
     do: guarded(criterion, "judged", fn -> module.judge(criterion, run, mission, opts) end)
 
-  # One criterion's entry from what a stage returned; what raised or is not a verdict is
-  # `insufficient`.
+  # One criterion's entry from what a stage returned; what raised, exited, threw or is not a
+  # verdict is `insufficient`, and costs the other criteria nothing.
   defp guarded(criterion, stage, fun) do
     case fun.() do
       %{} = result ->
@@ -356,12 +367,35 @@ defmodule AshAgent.Mission.DoneCondition do
         })
     end
   rescue
-    error ->
-      entry(criterion, stage, %{
-        "verdict" => "insufficient",
-        "reasons" => ["the check raised: #{Storable.raised(error)}"]
-      })
+    error -> not_checked(criterion, stage, "raised: #{Storable.raised(error)}")
+  catch
+    kind, value -> not_checked(criterion, stage, not_returned(kind, value))
   end
+
+  defp not_checked(criterion, stage, how) do
+    entry(criterion, stage, %{
+      "verdict" => "insufficient",
+      "reasons" => ["the check of #{Storable.text(criterion["id"])} #{how}"]
+    })
+  end
+
+  # How a callback ended without returning: the kind, and the type of an exit when it is one of
+  # OTP's own or an exception's. Any other value may quote what the callback was reading.
+  @exits [:timeout, :noproc, :normal, :shutdown, :killed, :nodedown, :calling_self]
+
+  defp not_returned(:throw, _value), do: "threw a value"
+
+  defp not_returned(:exit, reason) do
+    case exit_type(reason) do
+      nil -> "exited"
+      type -> "exited: #{type}"
+    end
+  end
+
+  defp exit_type(type) when type in @exits, do: type
+  defp exit_type(%{__exception__: true} = error), do: Storable.raised(error)
+  defp exit_type({reason, _call_or_stacktrace}), do: exit_type(reason)
+  defp exit_type(_other), do: nil
 
   defp insufficient(criteria, stage, reason),
     do:
