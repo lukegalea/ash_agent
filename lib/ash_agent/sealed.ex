@@ -181,9 +181,11 @@ defmodule AshAgent.Sealed do
         changeset
 
       {:ok, value} ->
+        # Reached by name: this package does not depend on it.
+        args = [changeset, field, value, context]
+
         if cloaked?(changeset.resource),
-          # Reached by name: this package does not depend on it.
-          do: apply(@cloak, :encrypt_and_set, [changeset, field, value, context]),
+          do: apply(@cloak, :encrypt_and_set, args),
           else: Ash.Changeset.add_error(changeset, unsealed(field))
     end
   end
