@@ -7,7 +7,7 @@ defmodule AshAgent.VerifyWithTransactionTest do
   judged action runs in a transaction and when it does not.
   """
 
-  use AshAgent.DataCase, async: false
+  use AshAgent.DataCase, async: true
 
   alias AshAgent.Preparations.VerifyWith
   alias AshAgent.Test.CredentialCheck
