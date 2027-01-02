@@ -135,6 +135,12 @@ use AshAgent.Mission.DoneCondition   # the staged check, every callback below ov
    (`checks:`, `changes:`, `tree:`); run those checks yourself, outside the agent's tools.
 3. A verdict entry is `%{"id", "version", "verdict", "reasons", "stage"}`, with the acceptance verdict vocabulary
    (`AshAgent.Mission.Verdict`). Anything outside it, an error or a raise is `insufficient`: never a pass.
+4. A judge may add `cited`, `judged` and `ledger` to its entry. They are stored as the judge's own account: never read
+   them as checked. Return `"cited" => []` when it cited nothing and leave the key out when you do not know. Each is kept
+   within 32,768 bytes of JSON, whole items only, and `cut` in the entry names what was left out; keep the full
+   material in the judge's own ledger.
+5. To explain why a check could not run, return `{:error, reason}`: its text is the reason the person reads. What is
+   raised is recorded as its exception's type only, because its message may quote a check's output.
 
 ## `AshAgent.FailureClass` (a protocol)
 

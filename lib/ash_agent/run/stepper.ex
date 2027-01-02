@@ -985,14 +985,23 @@ defmodule AshAgent.Run.Stepper do
   defp verdict(condition, run, mission, output, opts) do
     case condition.check(run, mission, output, opts) do
       {:ok, %{} = verdict} ->
-        verdict = Map.new(verdict, fn {key, value} -> {to_string(key), value} end)
-        Map.put(verdict, "verdict", Verdict.normal(verdict["verdict"]))
+        verdict = Map.new(verdict, fn {key, value} -> {AshAgent.Storable.text(key), value} end)
 
-      other ->
-        unchecked(run, "the done-condition gave no verdict: #{inspect(other)}")
+        # Read from what the host returned, before it is made storable: that must not make
+        # a verdict of something that was none.
+        verdict
+        |> AshAgent.Storable.data()
+        |> Map.put("verdict", Verdict.normal(verdict["verdict"]))
+
+      {:error, reason} ->
+        reason = AshAgent.Storable.reason(reason)
+        unchecked(run, "the done-condition gave no verdict: #{reason}")
+
+      _other ->
+        unchecked(run, "the done-condition gave no verdict")
     end
   rescue
-    error -> unchecked(run, "the done-condition raised: #{Exception.message(error)}")
+    error -> unchecked(run, "the done-condition raised: #{AshAgent.Storable.raised(error)}")
   end
 
   defp unchecked(run, reason),
@@ -1109,11 +1118,12 @@ defmodule AshAgent.Run.Stepper do
   # ends a child also writes the run above it, which its siblings write too.
   @write_attempts 5
 
-  # The answer and the verdict that quotes it are stored as text: a NUL the model wrote is
-  # shown as `\\u0000` (`AshAgent.Storable`) rather than failing the write.
+  # The answer, the verdict that quotes it and the turns the run adds from it (a repair turn
+  # quotes the verdict's reasons) are stored as text: a NUL in them is shown as `\\u0000`
+  # (`AshAgent.Storable`) rather than failing the write.
   defp write(run, input, opts) do
     input =
-      Enum.reduce([:output, :verdict], input, fn key, acc ->
+      Enum.reduce([:output, :verdict, :steps], input, fn key, acc ->
         if Map.has_key?(acc, key), do: Map.update!(acc, key, &AshAgent.Storable.mark/1), else: acc
       end)
 
