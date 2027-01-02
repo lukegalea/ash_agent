@@ -612,7 +612,9 @@ end
    A check runs in the step's own process. Work that may crash goes in `Task.Supervisor.async_nolink/2`, never in a
    linked `Task.async/1`: a linked process that dies ends the step with no verdict, and the model is asked again after
    the lease. After three answers in a row whose check did not finish, or outlived its lease, the run waits on
-   `:review` with the last one. `lease_for/2` gives milliseconds from 0 to a day; anything else leaves the run to a person.
+   `:review` with the last one. A worker stopped during a check, by a deploy say, counts as one of the three. A run that
+   reaches `max_steps` first waits on `:limit` with no `output` and no verdict: read its answer in its last step, and
+   give an agent that runs under a mission a `max_steps` over 3. `lease_for/2` gives milliseconds from 0 to a day; anything else leaves the run to a person.
 6. A run waiting on `:review` is decided by a person with `decide`: `:accept` completes it with the answer it holds,
    `:repair` queues it with the note as a repair turn, `:reject` fails it as `:rejected`, `"verdict_rejected"`. Write
    a policy for who may decide.
