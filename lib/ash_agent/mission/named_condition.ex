@@ -14,7 +14,10 @@ defmodule AshAgent.Mission.NamedCondition do
         done_conditions [MyClinic.Missions.Transcription, MyClinic.Missions.Audit]
       end
 
-  A name that is not listed is refused when a mission is defined and when it is approved, and a
+  Each listed module must implement the behaviour, which is checked when the mission resource
+  compiles (`AshAgent.Mission.Verifiers.VerifyHost`).
+
+  A name that is not listed, or is blank, is refused when a mission is defined and when it is approved, and a
   host that lists none lets no mission name one. It is looked up again when a run's answer is
   checked: a name that is no longer listed, or whose module no longer implements
   `AshAgent.Mission.DoneCondition`, makes the verdict `insufficient`, so a person decides. No
@@ -26,6 +29,12 @@ defmodule AshAgent.Mission.NamedCondition do
   @doc "The module `name` stands for among the done-conditions `resource` lists, or why none does."
   @spec resolve(Ash.Resource.t(), String.t()) :: {:ok, module()} | {:error, String.t()}
   def resolve(resource, name) do
+    if String.trim(shown(name)) == "",
+      do: {:error, "is blank: name a done-condition the host lists, or leave it out for none"},
+      else: listed(resource, name)
+  end
+
+  defp listed(resource, name) do
     case Enum.find(Info.done_conditions(resource), &(shown(&1) == shown(name))) do
       nil ->
         {:error, "#{shown(name)} is not one of the done-conditions the host lists for missions"}
@@ -41,8 +50,9 @@ defmodule AshAgent.Mission.NamedCondition do
   @spec shown(module() | String.t()) :: String.t()
   def shown(name), do: name |> to_string() |> String.replace_prefix("Elixir.", "")
 
-  # Declares the behaviour, and has the one callback it requires.
-  defp implements?(module) do
+  @doc "Whether `module` declares the behaviour, and has the one callback it requires."
+  @spec implements?(module()) :: boolean()
+  def implements?(module) do
     Code.ensure_loaded?(module) and function_exported?(module, :check, 4) and
       DoneCondition in (:attributes
                         |> module.module_info()
