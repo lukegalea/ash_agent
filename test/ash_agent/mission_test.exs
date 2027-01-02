@@ -69,6 +69,18 @@ defmodule AshAgent.MissionTest do
   # A done-condition's name as the database holds it, whatever its module has become since.
   defp stored!(mission, name), do: Ash.Seed.update!(mission, %{done_condition: name})
 
+  # The module loses the behaviour after its host compiled, until the test ends.
+  defp former_done_condition! do
+    {module, binary, _path} = :code.get_object_code(AshAgent.Test.FormerDoneCondition)
+
+    on_exit(fn ->
+      :code.purge(module)
+      {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+    end)
+
+    AshAgent.Test.FormerDoneCondition.lose_behaviour!()
+  end
+
   defp step(run), do: Stepper.step(Run, run.id, machinery())
   defp reload(run), do: Domain.get_run!(run.id)
 
@@ -572,7 +584,7 @@ defmodule AshAgent.MissionTest do
       wrong = fn -> %{output: "SYNTHETIC-OUTPUT"} end
 
       for {settings, reason} <- [
-            {[judge: fn _, _, _, _ -> boom.() end], "the check raised: RuntimeError"},
+            {[judge: fn _, _, _, _ -> boom.() end], "the check of AC-2 raised: RuntimeError"},
             {[judge: fn _, _, _, _ -> {:ok, {:odd, wrong.()}} end],
              "the check returned no verdict entry"},
             {[evidence: fn _ -> boom.() end], "no evidence: evidence/4 raised RuntimeError"},
@@ -821,8 +833,23 @@ defmodule AshAgent.MissionTest do
                %{"name" => "AshAgent.Test.DoneCondition", "from" => "run"}
     end
 
+    test "a blank done-condition is refused, and does not read as none" do
+      version = published!()
+
+      for blank <- ["", "  ", "\n\t", "Elixir."] do
+        error =
+          assert_raise Ash.Error.Invalid, fn -> mission!(version, %{done_condition: blank}) end
+
+        assert Exception.message(error) =~ "is blank"
+      end
+
+      assert %{done_condition: nil} = mission!(version, %{done_condition: nil})
+      assert %{done_condition: nil} = mission!(version)
+    end
+
     test "a mission may name only a done-condition the host lists, as a module or as text" do
       version = published!()
+      former_done_condition!()
 
       for name <- [
             AshAgent.Test.MissionDoneCondition,
@@ -866,8 +893,10 @@ defmodule AshAgent.MissionTest do
          %{nurse: nurse} do
       version = published!()
       unknown = "Elixir.SYNTHETIC.Gone#{System.unique_integer([:positive])}"
+      former_done_condition!()
 
       for {name, why} <- [
+            {"", "is blank"},
             {unknown, "is not one of the done-conditions the host lists"},
             {"Elixir.AshAgent.Test.FormerDoneCondition",
              "does not implement AshAgent.Mission.DoneCondition"}
@@ -924,12 +953,10 @@ defmodule AshAgent.MissionTest do
             {fn -> raise "SYNTHETIC-OUTPUT" end, "the done-condition raised: RuntimeError"}
           ],
           settings <- [
-            [judge: fn _criterion, _run, _mission, _opts -> how.() end],
+            [check: how],
             [self_check_prompt: how],
             [lease_for: fn _run, _mission -> how.() end]
-          ],
-          # A judge that raises is its criterion's own reason.
-          not (words =~ "raised" and Keyword.has_key?(settings, :judge)) do
+          ] do
         done_condition(settings)
         ScriptedModel.script!([{:text, ~s({"missing": 0})}])
         run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
@@ -939,6 +966,126 @@ defmodule AshAgent.MissionTest do
         assert %{"verdict" => "insufficient", "reasons" => [reason]} = verdict
         assert reason =~ words
         refute inspect(verdict) =~ "SYNTHETIC-OUTPUT"
+      end
+    end
+
+    test "a judge that does not return costs its own criterion and no other", %{nurse: nurse} do
+      version = published!()
+      other = %{@judged | "id" => "AC-3"}
+
+      # A process that never answers: a judge's call to it times out, as a slow model's does.
+      silent = spawn_link(fn -> Process.sleep(:infinity) end)
+      timeout = fn -> GenServer.call(silent, "SYNTHETIC-OUTPUT", 10) end
+      raised = {%RuntimeError{message: "SYNTHETIC-OUTPUT"}, []}
+
+      for {how, reason} <- [
+            {fn -> exit({raised, {GenServer, :call, ["SYNTHETIC-OUTPUT"]}}) end,
+             "the check of AC-2 exited: RuntimeError"},
+            {fn -> exit("SYNTHETIC-OUTPUT") end, "the check of AC-2 exited"},
+            {fn -> exit(:SYNTHETIC_OUTPUT) end, "the check of AC-2 exited"},
+            {fn -> throw("SYNTHETIC-OUTPUT") end, "the check of AC-2 threw a value"},
+            {fn -> raise "SYNTHETIC-OUTPUT" end, "the check of AC-2 raised: RuntimeError"},
+            {timeout, "the check of AC-2 exited: timeout"}
+          ],
+          {verdict, outcome, folded} <- [
+            {"met", :waiting, "insufficient"},
+            {"not_met", :queued, "not_met"}
+          ] do
+        done_condition(
+          judge: fn
+            %{"id" => "AC-2"}, _, _, _ -> how.()
+            _other, _, _, _ -> %{"verdict" => verdict, "reasons" => ["SYNTHETIC: because."]}
+          end
+        )
+
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        mission = mission!(version, %{criteria: [@judged, other]})
+        run = mission |> approved!(nurse) |> start!(nurse)
+
+        assert {:ok, ^outcome} = step(run)
+        run = reload(run)
+        assert %{"verdict" => ^folded, "criteria" => [failed, kept]} = run.verdict
+
+        assert %{"id" => "AC-2", "verdict" => "insufficient", "reasons" => [^reason]} = failed
+
+        assert %{"id" => "AC-3", "verdict" => ^verdict, "reasons" => ["SYNTHETIC: because."]} =
+                 kept
+
+        refute inspect(run.verdict) =~ "SYNTHETIC-OUTPUT"
+        refute inspect(run.verdict) =~ "SYNTHETIC_OUTPUT"
+
+        if outcome == :queued,
+          do: assert(text(List.last(steps(run))) =~ "- AC-3: SYNTHETIC: because.")
+      end
+    end
+
+    test "evidence, an evaluator or journeys that do not return cost their own stage only",
+         %{nurse: nurse} do
+      version = published!()
+      hung = fn -> exit({:timeout, "SYNTHETIC-OUTPUT"}) end
+
+      for {settings, id, reason} <- [
+            {[evidence: fn _run -> hung.() end], "AC-1",
+             "no evidence: evidence/4 exited: timeout"},
+            {[evidence: fn _run -> throw("SYNTHETIC-OUTPUT") end], "AC-1",
+             "no evidence: evidence/4 threw a value"},
+            {[evaluator: AshAgent.Test.HungEvaluator], "AC-1",
+             "the check of AC-1 exited: timeout"},
+            {[journeys: fn _, _, _ -> hung.() end], "journeys",
+             "the journeys could not be run: journeys/4 exited: timeout"}
+          ] do
+        done_condition(settings)
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        run = version |> mission!() |> approved!(nurse) |> start!(nurse)
+
+        assert {:ok, :waiting} = step(run)
+        assert %{"verdict" => "insufficient", "criteria" => entries} = reload(run).verdict
+        assert %{"reasons" => [^reason]} = Enum.find(entries, &(&1["id"] == id))
+        refute inspect(entries) =~ "SYNTHETIC-OUTPUT"
+      end
+    end
+
+    test "a lease the run cannot take leaves it to a person, and nil is the default",
+         %{nurse: nurse} do
+      version = published!()
+      max = AshAgent.Mission.DoneCondition.max_lease_for()
+      test = self()
+
+      judge = fn _criterion, run, _mission, _opts ->
+        send(test, {:judged_until, run.lease_expires_at})
+        %{"verdict" => "met"}
+      end
+
+      for odd <- [-1, max + 1, 1.5, :infinity, "SYNTHETIC-OUTPUT", %{}, [60_000]] do
+        done_condition(lease_for: odd, judge: judge)
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+
+        assert {:ok, :waiting} = step(run)
+
+        assert %{status: :waiting, blocked_on: :review, output: %{}, verdict: verdict} =
+                 reload(run)
+
+        assert %{"verdict" => "insufficient", "reasons" => [reason]} = verdict
+        assert reason =~ "lease_for/2 returned no whole number of milliseconds from 0 to #{max}"
+        refute reason =~ "SYNTHETIC-OUTPUT"
+        refute_received {:judged_until, _}
+        assert %{status: :completed} = Domain.decide_run!(reload(run), :accept, actor: nurse)
+      end
+
+      for {lease, ms} <- [
+            {nil, AshAgent.Mission.DoneCondition.default_lease_for()},
+            {0, 0},
+            {max, max}
+          ] do
+        done_condition(lease_for: lease, judge: judge)
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+        before = DateTime.utc_now()
+
+        assert {:ok, :completed} = step(run)
+        assert_received {:judged_until, until}
+        assert DateTime.diff(until, before, :millisecond) in ms..(ms + 60_000)
       end
     end
 

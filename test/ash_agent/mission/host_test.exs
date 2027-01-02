@@ -20,6 +20,46 @@ defmodule AshAgent.Mission.HostTest do
     assert error.message =~ "AshAgent.ExecutionIdentity"
   end
 
+  test "a mission resource may list only done-conditions that implement the behaviour" do
+    error =
+      assert_dsl_error %DslError{path: [:mission, :done_conditions]} do
+        defmodule Elixir.AshAgent.Mission.HostTest.OddDoneCondition do
+          use Ash.Resource, domain: nil, fragments: [AshAgent.Mission]
+
+          mission do
+            execution_identity AshAgent.Test.ExecutionIdentity
+            done_conditions([AshAgent.Test.MissionDoneCondition, String])
+          end
+        end
+      end
+
+    assert error.message =~ "String does not implement AshAgent.Mission.DoneCondition"
+
+    assert_dsl_error %DslError{path: [:mission, :done_conditions]} do
+      defmodule Elixir.AshAgent.Mission.HostTest.MissingDoneCondition do
+        use Ash.Resource, domain: nil, fragments: [AshAgent.Mission]
+
+        mission do
+          execution_identity AshAgent.Test.ExecutionIdentity
+          done_conditions([AshAgent.Test.NoSuchDoneCondition])
+        end
+      end
+    end
+  end
+
+  # `AshAgent.Test.MissionDoneCondition` needs the mission resource to compile.
+  test "listing a done-condition makes no compile-time dependency on it" do
+    graph = fn sink ->
+      args = ~w(graph --no-compile --format plain --label compile --only-direct)
+      args = args ++ ["--source", "test/support/mission.ex", "--sink", sink]
+      ExUnit.CaptureIO.capture_io(fn -> Mix.Task.rerun("xref", args) end)
+    end
+
+    # The check itself sees a dependency where there is one.
+    assert graph.("lib/ash_agent/mission.ex") =~ "lib/ash_agent/mission.ex (compile)"
+    refute graph.("test/support/run/done_condition.ex") =~ "test/support/run/done_condition.ex"
+  end
+
   test "an invocation resource that names its run resource must wake the run" do
     error =
       assert_dsl_error %DslError{path: [:changes]} do

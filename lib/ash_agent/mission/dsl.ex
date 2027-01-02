@@ -4,6 +4,9 @@
 defmodule AshAgent.Mission.Dsl do
   @section %Spark.Dsl.Section{
     name: :mission,
+    # Listing a done-condition must not make the mission resource need it to compile: the
+    # listed module may itself need the resource. The verifier looks at it afterwards.
+    no_depend_modules: [:done_conditions],
     describe: """
     What the host supplies to the `AshAgent.Mission` fragment: the `AshAgent.ExecutionIdentity`
     implementation that says whether the actor approving a mission is a person.
@@ -46,7 +49,8 @@ defmodule AshAgent.Mission.Dsl do
         doc: """
         The done-conditions a mission may name as its own in `done_condition`. A name outside the
         list is refused, and with no list a mission names none: its runs are decided by the run
-        resource's done-condition (`AshAgent.Mission.NamedCondition`).
+        resource's done-condition (`AshAgent.Mission.NamedCondition`). Each must implement
+        `AshAgent.Mission.DoneCondition`, which is checked when the resource compiles.
         """
       ]
     ]

@@ -89,9 +89,35 @@ defmodule AshAgent.Test.DoneCondition.Evaluator do
 end
 
 defmodule AshAgent.Test.FormerDoneCondition do
-  @moduledoc "A module the host still lists, with a `check/4`, that no longer has the behaviour."
+  @moduledoc """
+  A done-condition the host lists that a test makes lose the behaviour after the host compiled
+  (`lose_behaviour!/0`), as a later release of a host's module may.
+  """
 
-  def check(_run, _mission, _output, _opts), do: {:ok, %{"verdict" => "met"}}
+  use AshAgent.Mission.DoneCondition
+
+  @doc "Loads this module with a `check/4` that always passes and without the behaviour."
+  def lose_behaviour! do
+    pass = {:tuple, 1, [{:atom, 1, :ok}, :erl_parse.abstract(%{"verdict" => "met"})]}
+    args = List.duplicate({:var, 1, :_}, 4)
+
+    {:ok, module, binary} =
+      :compile.forms([
+        {:attribute, 1, :module, __MODULE__},
+        {:attribute, 1, :export, [check: 4]},
+        {:function, 1, :check, 4, [{:clause, 1, args, [], [pass]}]}
+      ])
+
+    :code.purge(module)
+    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+    :ok
+  end
+end
+
+defmodule AshAgent.Test.HungEvaluator do
+  @moduledoc "An evaluator whose call times out."
+
+  def verdict(_criterion, _evidence), do: exit({:timeout, "SYNTHETIC-OUTPUT"})
 end
 
 defmodule AshAgent.Test.MissionDoneCondition do
@@ -103,8 +129,11 @@ defmodule AshAgent.Test.MissionDoneCondition do
 
   use AshAgent.Mission.DoneCondition
 
+  # Needs the mission resource when it compiles, and the mission resource lists it: a host's
+  # may too, so the list must not make the resource need it back.
   @impl true
-  def self_check_prompt(_run, _mission), do: "SYNTHETIC: the mission's own self check."
+  def self_check_prompt(_run, %AshAgent.Test.Mission{}),
+    do: "SYNTHETIC: the mission's own self check."
 
   @impl true
   def evaluator, do: AshAgent.Test.DoneCondition.Evaluator
