@@ -32,6 +32,18 @@ posture `:standard`.
    the approver (`AshAgent.Invocation.Approval.basis/3`), so the row records what the rule says, whoever
    reports the decision.
 
+## Old rows
+
+`approval_basis` is a fact about the day a row was decided, so a value that is retired is not rewritten.
+`AshAgent.Approval.Basis` loads `:sole_administrator`, which a host wrote before postures existed, as a legacy
+value with its own label. It is not `:small_team`: it says the requester was the only person who had ever held
+the administrator role, where `:small_team` also allows a self-approval among several administrators. Any other
+word loads as `:unknown`, so that one row never makes a list unreadable; the word itself stays in the column.
+
+Both are read and never written: inputs, changes and atomic updates refuse them. Nothing is decided on them
+either (`AshAgent.Approval.Basis.past?/1`). An approved row that still waits to run on such a basis becomes
+`stale` at its claim with `error_code: "approval_basis_retired"`; request it again.
+
 ## Runs that read from outside
 
 A run that has read from outside is `tainted?`. An effect declared `approval: :none, asks_when_tainted?: true`

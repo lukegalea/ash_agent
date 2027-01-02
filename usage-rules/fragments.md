@@ -91,9 +91,12 @@ MyClinic.Execution.invoke(
    declaration's `approval_expires_in`. `apply_decision` makes an approved row ready only while the digest recomputed
   from the row, the target as declared now and the preconditions' records as they stand now still matches, and
   the approval has not expired; otherwise the row is `stale` with `error_code` `"subject_changed"`, `"target_changed"`,
-  `"manifest_changed"`, `"approval_expired"`, `"approval_changed"` or `"approved_by_requester"` (a self-approval
+  `"manifest_changed"`, `"approval_expired"`, `"approval_changed"`, `"approval_basis_retired"` (an old approval
+  whose rule is gone) or `"approved_by_requester"` (a self-approval
   the posture in force no longer allows; see `documentation/topics/approval-postures.md`). An approved row also
-  records what its approval rested on as `approval_basis`. A host that keeps releases implements
+  records what its approval rested on as `approval_basis` (`AshAgent.Approval.Basis`). Old rows may load
+  `:sole_administrator` or `:unknown` there: show them by `Basis.label/1`, never write them, and decide nothing on
+  them (`Basis.past?/1`). A host that keeps releases implements
    `AshAgent.ReleaseManifest` and names it as `release_manifest` in the `invocation` section: `request` then records
    the active release as `release_manifest_id` and the approval binds its digest as `manifest_digest`, so an approval
    does not survive a change of release. The same module may implement `agent_version/2`, the version of an agent the

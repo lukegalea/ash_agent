@@ -760,14 +760,15 @@ defmodule AshAgent.Invocation do
 
     attribute :approved_by_id, :uuid, public?: true
 
-    attribute :approval_basis, :atom do
+    attribute :approval_basis, AshAgent.Approval.Basis do
       public? true
-      constraints one_of: AshAgent.Approval.Posture.bases()
 
       description """
       What the approval rested on: the declaration (`:confirm`, `:four_eyes`) or the
       posture (`:small_team`, `:implementation`). Set when a decision is applied;
       `AshAgent.Approval.Posture.basis/3` computes it from the posture and the approver.
+      An old row may hold a value of the past, which is read and never written
+      (`AshAgent.Approval.Basis`).
       """
     end
 

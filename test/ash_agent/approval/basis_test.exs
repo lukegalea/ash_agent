@@ -1,0 +1,238 @@
+# SPDX-FileCopyrightText: 2026 Luke Galea
+# SPDX-License-Identifier: MIT
+
+defmodule AshAgent.Approval.BasisTest do
+  @moduledoc false
+  use AshAgent.DataCase, async: false
+
+  import Ecto.Query, only: [from: 2]
+
+  require Ash.Expr
+  require Ash.Query
+
+  alias AshAgent.Approval.{Basis, Posture}
+  alias AshAgent.Invocation.Approval
+  alias AshAgent.Test.{Authority, CredentialCheck, Domain, Invocation}
+
+  defmodule HostDomain do
+    @moduledoc false
+    use Ash.Domain, validate_config_inclusion?: false
+
+    resources do
+      resource AshAgent.Approval.BasisTest.Accepting
+    end
+  end
+
+  defmodule Accepting do
+    @moduledoc "A host's resource over the same rows, with an action that accepts the basis."
+    use Ash.Resource,
+      domain: AshAgent.Approval.BasisTest.HostDomain,
+      data_layer: AshPostgres.DataLayer
+
+    postgres do
+      table "invocations"
+      repo AshAgent.Test.Repo
+      migrate? false
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :approval_basis, AshAgent.Approval.Basis, public?: true
+    end
+
+    actions do
+      defaults [:read]
+      update :record, accept: [:approval_basis], primary?: true
+    end
+  end
+
+  @suspend "AshAgent.Test.CredentialCheck.suspend"
+
+  # Joined from its parts, so this file is not what makes the atom exist.
+  defp retired, do: Enum.join(["sole", "administrator"], "_")
+  defp legacy, do: hd(Basis.legacy())
+
+  # Words the type does not list: one no atom exists for, one whose atom surely does.
+  defp strangers, do: ["basis_#{Ash.UUID.generate()}", "standard", "false", ""]
+
+  setup do
+    on_exit(&Authority.restore/0)
+
+    Authority.set_posture(:small_team)
+    nurse = %{id: Ash.UUID.generate()}
+    Authority.set_holders(:credentialing_committee, [nurse.id])
+    %{nurse: nurse}
+  end
+
+  # An approved row that has not run.
+  defp approved!(nurse) do
+    check =
+      CredentialCheck
+      |> Ash.Changeset.for_create(:record, %{licence_number: "RN-#{System.unique_integer()}"})
+      |> Ash.create!()
+
+    row =
+      Domain.invoke!(@suspend, %{"id" => check.id}, %{key: "basis:#{Ash.UUID.generate()}"},
+        actor: nurse
+      )
+
+    Domain.apply_decision!(row, %{outcome: :approved, decided_by_id: nurse.id})
+  end
+
+  defp store!(row, word) do
+    query = from(i in "invocations", where: i.id == type(^row.id, Ecto.UUID))
+    assert {1, _} = AshAgent.Test.Repo.update_all(query, set: [approval_basis: word])
+    row
+  end
+
+  defp accepting(row), do: Ash.get!(Accepting, row.id)
+
+  # A write whose value only the database knows.
+  defp write_expression(row, word) do
+    row
+    |> Ash.Changeset.for_update(:record, %{})
+    |> Ash.Changeset.atomic_update(:approval_basis, Ash.Expr.expr(fragment("?::text", ^word)))
+    |> Ash.update()
+  end
+
+  defp stored(row) do
+    AshAgent.Test.Repo.one!(
+      from(i in "invocations", where: i.id == type(^row.id, Ecto.UUID), select: i.approval_basis)
+    )
+  end
+
+  describe "the type" do
+    test "the legacy value is the retired word, with a label of its own" do
+      assert Enum.map(Basis.legacy(), &to_string/1) == [retired()]
+      refute legacy() in Posture.bases()
+      assert Basis.label(legacy()) =~ "retired"
+
+      labels = Enum.map(Basis.values(), &Basis.label/1)
+      assert labels == Enum.uniq(labels)
+    end
+
+    test "only a value of the past is past" do
+      assert Enum.filter(Basis.values(), &Basis.past?/1) == [legacy(), :unknown]
+      refute Basis.past?(nil)
+    end
+
+    test "a stored word loads as what is listed, and any other as unknown" do
+      for basis <- Basis.written() ++ Basis.legacy() do
+        assert Ash.Type.cast_stored(Basis, to_string(basis), []) == {:ok, basis}
+      end
+
+      for word <- strangers() do
+        assert Ash.Type.cast_stored(Basis, word, []) == {:ok, :unknown}
+      end
+
+      assert Ash.Type.cast_stored(Basis, nil, []) == {:ok, nil}
+    end
+
+    test "only what an approval decided today may record is accepted" do
+      for basis <- Basis.written(), value <- [basis, to_string(basis)] do
+        assert Ash.Type.cast_input(Basis, value, []) == {:ok, basis}
+      end
+
+      for value <- [retired(), legacy(), String.upcase(retired()), :unknown, "unknown", 1, %{}] do
+        assert {:error, _refused} = Ash.Type.cast_input(Basis, value, [])
+      end
+    end
+  end
+
+  describe "a row that stores a value of the past" do
+    test "is read, in a list with others, and its word is left as it is", %{nurse: nurse} do
+      today = approved!(nurse)
+      old = nurse |> approved!() |> store!(retired())
+      strange = nurse |> approved!() |> store!(hd(strangers()))
+      word = stored(strange)
+
+      ids = [today.id, old.id, strange.id]
+
+      assert Invocation
+             |> Ash.Query.filter(id in ^ids)
+             |> Ash.read!()
+             |> Map.new(&{&1.id, &1.approval_basis}) ==
+               %{today.id => :small_team, old.id => legacy(), strange.id => :unknown}
+
+      assert {stored(old), stored(strange)} == {retired(), word}
+    end
+
+    test "can be looked for by the retired word, not by unknown", %{nurse: nurse} do
+      approved!(nurse)
+      old = nurse |> approved!() |> store!(retired())
+
+      for value <- [retired(), legacy()] do
+        assert [%{id: id}] =
+                 Invocation |> Ash.Query.filter_input(%{approval_basis: value}) |> Ash.read!()
+
+        assert id == old.id
+      end
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               Invocation |> Ash.Query.filter_input(%{approval_basis: "unknown"}) |> Ash.read()
+    end
+
+    test "does not run: its claim is stale, whoever approved it", %{nurse: nurse} do
+      for word <- [retired() | strangers()] do
+        row = nurse |> approved!() |> store!(word)
+
+        assert Approval.stale_reason(Domain.get_invocation!(row.id)) == "approval_basis_retired"
+        assert :stale = Domain.execute_invocation!(%{"id" => row.id}, actor: %{id: "machinery"})
+
+        stale = Domain.get_invocation!(row.id)
+        assert {stale.status, stale.error_code} == {:stale, "approval_basis_retired"}
+        assert stored(row) == word
+      end
+    end
+  end
+
+  describe "a write of a value of the past" do
+    test "is refused as a change, forced or not", %{nurse: nurse} do
+      row = approved!(nurse)
+
+      for value <- [legacy(), retired(), :unknown],
+          change <- [
+            &Ash.Changeset.change_attribute/3,
+            &Ash.Changeset.force_change_attribute/3
+          ] do
+        changeset = row |> Ash.Changeset.new() |> change.(:approval_basis, value)
+        assert [%{field: :approval_basis}] = changeset.errors
+      end
+    end
+
+    test "is refused by an action that accepts the basis", %{nurse: nurse} do
+      row = accepting(approved!(nurse))
+
+      for value <- [legacy(), retired(), :unknown] do
+        assert {:error, %Ash.Error.Invalid{}} =
+                 row
+                 |> Ash.Changeset.for_update(:record, %{approval_basis: value})
+                 |> Ash.update()
+
+        assert %{status: :error} =
+                 Accepting
+                 |> Ash.Query.filter(id == ^row.id)
+                 |> Ash.bulk_update(:record, %{approval_basis: value}, return_errors?: true)
+      end
+
+      assert stored(row) == "small_team"
+    end
+
+    test "is refused inside an expression", %{nurse: nurse} do
+      row = approved!(nurse)
+
+      for word <- [retired(), "unknown"] do
+        assert {:error, error} = write_expression(accepting(row), word)
+        assert Exception.message(error) =~ "must be one of"
+      end
+
+      assert stored(row) == "small_team"
+      assert {:ok, _row} = write_expression(accepting(row), "four_eyes")
+      assert stored(row) == "four_eyes"
+    end
+
+    test "a basis a decision computes is always one that may be written" do
+      assert Posture.bases() == Basis.written()
+    end
+  end
+end
