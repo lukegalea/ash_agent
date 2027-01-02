@@ -17,4 +17,9 @@ defmodule AshAgent.Mission.Info do
   @doc "The host's `AshAgent.Mission.Pins` implementation for `resource`; nil when it names none."
   @spec pins(Ash.Resource.t() | Spark.Dsl.t()) :: module() | nil
   def pins(resource), do: Spark.Dsl.Extension.get_opt(resource, [:mission], :pins)
+
+  @doc "The done-conditions a mission of `resource` may name; `[]` when the host lists none."
+  @spec done_conditions(Ash.Resource.t() | Spark.Dsl.t()) :: [module()]
+  def done_conditions(resource),
+    do: Spark.Dsl.Extension.get_opt(resource, [:mission], :done_conditions, [])
 end

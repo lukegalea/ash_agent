@@ -13,7 +13,11 @@ defmodule AshAgent.Mission.DoneCondition do
   | `not_met` | a repair turn naming each failed criterion and its reasons, within the version's `max_repairs`; past that the run fails as `:rejected` with `"criteria_not_met"` |
   | `insufficient`, `review`, or anything else | the run waits on a person (`blocked_on: :review`) with its answer held, until the host's `decide` |
 
-  The verdict is recorded on the run in the same write that moves it. A run with no
+  A done-condition that raises, exits or throws, in `check/4` or in the callbacks asked before
+  it, gives an `insufficient` verdict.
+
+  The verdict is recorded on the run in the same write that moves it, with the done-condition
+  that decided (`AshAgent.Mission.Verdict`). A run with no
   mission never reaches a done-condition: its answer completes it, as before. A run whose
   mission's approval no longer holds, or whose criteria lock is not the mission's, is not
   checked: its verdict is `insufficient` and a person decides. The run a done-condition is
@@ -24,8 +28,8 @@ defmodule AshAgent.Mission.DoneCondition do
 
   The host names its module in the run resource's `run` section (`done_condition`); the
   default is `AshAgent.Mission.DoneCondition.Default`. A mission may name its own in its
-  `done_condition` (`AshAgent.Mission`), which decides its runs instead; the run resource's
-  is the fallback. `use AshAgent.Mission.DoneCondition`
+  `done_condition`, one of those the host lists in the mission resource's `done_conditions`
+  (`AshAgent.Mission.NamedCondition`), which decides its runs instead. `use AshAgent.Mission.DoneCondition`
   gives a module the staged check below with overridable defaults, so a host overrides only
   the stage it has something for:
 

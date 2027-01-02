@@ -88,7 +88,7 @@ defmodule AshAgent.Run.Stepper do
   alias AshAgent.AgentVersion.Definition
   alias AshAgent.Delegation.{Child, Report}
   alias AshAgent.Invocation.Failure
-  alias AshAgent.Mission.{Authority, Scope, Verdict}
+  alias AshAgent.Mission.{Authority, NamedCondition, Scope, Verdict}
   alias AshAgent.Run.{Budget, Info, Journal, Output, Park, ToolResult, Toolset}
 
   @outcomes [
@@ -879,23 +879,26 @@ defmodule AshAgent.Run.Stepper do
   defp done(run, version, output, counts, opts) do
     case mission(run, opts) do
       {:ok, mission} ->
-        condition = done_condition(mission, run)
+        {recorded, condition} = done_condition(mission, run)
 
-        case self_check(condition, run, mission) do
-          nil ->
-            case renew(condition, run, mission, opts) do
-              {:renewed, run} ->
-                verdict = bound_verdict(condition, run, mission, output, counts, opts)
-                route(run, version, output, verdict, counts, opts)
-
-              {:lost, result} ->
-                result
-            end
-
-          prompt ->
+        with {:ok, condition} <- condition,
+             {:ok, nil} <- guarded(fn -> self_check(condition, run, mission) end),
+             {:ok, lease_for} <- guarded(fn -> lease_for(condition, run, mission) end),
+             {:renewed, run} <- renew(run, lease_for, opts) do
+          verdict = bound_verdict(condition, run, mission, output, counts, opts)
+          route(run, version, output, decided_by(verdict, recorded), counts, opts)
+        else
+          {:ok, prompt} ->
             step = Journal.user_step(prompt)
             self_check = %{steps: [step], outcome: :queued, self_checked: true}
             record(run, Map.merge(counts, self_check), opts)
+
+          {:lost, result} ->
+            result
+
+          {:error, reason} ->
+            verdict = run |> unchecked(reason) |> decided_by(recorded)
+            route(run, version, output, verdict, counts, opts)
         end
 
       {:error, reason} ->
@@ -904,14 +907,35 @@ defmodule AshAgent.Run.Stepper do
     end
   end
 
-  # The mission's own done-condition when it names one (`done_condition`), else the
-  # run resource's (`run` section, `AshAgent.Run.Info.done_condition/1`).
+  # The mission's own done-condition when it names one (`AshAgent.Mission.NamedCondition`),
+  # else the run resource's (`run` section, `AshAgent.Run.Info.done_condition/1`): what the
+  # verdict records of it, and the module or why the name stands for none.
   defp done_condition(mission, run) do
     case Map.get(mission, :done_condition) do
-      nil -> Info.done_condition(run.__struct__)
-      module -> module
+      nil ->
+        module = Info.done_condition(run.__struct__)
+        {%{"name" => NamedCondition.shown(module), "from" => "run"}, {:ok, module}}
+
+      name ->
+        {%{"name" => NamedCondition.shown(name), "from" => "mission"},
+         NamedCondition.resolve(mission.__struct__, name)}
     end
   end
+
+  defp decided_by(verdict, recorded), do: Map.put(verdict, "done_condition", recorded)
+
+  # A callback of the host's done-condition asked before its check. One that does not return
+  # is no verdict, so a person decides; the step does not end with it.
+  defp guarded(fun) do
+    {:ok, fun.()}
+  rescue
+    error -> {:error, "the done-condition raised: #{AshAgent.Storable.raised(error)}"}
+  catch
+    kind, _value -> {:error, not_returned(kind)}
+  end
+
+  defp not_returned(:exit), do: "the done-condition exited"
+  defp not_returned(:throw), do: "the done-condition threw a value"
 
   defp mission(run, opts) do
     case Info.mission(run.__struct__) do
@@ -941,16 +965,17 @@ defmodule AshAgent.Run.Stepper do
     end
   end
 
+  defp lease_for(condition, run, mission) do
+    if exported?(condition, :lease_for, 2),
+      do: condition.lease_for(run, mission),
+      else: AshAgent.Mission.DoneCondition.default_lease_for()
+  end
+
   # The done-condition gets a lease of its own (`c:AshAgent.Mission.DoneCondition.lease_for/2`),
   # renewed from now under the same epoch through `record_step`, so checks slower than what
   # was left of the claimed lease are not taken over by `recover`. A lease already lost ends
   # the step as `:superseded` before any check runs.
-  defp renew(condition, run, mission, opts) do
-    lease_for =
-      if exported?(condition, :lease_for, 2),
-        do: condition.lease_for(run, mission),
-        else: AshAgent.Mission.DoneCondition.default_lease_for()
-
+  defp renew(run, lease_for, opts) do
     # Tagged apart from the step's own results: a lost lease stops with `{:ok, :superseded}`,
     # which must not read as a renewed run.
     case record_step(run, %{outcome: :running, lease_for: lease_for}, opts) do
@@ -1002,6 +1027,8 @@ defmodule AshAgent.Run.Stepper do
     end
   rescue
     error -> unchecked(run, "the done-condition raised: #{AshAgent.Storable.raised(error)}")
+  catch
+    kind, _value -> unchecked(run, not_returned(kind))
   end
 
   defp unchecked(run, reason),

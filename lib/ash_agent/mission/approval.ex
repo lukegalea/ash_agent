@@ -33,9 +33,15 @@ defmodule AshAgent.Mission.Approval do
   mission keeps it. The key is written only when the list is set, `[]` included, so a mission
   that bounds nothing keeps the digest it had before the list existed.
 
+  When the mission names its own done-condition (`AshAgent.Mission.NamedCondition`), the name is
+  bound too, under `"done_condition"`. The key is written only when it is set, so a mission
+  that leaves its runs to the run resource's done-condition keeps the digest it had before the
+  field existed. It says what decides that the work is done, so show it to the person who
+  approves, beside the criteria.
+
   A change to any of them changes the digest, and an approval over an earlier digest no
   longer holds (`current?/1`). The fragment has no action that changes the write scope, the
-  admitted agents or the agent version, but a host may add one: binding them here makes such
+  admitted agents, the done-condition or the agent version, but a host may add one: binding them here makes such
   a change stale the approval by construction, not by the absence of an action.
   """
 
@@ -77,7 +83,7 @@ defmodule AshAgent.Mission.Approval do
   defp done_condition(bound, mission) do
     case Map.get(mission, :done_condition) do
       nil -> bound
-      module -> Map.put(bound, "done_condition", Atom.to_string(module))
+      name -> Map.put(bound, "done_condition", to_string(name))
     end
   end
 

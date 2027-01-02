@@ -66,6 +66,9 @@ defmodule AshAgent.MissionTest do
     do:
       Domain.start_run!(@agent, "SYNTHETIC: check RN-1", %{mission_id: mission.id}, actor: nurse)
 
+  # A done-condition's name as the database holds it, whatever its module has become since.
+  defp stored!(mission, name), do: Ash.Seed.update!(mission, %{done_condition: name})
+
   defp step(run), do: Stepper.step(Run, run.id, machinery())
   defp reload(run), do: Domain.get_run!(run.id)
 
@@ -212,6 +215,72 @@ defmodule AshAgent.MissionTest do
         changed = struct(approved, changes)
 
         refute Approval.current?(changed), "still current after #{inspect(Map.keys(changes))}"
+      end
+    end
+
+    test "the digest is what it was for a mission that names no done-condition" do
+      mission =
+        struct(AshAgent.Test.Mission,
+          goal_item: "SYNTHETIC-ITEM-1",
+          goal_version: 1,
+          criteria: [%{"id" => "AC-1"}],
+          criteria_lock: "lock-1",
+          max_tool_calls: 4,
+          agent_key: @agent,
+          agent_version_id: "8b0c5d4e-0000-4000-8000-000000000001"
+        )
+
+      # As computed before the field existed.
+      assert Approval.digest(mission) ==
+               "20624a163839eb495d2aedfeb6111ad522ff3b1ea44256257dc1565b6972a72e"
+
+      refute Map.has_key?(Approval.bound(mission), "done_condition")
+
+      named = %{mission | done_condition: "Elixir.AshAgent.Test.MissionDoneCondition"}
+
+      assert Approval.digest(named) ==
+               "adcce00999ff1e068e579350e72cb9d01aeeceab8350cc5f730b619339757bb9"
+    end
+
+    test "the approval binds the done-condition a mission names", %{nurse: nurse} do
+      name = "Elixir.AshAgent.Test.MissionDoneCondition"
+      mission = mission!(published!(), %{done_condition: AshAgent.Test.MissionDoneCondition})
+      assert %{"done_condition" => ^name} = Approval.bound(mission)
+
+      # The digest of the same mission without the name: what a screen that left it out shows.
+      without = Approval.digest(%{mission | done_condition: nil})
+      assert {:error, error} = Domain.approve_mission(mission, without, actor: nurse)
+      assert Exception.message(error) =~ "changed since it was shown"
+
+      approved = approved!(mission, nurse)
+      assert Approval.current?(approved)
+      refute Approval.current?(%{approved | done_condition: nil})
+    end
+
+    test "a done-condition changed after the approval stops the run before its next model call",
+         %{nurse: nurse} do
+      version = published!()
+      named = %{done_condition: AshAgent.Test.MissionDoneCondition}
+
+      # No action changes it: this is a write from outside.
+      for {attrs, later} <- [
+            {%{}, "Elixir.AshAgent.Test.MissionDoneCondition"},
+            {named, nil},
+            {named, "Elixir.AshAgent.Test.FormerDoneCondition"}
+          ] do
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        mission = version |> mission!(attrs) |> approved!(nurse)
+        run = start!(mission, nurse)
+        stored!(mission, later)
+
+        step(run)
+
+        assert %{
+                 status: :failed,
+                 failure_class: :denied,
+                 error_code: "mission_not_approved",
+                 step_count: 0
+               } = reload(run)
       end
     end
 
@@ -725,13 +794,16 @@ defmodule AshAgent.MissionTest do
       ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
 
       mission = mission!(published!(), %{done_condition: AshAgent.Test.MissionDoneCondition})
-      assert mission.done_condition == AshAgent.Test.MissionDoneCondition
+      assert mission.done_condition == "Elixir.AshAgent.Test.MissionDoneCondition"
 
       run = mission |> approved!(nurse) |> start!(nurse)
 
       assert {:ok, :queued} = step(run)
       assert text(List.last(steps(run))) =~ "the mission's own self check"
       assert {:ok, :completed} = step(run)
+
+      assert reload(run).verdict["done_condition"] ==
+               %{"name" => "AshAgent.Test.MissionDoneCondition", "from" => "mission"}
     end
 
     test "a mission that names no done-condition falls back to the run resource's", %{
@@ -744,27 +816,130 @@ defmodule AshAgent.MissionTest do
       assert {:ok, :queued} = step(run)
       assert text(List.last(steps(run))) =~ "the run's own self check"
       assert {:ok, :completed} = step(run)
+
+      assert reload(run).verdict["done_condition"] ==
+               %{"name" => "AshAgent.Test.DoneCondition", "from" => "run"}
     end
 
-    test "a mission's done-condition that is not a DoneCondition module is refused", %{
-      nurse: nurse
-    } do
-      assert {:error, error} =
-               Domain.define_mission(
-                 %{
-                   goal_item: "SYNTHETIC-ITEM-1",
-                   goal_version: 1,
-                   criteria: [@observed],
-                   criteria_lock: "lock-1",
-                   agent_key: @agent,
-                   agent_version_id: published!().id,
-                   max_tool_calls: 4,
-                   done_condition: String
-                 },
-                 actor: %{id: "author"}
+    test "a mission may name only a done-condition the host lists, as a module or as text" do
+      version = published!()
+
+      for name <- [
+            AshAgent.Test.MissionDoneCondition,
+            "Elixir.AshAgent.Test.MissionDoneCondition",
+            "AshAgent.Test.MissionDoneCondition"
+          ] do
+        assert mission!(version, %{done_condition: name}).status == :draft
+      end
+
+      unknown = "SYNTHETIC.Unknown#{System.unique_integer([:positive])}"
+
+      for {name, message} <- [
+            # Implements the behaviour, and is not listed.
+            {AshAgent.Test.DoneCondition, "is not one of the done-conditions"},
+            {String, "is not one of the done-conditions"},
+            {unknown, "#{unknown} is not one of the done-conditions"},
+            {AshAgent.Test.FormerDoneCondition,
+             "does not implement AshAgent.Mission.DoneCondition"}
+          ] do
+        error =
+          assert_raise Ash.Error.Invalid, fn -> mission!(version, %{done_condition: name}) end
+
+        assert Exception.message(error) =~ message
+      end
+
+      # No atom was made of it.
+      assert_raise ArgumentError, fn -> String.to_existing_atom("Elixir." <> unknown) end
+    end
+
+    test "a host that lists no done-conditions lets no mission name one" do
+      assert {:error, message} =
+               AshAgent.Mission.NamedCondition.resolve(
+                 AshAgent.Test.Run,
+                 "AshAgent.Test.MissionDoneCondition"
                )
 
-      assert Exception.message(error) =~ "does not implement AshAgent.Mission.DoneCondition"
+      assert message =~ "is not one of the done-conditions the host lists"
+    end
+
+    test "a stored name that stands for no done-condition still loads, lists and retires, and a person decides",
+         %{nurse: nurse} do
+      version = published!()
+      unknown = "Elixir.SYNTHETIC.Gone#{System.unique_integer([:positive])}"
+
+      for {name, why} <- [
+            {unknown, "is not one of the done-conditions the host lists"},
+            {"Elixir.AshAgent.Test.FormerDoneCondition",
+             "does not implement AshAgent.Mission.DoneCondition"}
+          ] do
+        draft = version |> mission!() |> stored!(name)
+
+        # Approved while its module was there.
+        approved =
+          Ash.Seed.update!(draft, %{
+            status: :approved,
+            approval_digest: Approval.digest(draft),
+            approved_by: %{"type" => "person", "id" => nurse.id}
+          })
+
+        assert Approval.current?(Domain.get_mission!(approved.id))
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        run = start!(approved, nurse)
+
+        assert {:ok, :waiting} = step(run)
+
+        assert %{status: :waiting, blocked_on: :review, output: %{}, verdict: verdict} =
+                 reload(run)
+
+        assert %{"verdict" => "insufficient", "reasons" => [reason]} = verdict
+        assert reason =~ why
+
+        assert verdict["done_condition"] ==
+                 %{"name" => String.replace_prefix(name, "Elixir.", ""), "from" => "mission"}
+
+        assert %{status: :completed} = Domain.decide_run!(reload(run), :accept, actor: nurse)
+
+        # A mission that could not run can still be read and ended, and not approved.
+        assert %{done_condition: ^name} = Ash.get!(AshAgent.Test.Mission, approved.id)
+        assert approved.id in Enum.map(Ash.read!(AshAgent.Test.Mission), & &1.id)
+        revised = Domain.revise_mission!(approved, %{goal_version: 2}, actor: nurse)
+
+        assert {:error, error} =
+                 Domain.approve_mission(revised, Approval.digest(revised), actor: nurse)
+
+        assert Exception.message(error) =~ why
+        assert %{status: :retired, done_condition: ^name} = Domain.retire_mission!(revised)
+      end
+
+      assert_raise ArgumentError, fn -> String.to_existing_atom(unknown) end
+    end
+
+    test "a done-condition that raises, exits or throws in any callback leaves a person to decide",
+         %{nurse: nurse} do
+      version = published!()
+
+      for {how, words} <- [
+            {fn -> exit({:timeout, "SYNTHETIC-OUTPUT"}) end, "the done-condition exited"},
+            {fn -> throw({:odd, "SYNTHETIC-OUTPUT"}) end, "the done-condition threw a value"},
+            {fn -> raise "SYNTHETIC-OUTPUT" end, "the done-condition raised: RuntimeError"}
+          ],
+          settings <- [
+            [judge: fn _criterion, _run, _mission, _opts -> how.() end],
+            [self_check_prompt: how],
+            [lease_for: fn _run, _mission -> how.() end]
+          ],
+          # A judge that raises is its criterion's own reason.
+          not (words =~ "raised" and Keyword.has_key?(settings, :judge)) do
+        done_condition(settings)
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+
+        assert {:ok, :waiting} = step(run)
+        assert %{status: :waiting, blocked_on: :review, verdict: verdict} = reload(run)
+        assert %{"verdict" => "insufficient", "reasons" => [reason]} = verdict
+        assert reason =~ words
+        refute inspect(verdict) =~ "SYNTHETIC-OUTPUT"
+      end
     end
 
     test "the self-check turn comes even when nothing has loaded the done-condition yet",
@@ -1272,11 +1447,39 @@ defmodule AshAgent.MissionTest do
                mission_id: mission_id,
                verdict: "met",
                outcome: :completed,
-               source: :done_condition
+               source: :done_condition,
+               done_condition: "AshAgent.Test.DoneCondition",
+               done_condition_from: "run"
              }
 
       refute inspect(metadata) =~ "SYNTHETIC"
       refute_received {[:ash_agent, :mission, :verdict], _, _, _}
+    end
+
+    test "says which done-condition decided, on a person's decision too", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
+
+      run =
+        published!()
+        |> mission!(%{
+          criteria: [@judged],
+          done_condition: AshAgent.Test.MissionDoneCondition
+        })
+        |> approved!(nurse)
+        |> start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert {:ok, :waiting} = step(run)
+      Domain.decide_run!(reload(run), :accept, actor: nurse)
+
+      for source <- [:done_condition, :decision] do
+        assert_received {[:ash_agent, :mission, :verdict], _ref, _,
+                         %{
+                           source: ^source,
+                           done_condition: "AshAgent.Test.MissionDoneCondition",
+                           done_condition_from: "mission"
+                         }}
+      end
     end
 
     test "an unknown verdict is emitted as insufficient, never as met", %{nurse: nurse} do

@@ -24,6 +24,12 @@ defmodule AshAgent.Mission.Verdict do
         ]
       }
 
+  The package adds `"done_condition"`, which done-condition decided:
+  `%{"name" => "MyClinic.Missions.Audit", "from" => "mission"}`, where `from` is `"mission"` when
+  the mission named it and `"run"` when it is the run resource's. A name that could not be
+  resolved is recorded too, beside the `insufficient` verdict it led to. It is absent when the
+  run's mission could not be read, and on verdicts recorded before it existed.
+
   ## An entry
 
   | Key | What |
@@ -76,7 +82,10 @@ defmodule AshAgent.Mission.Verdict do
       turn, `:failed`, or `:waiting` on a person);
     * `source`: `:done_condition` when the done-condition decided, `:decision` when a person
       decided a run waiting on review (`decide`). The decision is in the run's verdict, as
-      `"decision"`.
+      `"decision"`;
+    * `done_condition` and `done_condition_from`: the name of the done-condition that gave the
+      verdict, and `"mission"` or `"run"` for where it was named, as the run's verdict records
+      them. `nil` when it records none.
 
   A write that is refused (a lease lost, a decision that no longer applies) emits nothing.
   """
@@ -101,17 +110,24 @@ defmodule AshAgent.Mission.Verdict do
   """
   @spec emit(struct(), :done_condition | :decision) :: :ok
   def emit(run, source) when source in [:done_condition, :decision] do
+    condition = recorded_condition(run.verdict)
+
     :telemetry.execute(@event, %{system_time: System.system_time()}, %{
       run_id: run.id,
       mission_id: run.mission_id,
       verdict: normal(recorded_verdict(run.verdict)),
       outcome: run.status,
-      source: source
+      source: source,
+      done_condition: condition["name"],
+      done_condition_from: condition["from"]
     })
   end
 
   defp recorded_verdict(%{"verdict" => verdict}), do: verdict
   defp recorded_verdict(_none), do: nil
+
+  defp recorded_condition(%{"done_condition" => %{} = condition}), do: condition
+  defp recorded_condition(_none), do: %{}
 
   @doc "Every verdict of the vocabulary."
   @spec verdicts() :: [String.t()]
