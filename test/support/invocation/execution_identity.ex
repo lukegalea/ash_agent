@@ -34,8 +34,14 @@ defmodule AshAgent.Test.ExecutionIdentity do
   def principal_for(%{id: id}, _context) when is_binary(id), do: {:ok, %{type: :person, id: id}}
   def principal_for(_actor, _context), do: {:error, :not_a_person}
 
+  # A test's own answer for a claimed row, when it put one under `:actor_for_claimed`.
   @impl true
-  def actor_for(%{executing_principal: principal}), do: build(principal)
+  def actor_for(%{executing_principal: principal} = row) do
+    case Process.get(:actor_for_claimed) do
+      fun when is_function(fun, 1) and row.status in [:running, :executing] -> fun.(row)
+      _none -> build(principal)
+    end
+  end
 
   @impl true
   def precheck_actor(%{executing_principal: _} = request) do

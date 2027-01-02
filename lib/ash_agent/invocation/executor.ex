@@ -147,7 +147,7 @@ defmodule AshAgent.Invocation.Executor do
     metadata = %{invocation: claimed}
 
     :telemetry.span([:ash_agent, :invocation, :execute], metadata, fn ->
-      result = run_claimed(claimed, opts)
+      result = AshAgent.Sealed.raised(claimed.__struct__, fn -> run_claimed(claimed, opts) end)
       {result, Map.put(metadata, :result, AshAgent.Sealed.result(result, claimed.__struct__))}
     end)
   end

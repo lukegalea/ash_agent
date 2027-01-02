@@ -1344,7 +1344,7 @@ defmodule AshAgent.Run.Stepper do
     metadata = %{run: run, agent_version: run.__metadata__[:agent_version]}
 
     :telemetry.span([:ash_agent, :run, :step], metadata, fn ->
-      result = run_claimed(run, opts)
+      result = Sealed.raised(run.__struct__, fn -> run_claimed(run, opts) end)
       {result, Map.put(metadata, :result, Sealed.result(result, run.__struct__))}
     end)
   end

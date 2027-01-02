@@ -144,3 +144,19 @@ end
    resource an `optimistic_lock` then, which refuses a write from a row that moved on.
 4. The same rules as for invocations: `actor_persister :none`, `use_tenant_from_record? true`, a `scheduler_cron`
    kept on purpose, job arguments carrying the row's id only.
+
+## Your own actions on a host that encrypts content
+
+Where you seal a field of a run, a step or an invocation ([fragments.md](fragments.md)), an error is named by its type
+(`AshAgent.Sealed.Error`) when a trigger runs the action.
+
+1. **An update of yours on the run or invocation resource needs nothing**, when it has `require_atomic? false`:
+   `AshAgent.Sealed.NameErrors` is on every write of both resources, and acts only when a trigger runs it. The errors of
+   an action that must be atomic stay as they are.
+2. **A generic action of yours** wraps its body:
+   `AshAgent.Sealed.reported(input.resource, fn -> ... end)`.
+3. **On another resource of yours** that handles the same content, use `AshAgent.Sealed.reported/2` with the run
+   resource, in an `Ash.Changeset.around_transaction/2` hook for a write. The change does nothing there.
+4. **Do in a hook what may raise.** What a change raises while the changeset is built ends the action before the
+   package sees it: read and call out from `before_action`, `before_transaction` or `after_action`, and report a refusal
+   with `Ash.Changeset.add_error/2`.

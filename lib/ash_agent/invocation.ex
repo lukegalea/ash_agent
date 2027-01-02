@@ -240,6 +240,10 @@ defmodule AshAgent.Invocation do
     end
   end
 
+  changes do
+    change AshAgent.Sealed.NameErrors, on: [:create, :update, :destroy]
+  end
+
   actions do
     defaults [:read]
 

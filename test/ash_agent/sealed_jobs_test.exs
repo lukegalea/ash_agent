@@ -69,6 +69,30 @@ defmodule AshAgent.SealedJobsTest do
     """)
   end
 
+  defp reload(%resource{id: id}), do: Ash.get!(resource, id)
+
+  # The record as `attrs` leave it, with a job of `trigger` for it and no other.
+  defp job!(record, trigger, attrs) do
+    Repo.query!("DELETE FROM oban_jobs")
+    record = Ash.Seed.update!(record, attrs)
+    AshOban.run_trigger(record, trigger)
+    record
+  end
+
+  # `action` on `record`, as a job has it.
+  defp by_job(record, action) do
+    record
+    |> Ash.Changeset.new()
+    |> Ash.Changeset.set_context(AshOban.build_context(nil))
+    |> Map.put(:action, Ash.Resource.Info.action(record.__struct__, action))
+  end
+
+  defp assert_named({result, log, jobs}) do
+    assert %{failure: 1, success: 0} = result
+    assert log =~ @named and jobs =~ @named
+    refute log =~ "around_transaction"
+  end
+
   # Runs the waiting jobs, those to be tried again too when `again?`.
   defp drain(again? \\ false) do
     {result, log} =
@@ -125,6 +149,177 @@ defmodule AshAgent.SealedJobsTest do
       refuse!("sealed_invocations", "NEW.status <> 'executing'")
       assert {%{failure: 1}, log, jobs} = drain()
       assert log =~ @named and jobs =~ @named
+    end
+  end
+
+  describe "an action a host puts a trigger on" do
+    @triggers [
+      apply_decision: :awaiting_approval,
+      provide_info: :request_info,
+      apply_resolution: :outcome_unknown,
+      cancel: :ready
+    ]
+
+    for {trigger, status} <- @triggers do
+      test "names a refused write of an invocation: #{trigger}", %{nurse: nurse} do
+        call = job!(post_notice!(nurse), unquote(trigger), %{status: unquote(status)})
+        refuse!("sealed_invocations", "NEW.revision <> OLD.revision")
+        assert_named(drain())
+        assert reload(call).status == unquote(status)
+      end
+
+      test "names what a change of the host says: #{trigger}", %{nurse: nurse} do
+        call = job!(post_notice!(nurse), unquote(trigger), %{status: unquote(status)})
+        Process.put(:sealed_refusal, "the CANARY is missing")
+        assert_named(drain())
+        assert reload(call).status == unquote(status)
+      end
+    end
+
+    test "names a refused write of a run", %{nurse: nurse} do
+      job!(start!(nurse), :cancel, %{status: :waiting, blocked_on: :review})
+      refuse!("sealed_runs", "NEW.status = 'cancelled'")
+      assert_named(drain())
+    end
+
+    test "names what the package says", %{nurse: nurse} do
+      job!(start!(nurse), :cancel, %{status: :completed})
+      assert_named(drain())
+    end
+
+    test "names a request that is refused" do
+      AshOban.schedule(Invocation, :invoke)
+      assert {%{failure: 1, success: 0}, log, jobs} = drain()
+      assert log <> jobs =~ @named
+
+      input = %{target: "CANARY.no_such_target", key: "by a person"}
+
+      assert {:error, error} =
+               Invocation
+               |> Ash.ActionInput.for_action(:invoke, input, actor: %{id: "a"})
+               |> Ash.run_action()
+
+      assert Exception.message(error) =~ "CANARY is not an Ash resource"
+    end
+
+    test "names what an action of the host raises", %{nurse: nurse} do
+      call = job!(post_notice!(nurse), :collect, %{status: :ready})
+      assert_named(drain())
+
+      collect = Ash.Changeset.for_update(call, :collect, %{}, actor: nurse)
+      assert Exception.message(catch_error(Ash.update!(collect))) =~ "no CANARY to collect"
+    end
+
+    test "keeps what the action's own error handler decides", %{nurse: nurse} do
+      call = post_notice!(nurse)
+      refused = RuntimeError.exception("CANARY")
+      kept = Ash.Changeset.new(call)
+
+      for {answer, handled} <- [
+            {:ignore, :ignore},
+            {kept, kept},
+            {{kept, refused}, {kept, %Sealed.Error{type: "RuntimeError"}}},
+            {refused, %Sealed.Error{type: "RuntimeError"}}
+          ] do
+        changeset = Ash.Changeset.handle_errors(by_job(call, :collect), fn _, _ -> answer end)
+        changeset = Sealed.NameErrors.change(changeset, [], %{})
+        assert changeset.handle_errors.(changeset, refused) == handled
+      end
+    end
+
+    test "names an error found before the package's change", %{nurse: nurse} do
+      refused = Ash.Changeset.add_error(by_job(post_notice!(nurse), :collect), "the CANARY")
+      assert %{errors: [%Sealed.Error{}]} = Sealed.NameErrors.change(refused, [], %{})
+    end
+
+    test "is left as it is when nobody's trigger runs it", %{nurse: nurse} do
+      call = post_notice!(nurse)
+      assert Sealed.for_trigger?(by_job(call, :collect))
+      refute Sealed.for_trigger?(by_job(call, :claim))
+      refute Sealed.for_trigger?(%{by_job(call, :collect) | context: %{}})
+      refute Sealed.for_trigger?(%{by_job(call, :collect) | resource: AshAgent.Test.Run})
+    end
+
+    test "is left as it is on a host that encrypts nothing" do
+      cancel = by_job(struct(AshAgent.Test.Sealed.Plain, status: :ready), :request_cancel)
+      refute Sealed.for_trigger?(cancel)
+      assert Sealed.NameErrors.change(cancel, [], %{}) == cancel
+    end
+
+    test "is atomic where it must be, and for anybody else", %{nurse: nurse} do
+      collect = by_job(post_notice!(nurse), :collect)
+      assert {:not_atomic, _why} = Sealed.NameErrors.atomic(collect, [], %{})
+
+      for changeset <- [%{collect | context: %{}}, put_in(collect.action.require_atomic?, true)],
+          do: assert(Sealed.NameErrors.atomic(changeset, [], %{}) == :ok)
+    end
+
+    test "says all of it to a person who calls it", %{nurse: nurse} do
+      call = Ash.Seed.update!(post_notice!(nurse), %{status: :request_info})
+      Process.put(:sealed_refusal, "the SYNTHETIC answer is missing")
+
+      for action <- [:apply_decision, :provide_info, :apply_resolution, :request_cancel] do
+        assert {:error, error} =
+                 call |> Ash.Changeset.for_update(action, %{}, actor: nurse) |> Ash.update()
+
+        assert Exception.message(error) =~ "the SYNTHETIC answer is missing"
+        assert Enum.any?(error.errors, &(Map.get(&1, :field) == :status))
+      end
+
+      run = Ash.Seed.update!(start!(nurse), %{status: :completed})
+      cancel = Ash.Changeset.for_update(run, :request_cancel, %{}, actor: nurse)
+      assert {:error, error} = Ash.update(cancel)
+      refute Exception.message(error) =~ @named
+      assert Exception.message(error) =~ "completed"
+    end
+  end
+
+  describe "the event of a step or a call that raised" do
+    @raised [
+      {[:ash_agent, :run, :step, :exception], :step},
+      {[:ash_agent, :invocation, :execute, :exception], :tool}
+    ]
+
+    setup do
+      events = for {event, _kind} <- @raised, do: event
+      ref = :telemetry_test.attach_event_handlers(self(), events)
+      on_exit(fn -> :telemetry.detach(ref) end)
+      %{ref: ref}
+    end
+
+    for {event, kind} <- @raised do
+      test "names it: #{kind}", %{nurse: nurse, ref: ref} do
+        Process.put(:actor_for_claimed, fn _row ->
+          Base.decode16!(Process.get(:unset, %{"CANARY" => 1}))
+        end)
+
+        raised = catch_error(run!(unquote(kind), nurse))
+        assert %Sealed.Error{type: "FunctionClauseError"} = raised
+
+        assert_received {unquote(event), ^ref, _measured, %{kind: :error, reason: reason} = meta}
+        assert %Sealed.Error{} = reason
+        refute inspect(reason) <> inspect(meta.stacktrace) =~ "CANARY"
+
+        assert AshAgent.OpenTelemetry.status(unquote(kind), reason) ==
+                 {:error, %{"error.type" => "FunctionClauseError"}}
+      end
+
+      test "says why it exited, and not with what: #{kind}", %{nurse: nurse, ref: ref} do
+        Process.put(:actor_for_claimed, fn _row ->
+          exit({:timeout, {GenServer, :call, [self(), "CANARY"]}})
+        end)
+
+        assert catch_exit(run!(unquote(kind), nurse)) == :timeout
+        assert_received {unquote(event), ^ref, _measured, %{kind: :exit, reason: :timeout}}
+      end
+    end
+
+    defp run!(:step, nurse),
+      do: AshAgent.Run.Stepper.step(Run, start!(nurse).id, actor: %{id: "machinery"})
+
+    defp run!(:tool, nurse) do
+      call = post_notice!(nurse)
+      AshAgent.Invocation.Executor.execute(Invocation, call.id, actor: %{id: "machinery"})
     end
   end
 

@@ -159,18 +159,39 @@ defmodule AshAgent.Sealed do
   def result(result, _resource), do: result
 
   @doc """
+  Whether `subject`, a changeset or an action input, is what a trigger or a scheduled action of
+  its resource runs, on a host that encrypts any content.
+  """
+  @spec for_trigger?(Ash.Changeset.t() | Ash.ActionInput.t()) :: boolean()
+  def for_trigger?(%{context: %{private: %{ash_oban?: true}}, action: %{name: name}} = subject) do
+    # An action the trigger's own calls in turn may be given the same context.
+    subject.resource
+    |> AshOban.Info.oban_triggers_and_scheduled_actions()
+    |> Enum.any?(&(name in [&1.action, Map.get(&1, :on_error)])) and encrypts?(subject.resource)
+  end
+
+  def for_trigger?(_subject), do: false
+
+  @doc """
   What `fun`, the body of a trigger's action, returns or raises. Where the host of `resource`
   encrypts any content, an error is named by its type, as `result/2` does, and its stack shows
-  arities. The errors `ash_oban` looks for are left as they are.
+  arities. The errors `ash_oban` looks for are left as they are. A host calls it in a generic
+  action of its own that a trigger runs.
   """
   @spec reported(Ash.Resource.t(), (-> term())) :: term()
-  def reported(resource, fun), do: if(encrypts?(resource), do: named(fun), else: fun.())
-
-  defp named(fun) do
-    case fun.() do
-      {:error, error} -> {:error, name(error)}
+  def reported(resource, fun) do
+    case raised(resource, fun) do
+      {:error, error} = result -> if encrypts?(resource), do: {:error, name(error)}, else: result
       result -> result
     end
+  end
+
+  @doc "As `reported/2`, for what `fun` raises only."
+  @spec raised(Ash.Resource.t(), (-> term())) :: term()
+  def raised(resource, fun), do: if(encrypts?(resource), do: named(fun), else: fun.())
+
+  defp named(fun) do
+    fun.()
   rescue
     error -> reraise name(error), arities(__STACKTRACE__)
   catch
@@ -186,11 +207,16 @@ defmodule AshAgent.Sealed do
     AshOban.Errors.CancelJob
   ]
 
+  @doc """
+  `error`, one or a list, named by its type: an `AshAgent.Sealed.Error`. One `ash_oban` looks
+  for is left as it is.
+  """
+  @spec name(term()) :: term()
   # A hook of an action sees what went wrong as the changeset or as a list of errors.
-  defp name(%Ash.Changeset{errors: errors} = changeset),
+  def name(%Ash.Changeset{errors: errors} = changeset),
     do: if(looked_for?(errors), do: changeset, else: name(errors))
 
-  defp name(error) do
+  def name(error) do
     cond do
       looked_for?(error) -> error
       is_list(error) and List.improper?(error) -> kind(error)
@@ -208,6 +234,7 @@ defmodule AshAgent.Sealed do
   defp exit_kind(reason) when is_tuple(reason) and is_atom(elem(reason, 0)), do: elem(reason, 0)
   defp exit_kind(reason), do: kind(reason)
 
+  defp kind(%AshAgent.Sealed.Error{} = error), do: error
   defp kind(error) when is_exception(error), do: %AshAgent.Sealed.Error{type: type(error)}
   defp kind(reason) when is_atom(reason), do: reason
   defp kind(_term), do: :not_an_exception

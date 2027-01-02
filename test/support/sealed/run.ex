@@ -66,11 +66,24 @@ defmodule AshAgent.Test.Sealed.Run do
         queue :sealed
         scheduler_cron "* * * * *"
         max_attempts 2
-        lock_for_update? false
         actor_persister :none
         default_actor %{id: "machinery"}
         worker_module_name AshAgent.Test.Sealed.Run.RecoverWorker
         scheduler_module_name AshAgent.Test.Sealed.Run.RecoverScheduler
+      end
+
+      trigger :cancel do
+        action :request_cancel
+        where expr(status != :cancelled)
+        read_action :read
+        queue :sealed
+        scheduler_cron "* * * * *"
+        max_attempts 2
+        lock_for_update? false
+        actor_persister :none
+        default_actor %{id: "machinery"}
+        worker_module_name AshAgent.Test.Sealed.Run.CancelWorker
+        scheduler_module_name AshAgent.Test.Sealed.Run.CancelScheduler
       end
     end
   end
