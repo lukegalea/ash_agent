@@ -63,9 +63,16 @@ defmodule AshAgent.Mission.DoneCondition do
   `{:ok, entry}` / `{:error, reason}` (the shape `AshAcceptance.AgentRun.Judged.verdict/4`
   returns, so a host's `judge/4` may return it as is). `{:error, reason}` is
   `insufficient` with the reason.
+
+  A judge's entry may say what it rested on, in `cited`, `judged` and `ledger`
+  (`AshAgent.Mission.Verdict`, "An entry"). They are made storable and kept within
+  32,768 bytes of JSON each; what does not fit is left out and named in the entry's
+  `cut`. They never decide anything: the entry's verdict is the one the judge returned,
+  whatever became of its detail.
   """
 
   alias AshAgent.Mission.Verdict
+  alias AshAgent.Storable
 
   @typedoc "A run's verdict, as `AshAgent.Mission.Verdict` describes it."
   @type verdict :: %{String.t() => term()}
@@ -197,6 +204,13 @@ defmodule AshAgent.Mission.DoneCondition do
 
   @default_evaluator AshAcceptance.AgentRun.Criterion
 
+  # What a judge may say it rested on (`AshAgent.Mission.Verdict`), and how much of each
+  # is kept. An acceptance judge's result over a run of 500 evidence atoms is about 13 KB
+  # of JSON, over 1,000 about 21 KB. Past the bound the verdict, read with every run and written
+  # again on each repair, would carry a judge's raw material that its own ledger holds.
+  @entry_extras ["cited", "judged", "ledger"]
+  @max_extra_bytes 32_768
+
   @doc "The done-condition's lease when it names none: 300 000 ms, the claim's default."
   @spec default_lease_for() :: non_neg_integer()
   def default_lease_for, do: 300_000
@@ -281,7 +295,10 @@ defmodule AshAgent.Mission.DoneCondition do
   defp journeys(module, run, mission, entries, opts) do
     case module.journeys(run, mission, entries, opts) do
       {:ok, extra} when is_list(extra) ->
-        Enum.map(extra, fn e -> e |> stringify() |> Map.put_new("stage", "journeys") end)
+        Enum.map(extra, fn e ->
+          e = e |> stringify() |> Map.put_new("stage", "journeys")
+          e |> Map.drop(@entry_extras) |> keep(e)
+        end)
 
       {:error, reason} ->
         [
@@ -353,19 +370,50 @@ defmodule AshAgent.Mission.DoneCondition do
     |> keep(result)
   end
 
-  # What a judge rested on travels with its entry (the cited atom ids, the results it
-  # was decided from, a ledger reference when the judge names one), so the run's
-  # verdict can be followed to the judge's record.
-  @entry_extras ["cited", "judged", "ledger"]
-
+  # What a judge rested on travels with its entry, so the run's verdict can be followed to
+  # the judge's record. A field the judge did not return is left out (not recorded); an
+  # empty one is kept (it says there was nothing).
   defp keep(entry, result) do
     Enum.reduce(@entry_extras, entry, fn key, acc ->
       case result[key] do
         nil -> acc
-        [] -> acc
-        value -> Map.put(acc, key, value)
+        value -> bounded(acc, key, Storable.data(value))
       end
     end)
+  end
+
+  # A list keeps its first items while they fit; an item, or a value that is no list, is
+  # kept whole or not at all, so what is stored is always what the judge said. Nothing kept
+  # of something leaves the field out: an empty list would say that there was nothing.
+  defp bounded(entry, key, value) do
+    items = List.wrap(value)
+    kept = fitting(items)
+
+    cond do
+      length(kept) == length(items) -> Map.put(entry, key, value)
+      kept == [] -> entry
+      true -> Map.put(entry, key, kept)
+    end
+    |> cut(key, length(kept), length(items))
+  end
+
+  defp cut(entry, _key, all, all), do: entry
+
+  defp cut(entry, key, kept, of) do
+    note = %{key => %{"kept" => kept, "of" => of}}
+    Map.update(entry, "cut", note, &if(is_map(&1), do: Map.merge(&1, note), else: note))
+  end
+
+  defp fitting(items) do
+    items
+    |> Enum.reduce_while({[], @max_extra_bytes}, fn item, {kept, left} ->
+      # One byte more for what separates it from the next.
+      case left - byte_size(Jason.encode!(item)) - 1 do
+        left when left >= 0 -> {:cont, {[item | kept], left}}
+        _full -> {:halt, {kept, left}}
+      end
+    end)
+    |> then(fn {kept, _left} -> Enum.reverse(kept) end)
   end
 
   defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)

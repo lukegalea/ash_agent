@@ -44,4 +44,19 @@ defmodule AshAgent.StorableTest do
              "a" => :atom
            }
   end
+
+  defmodule Opaque do
+    @moduledoc false
+    defstruct [:a]
+  end
+
+  test "data makes JSON data of any term" do
+    assert Storable.data(%{1 => :b, a: [nil, true, 1.5, "x" <> @nul, <<0xFF>>, <<1::3>>]}) ==
+             %{"1" => "b", "a" => [nil, true, 1.5, "x\\u0000", "\uFFFD", "<<1::size(3)>>"]}
+
+    assert Storable.data([{:a, 1}, [1 | 2], Decimal.new("1.5"), ~D[2026-01-01], %Opaque{a: 1}]) ==
+             ["{:a, 1}", "[1 | 2]", "1.5", "2026-01-01", inspect(%Opaque{a: 1})]
+
+    assert {:ok, _} = Jason.encode(Storable.data(%{self() => make_ref(), {1, 2} => &is_nil/1}))
+  end
 end

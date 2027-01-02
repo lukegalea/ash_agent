@@ -17,7 +17,9 @@ defmodule AshAgent.Storable do
     * what is only a record — a journaled message, a tool call's name or id, the run's
       answer, a tool result, an invocation's result — is stored with each NUL shown as the text `\\u0000` (`mark/1`), never
       dropped silently. Nothing reads a NUL back out of these, and refusing a result the
-      work already produced would lose it.
+      work already produced would lose it;
+    * what a host's own code returns to be stored as JSON, a done-condition's verdict, can
+      hold any term: `data/1` makes it data a `jsonb` column takes.
   """
 
   @nul <<0>>
@@ -39,6 +41,35 @@ defmodule AshAgent.Storable do
   def mark(term) when is_map(term), do: Map.new(term, fn {k, v} -> {mark(k), mark(v)} end)
   def mark(term) when is_list(term), do: Enum.map(term, &mark/1)
   def mark(term), do: term
+
+  @doc """
+  `term` as data a `jsonb` column can hold, for what a host returned and the package
+  stores. Never raises. Maps (their keys as text), lists, numbers, booleans and nil stay
+  as they are and an atom is its name; text has each NUL marked (`mark/1`) and bytes that
+  are not UTF-8 shown as U+FFFD; a struct is its JSON when it has one; anything else, a
+  tuple or a pid, is its `inspect/1`.
+  """
+  @spec data(term()) :: term()
+  def data(term) when is_binary(term), do: term |> String.replace_invalid() |> mark()
+  def data(term) when is_number(term) or is_boolean(term) or is_nil(term), do: term
+  def data(term) when is_atom(term), do: term |> Atom.to_string() |> data()
+
+  def data(%_{} = struct) do
+    struct |> Jason.encode!() |> Jason.decode!() |> data()
+  rescue
+    _not_json -> struct |> inspect() |> data()
+  end
+
+  def data(term) when is_map(term), do: Map.new(term, fn {k, v} -> {key(k), data(v)} end)
+
+  def data(term) when is_list(term) do
+    if List.improper?(term), do: term |> inspect() |> data(), else: Enum.map(term, &data/1)
+  end
+
+  def data(term), do: term |> inspect() |> data()
+
+  defp key(key) when is_binary(key) or is_atom(key), do: key |> to_string() |> data()
+  defp key(key), do: key |> inspect() |> data()
 
   @doc """
   The paths in `term` whose key or value holds a NUL, as dotted strings (`"pattern"`,

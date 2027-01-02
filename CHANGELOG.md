@@ -14,6 +14,9 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Nothing has been released yet.
 
+- A NUL in a done-condition's reason, or in a self-check prompt, no longer fails the run: the turn that quotes it is stored with the NUL shown as `\u0000`, as the answer and the verdict are, and the run keeps its repair turn.
+- What a judge returns in `cited`, `judged` and `ledger` is made storable before the verdict is written (`AshAgent.Storable.data/1`: a tuple is its `inspect/1`, bytes that are not text are U+FFFD), where a tuple or invalid UTF-8 failed the run, and is kept within 32,768 bytes of JSON each. What did not fit is named in the entry's `cut`; no verdict changes by it.
+- An empty `cited`, `judged` or `ledger` is kept in the entry: it says there was nothing, where an absent one was not recorded. `AshAgent.Mission.Verdict` documents the entry.
 - The loop guards (`AshAgent.Loop.Guards`) count identical calls, reads and failing reruns since the last user turn, not over the whole conversation, so a run resumed or continued with a person's note is no longer stopped again before the model reads it. Unchecked edits and debug prints are still read over the whole conversation.
 - A run failed as `"park_limit"` keeps the reason of the park that was one too many in `blocked_reason`.
 - A park's text that is too long for `blocked_reason` is cut after a whole word, not in the middle of one.

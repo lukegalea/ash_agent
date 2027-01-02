@@ -24,6 +24,34 @@ defmodule AshAgent.Mission.Verdict do
         ]
       }
 
+  ## An entry
+
+  | Key | What |
+  |---|---|
+  | `id`, `version` | the criterion |
+  | `verdict` | one of the vocabulary |
+  | `stage` | `observed`, `journeys` or `judged`: what decided it |
+  | `reasons` | why, as text |
+  | `cited` | what the judge said it cites: a list of evidence atom ids |
+  | `judged` | the results the judge said it decided from |
+  | `ledger` | the judge's reference to its own record |
+  | `cut` | what was left out of the three above to keep the entry small |
+
+  `cited`, `judged` and `ledger` are **the judge's own account**. Nothing here checks that a
+  cited atom exists, that the results led to the verdict or that the ledger holds the
+  record, and none of them is read to decide the run.
+
+  Each is there only when the evaluator or judge returned it. A `cited` that is absent was
+  not recorded; `"cited" => []` says the judge cited nothing.
+
+  Each holds at most 32,768 bytes of JSON. A list keeps its first items while they fit, and
+  an item is never shortened. `cut` then has the field's name with how many of its items
+  were kept: `%{"judged" => %{"kept" => 2, "of" => 9}}`. When not even the first fits
+  the field is absent and `cut` says `"kept" => 0`, so read `cut` before taking an absent
+  field as not recorded. A cut changes no verdict.
+
+  They are stored as JSON: a tuple, say, is its `inspect/1` (`AshAgent.Storable.data/1`).
+
   ## The verdict event
 
   Every time a run under a mission is moved on a verdict, `[:ash_agent, :mission, :verdict]`
