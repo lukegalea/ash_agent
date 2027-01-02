@@ -148,7 +148,8 @@ end
 ## Your own actions on a host that encrypts content
 
 Where you seal a field of a run, a step or an invocation ([fragments.md](fragments.md)), an error is named by its type
-(`AshAgent.Sealed.Error`) when a trigger runs the action.
+(`AshAgent.Sealed.Error`): for every caller of `step`, `execute` and `reconcile`, and for any other action when a
+trigger runs it.
 
 1. **An update of yours on the run or invocation resource needs nothing**, when it has `require_atomic? false`:
    `AshAgent.Sealed.NameErrors` is on every write of both resources, and acts only when a trigger runs it. The errors of

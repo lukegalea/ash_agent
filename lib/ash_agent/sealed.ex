@@ -177,6 +177,10 @@ defmodule AshAgent.Sealed do
   encrypts any content, an error is named by its type, as `result/2` does, and its stack shows
   arities. The errors `ash_oban` looks for are left as they are. A host calls it in a generic
   action of its own that a trigger runs.
+
+  A rollback still reaches the transaction around the call, with its error named. Anything else
+  that is thrown or exited with may hold content: an atom is kept, a tuple is reduced to the
+  atom it starts with, and any other term to `:not_an_exception`.
   """
   @spec reported(Ash.Resource.t(), (-> term())) :: term()
   def reported(resource, fun) do
@@ -195,7 +199,12 @@ defmodule AshAgent.Sealed do
   rescue
     error -> reraise name(error), arities(__STACKTRACE__)
   catch
-    kind, reason -> :erlang.raise(kind, exit_kind(reason), arities(__STACKTRACE__))
+    # A rollback of a transaction further out, which knows it by its reference.
+    :throw, {DBConnection, ref, reason} ->
+      :erlang.raise(:throw, {DBConnection, ref, name(reason)}, arities(__STACKTRACE__))
+
+    kind, reason ->
+      :erlang.raise(kind, exit_kind(reason), arities(__STACKTRACE__))
   end
 
   # A job is rescheduled, cancelled or left alone for these. ash_oban looks for one alone, in

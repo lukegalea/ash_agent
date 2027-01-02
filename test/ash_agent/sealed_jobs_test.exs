@@ -347,6 +347,57 @@ defmodule AshAgent.SealedJobsTest do
     end
   end
 
+  describe "a transaction around the call" do
+    defp refused(fun) do
+      assert {:error, reason} = Repo.transaction(fun)
+      assert [%Sealed.Error{}] = List.wrap(reason)
+      refute inspect(reason, structs: false) =~ "CANARY"
+    end
+
+    defp generic(%resource{id: id}, action) do
+      resource
+      |> Ash.ActionInput.for_action(action, %{primary_key: %{"id" => id}},
+        actor: %{id: "machinery"}
+      )
+      |> Ash.run_action()
+    end
+
+    test "is rolled back by a step", %{nurse: nurse} do
+      run = start!(nurse)
+      refuse!("sealed_runs", "NEW.status = 'running'")
+      refused(fn -> generic(run, :step) end)
+    end
+
+    test "is rolled back by a call", %{nurse: nurse} do
+      call = post_notice!(nurse)
+      refuse!("sealed_invocations", "NEW.status = 'executing'")
+      refused(fn -> generic(call, :execute) end)
+    end
+
+    test "is rolled back by a reconciliation", %{nurse: nurse} do
+      past = DateTime.add(DateTime.utc_now(), -60)
+      attrs = %{status: :executing, lease_expires_at: past, execution_epoch: 1}
+      call = Ash.Seed.update!(post_notice!(nurse), attrs)
+      refuse!("sealed_invocations", "NEW.revision <> OLD.revision")
+      refused(fn -> generic(call, :reconcile) end)
+    end
+
+    # Ash warns of any hook outside the transaction, which this one may run in.
+    @tag :capture_log
+    test "is rolled back by an update", %{nurse: nurse} do
+      call = post_notice!(nurse)
+      refuse!("sealed_invocations", "NEW.revision <> OLD.revision")
+
+      refused(fn ->
+        call
+        |> Ash.Changeset.new()
+        |> Ash.Changeset.set_context(AshOban.build_context(nil))
+        |> Ash.Changeset.for_update(:request_cancel, %{}, actor: %{id: "machinery"})
+        |> Ash.update()
+      end)
+    end
+  end
+
   describe "reported/2" do
     defp class(errors), do: Ash.Error.to_error_class(errors)
 
@@ -401,6 +452,9 @@ defmodule AshAgent.SealedJobsTest do
                  exit({:timeout, {GenServer, :call, [self(), "CANARY"]}})
                end)
              ) == :timeout
+
+      assert catch_throw(Sealed.reported(Run, fn -> throw({:halt, "CANARY"}) end)) == :halt
+      assert catch_throw(Sealed.reported(Run, fn -> throw("CANARY") end)) == :not_an_exception
     end
 
     test "is no more than the call on a host that encrypts nothing" do
