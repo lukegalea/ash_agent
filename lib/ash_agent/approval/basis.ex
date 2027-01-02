@@ -18,9 +18,14 @@ defmodule AshAgent.Approval.Basis do
 
   ## Reading
 
-  Only the words above load, whatever atoms the system happens to hold. Any other word
-  loads as `:unknown`: one such row must not make every list it is in unreadable. The
-  word itself stays in the column.
+  Only the words above load, whatever atoms the system happens to hold, and only as they
+  are written here: `"Four_Eyes"` is another word. Any other word loads as `:unknown`: one
+  such row must not make every list it is in unreadable. The word itself stays in the
+  column.
+
+  So a build older than a value reads it as `:unknown`, and treats an approval recorded
+  with it as stale. Keep that in mind when you go back to an older build, or run two builds
+  side by side.
 
   ## Writing
 
@@ -28,6 +33,11 @@ defmodule AshAgent.Approval.Basis do
   action input, change and atomic update, and no action of the package writes them. A
   filter may name the legacy value, to find the rows, but not `:unknown`, which no
   column holds.
+
+  One way past this is Ash's: an atomic update that wraps its expression in
+  `{:atomic, expression}` tells Ash that the value needs no check, so this type is not asked
+  and any word is stored. Do not wrap a write of `approval_basis`. A word stored that way is
+  read as above, and nothing is decided on a value of the past.
 
   ## Deciding
 
@@ -75,6 +85,7 @@ defmodule AshAgent.Approval.Basis do
   @written_values Keyword.keys(@written)
   @legacy_values Keyword.keys(@legacy)
   @past_values @legacy_values ++ Keyword.keys(@unknown)
+  @stored Map.new(@written_values ++ @legacy_values, &{Atom.to_string(&1), &1})
   @refusal "must be one of %{values}"
 
   defoverridable cast_input: 2, apply_atomic_constraints: 2, generator: 1
@@ -105,15 +116,11 @@ defmodule AshAgent.Approval.Basis do
   end
 
   # A word outside the list is not an error: one row's would fail the read of every row.
+  # The text is compared as it is: `match/1` ignores case, for people's input.
   @impl Ash.Type
   def cast_stored(nil, _constraints), do: {:ok, nil}
 
-  def cast_stored(value, _constraints) do
-    case match(value) do
-      {:ok, basis} -> {:ok, basis}
-      :error -> {:ok, :unknown}
-    end
-  end
+  def cast_stored(value, _constraints), do: {:ok, Map.get(@stored, value, :unknown)}
 
   # What a filter names: the old rows can be looked for.
   @impl Ash.Type

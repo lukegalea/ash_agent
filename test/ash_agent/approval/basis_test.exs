@@ -53,7 +53,9 @@ defmodule AshAgent.Approval.BasisTest do
   defp legacy, do: hd(Basis.legacy())
 
   # Words the type does not list: one no atom exists for, one whose atom surely does.
-  defp strangers, do: ["basis_#{Ash.UUID.generate()}", "standard", "false", ""]
+  # The last two are listed words in another case or with a space.
+  defp strangers,
+    do: ["basis_#{Ash.UUID.generate()}", "standard", "false", "", "Four_Eyes", "small_team "]
 
   setup do
     on_exit(&Authority.restore/0)
@@ -137,6 +139,11 @@ defmodule AshAgent.Approval.BasisTest do
         assert {:error, _refused} = Ash.Type.cast_input(Basis, value, [])
       end
     end
+
+    test "the generator gives every value written today, and none of the past" do
+      generated = Basis |> Ash.Type.generator([]) |> Enum.take(500) |> Enum.uniq()
+      assert Enum.sort(generated) == Enum.sort(Basis.written())
+    end
   end
 
   describe "a row that stores a value of the past" do
@@ -184,6 +191,19 @@ defmodule AshAgent.Approval.BasisTest do
         assert stored(row) == word
       end
     end
+
+    test "once stale is asked again with a new key: the same key returns the old row", %{
+      nurse: nurse
+    } do
+      row = nurse |> approved!() |> store!(retired())
+      assert :stale = Domain.execute_invocation!(%{"id" => row.id}, actor: %{id: "machinery"})
+
+      again = &Domain.invoke!(@suspend, row.args, %{key: &1}, actor: nurse)
+
+      assert %{id: id, status: :stale} = again.(row.invocation_key)
+      assert id == row.id
+      assert %{status: :awaiting_approval} = again.("basis:#{Ash.UUID.generate()}")
+    end
   end
 
   describe "a write of a value of the past" do
@@ -229,6 +249,22 @@ defmodule AshAgent.Approval.BasisTest do
       assert stored(row) == "small_team"
       assert {:ok, _row} = write_expression(accepting(row), "four_eyes")
       assert stored(row) == "four_eyes"
+    end
+
+    # The exception the type's docs name: Ash asks a type nothing about a wrapped value.
+    test "is not refused when it is wrapped as already checked, and still decides nothing", %{
+      nurse: nurse
+    } do
+      row = approved!(nurse)
+      wrapped = {:atomic, Ash.Expr.expr(fragment("?::text", ^retired()))}
+
+      assert %{status: :success} =
+               Accepting
+               |> Ash.Query.filter(id == ^row.id)
+               |> Ash.bulk_update(:record, %{}, atomic_update: %{approval_basis: wrapped})
+
+      assert stored(row) == retired()
+      assert Approval.stale_reason(Domain.get_invocation!(row.id)) == "approval_basis_retired"
     end
 
     test "a basis a decision computes is always one that may be written" do
