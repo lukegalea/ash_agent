@@ -350,6 +350,22 @@ defmodule AshAgent.Mission.DoneCondition do
       "verdict" => Verdict.normal(result["verdict"]),
       "reasons" => Enum.map(List.wrap(result["reasons"]), &to_string/1)
     }
+    |> keep(result)
+  end
+
+  # What a judge rested on travels with its entry (the cited atom ids, the results it
+  # was decided from, a ledger reference when the judge names one), so the run's
+  # verdict can be followed to the judge's record.
+  @entry_extras ["cited", "judged", "ledger"]
+
+  defp keep(entry, result) do
+    Enum.reduce(@entry_extras, entry, fn key, acc ->
+      case result[key] do
+        nil -> acc
+        [] -> acc
+        value -> Map.put(acc, key, value)
+      end
+    end)
   end
 
   defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
