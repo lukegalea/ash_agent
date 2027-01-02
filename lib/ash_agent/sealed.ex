@@ -121,9 +121,10 @@ defmodule AshAgent.Sealed do
   """
   @spec unsealable(map(), module(), [atom()]) :: [atom()]
   def unsealable(dsl, fragment, sealable) do
+    kept = MapSet.new(Info.attributes(dsl), & &1.name)
+
     for %{name: name} <- Info.attributes(fragment.spark_dsl_config()),
-        name not in sealable,
-        is_nil(Info.attribute(dsl, name)),
+        name not in sealable and name not in kept,
         do: name
   end
 

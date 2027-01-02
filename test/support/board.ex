@@ -20,6 +20,7 @@ defmodule AshAgent.Test.Board do
       loses a race (`Ash.Error.Changes.StaleRecord`, an invalid-class error the board
       knows nothing about);
     * `:accept_then_raise`: it takes the notice, and the caller then raises;
+    * `{:raise, text}`: as `:accept_then_raise`, with `text` as the message;
     * `{:hold, pid}`: it tells `pid` it has the call (`{:board_holding, caller}`) and takes
       the notice only when the caller is sent `:board_release`: a slow service.
 
@@ -78,6 +79,7 @@ defmodule AshAgent.Test.Board do
   end
 
   defp answer(:accept_then_raise, _key), do: raise("the caller fell over after the board")
+  defp answer({:raise, text}, _key), do: raise(text)
   defp answer(_accept, key), do: {:ok, %{"ref" => key}}
 
   @doc "The notice under `key`, as the board's lookup answers it."

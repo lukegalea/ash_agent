@@ -15,7 +15,6 @@ defmodule AshAgent.SealedTest do
   use AshAgent.DataCase, async: false
 
   require Ash.Query
-  require Logger
 
   alias AshAgent.Invocation.Executor
   alias AshAgent.Mission.Approval
@@ -23,7 +22,8 @@ defmodule AshAgent.SealedTest do
   alias AshAgent.Run.{Journal, Park, Stepper}
   alias AshAgent.Sealed
   alias AshAgent.Test.{Board, Domain, ExecutionIdentity, ScriptedModel}
-  alias AshAgent.Test.Sealed.{Agents, Invocation, Run, Step, Vault}
+  alias AshAgent.Test.Sealed.{Agents, Invocation, Run, Step, Unsealed, Vault}
+  alias Spark.Dsl.Transformer
 
   @agent "clinic.sealed_reader"
   @input "SYNTHETIC CANARY: what is missing for RN-1?"
@@ -324,7 +324,8 @@ defmodule AshAgent.SealedTest do
 
         # The instructions of every model call held the variable's value.
         for request <- ScriptedModel.requests(),
-            do: assert(inspect(request.messages, limit: :infinity) =~ "ward CANARY")
+            do:
+              assert(inspect(request.messages, structs: false, limit: :infinity) =~ "ward CANARY")
       end
 
       test "a decision no person made writes nothing", %{nurse: nurse} = context do
@@ -548,6 +549,26 @@ defmodule AshAgent.SealedTest do
       assert log =~ "step write refused: permanent error: Postgrex.Error"
     end
 
+    test "names the kind of what a tool call raised", %{nurse: nurse} do
+      Board.mode({:raise, @reason})
+
+      call =
+        Invocation
+        |> Ash.ActionInput.for_action(
+          :invoke,
+          %{
+            target: "AshAgent.Test.CredentialCheck.post_notice",
+            args: %{licence_number: "RN-CANARY"},
+            key: "sealed-post"
+          },
+          actor: nurse
+        )
+        |> Ash.run_action!()
+
+      log = sealed(fn -> Executor.execute(Invocation, call.id, machinery()) end)
+      assert log =~ "post_notice raised: Ash.Error.Unknown"
+    end
+
     test "names a run's refusal by its code, without the host's reason", %{nurse: nurse} do
       Application.put_env(:ash_agent, :test_prepare, fn _run, _messages ->
         {:fail, :permanent, "no_login", @reason}
@@ -603,36 +624,6 @@ defmodule AshAgent.SealedTest do
   end
 
   describe "a field nothing seals" do
-    defmodule Anything do
-      use Ash.Domain, validate_config_inclusion?: false
-
-      resources do
-        allow_unregistered? true
-      end
-    end
-
-    defmodule Unsealed do
-      use Ash.Resource, domain: AshAgent.SealedTest.Anything
-
-      attributes do
-        uuid_primary_key :id
-        attribute :kept, :binary
-      end
-
-      calculations do
-        calculate :lost, :string, {Ash.Resource.Calculation.Concat, keys: [:id]}
-      end
-
-      actions do
-        defaults [:read]
-
-        update :write do
-          accept []
-          require_atomic? false
-        end
-      end
-    end
-
     test "is refused, and not dropped" do
       changeset = %Unsealed{id: Ash.UUID.generate()} |> Ash.Changeset.for_update(:write, %{})
 
@@ -650,7 +641,48 @@ defmodule AshAgent.SealedTest do
     end
   end
 
+  describe "what the host does not expect" do
+    @tag style: :change
+    test "a reason given for a step that does not park is not stored", %{nurse: nurse} do
+      run = start!(nurse)
+      assert {:ok, run} = act(run, :claim_step, %{}, %{id: "machinery"})
+
+      input = %{epoch: run.lease_epoch, outcome: :running, blocked_reason: @reason}
+      act!(run, :record_step, input, %{id: "machinery"})
+      assert value(run, :blocked_reason) == nil
+    end
+
+    test "the changeset of a continuation does not show the conversation", %{nurse: nurse} do
+      ScriptedModel.script!([answer("the CANARY form")])
+      run = start!(nurse)
+      assert {:ok, :completed} = step(run)
+
+      changeset =
+        Ash.Changeset.for_create(Run, :continue, %{run_id: run.id, note: @note}, actor: nurse)
+
+      changeset = Enum.reduce(changeset.before_transaction, changeset, & &1.(&2))
+      assert [_, _, _] = changeset.context.ash_agent_continue_steps.()
+      refute inspect(changeset, limit: :infinity, printable_limit: :infinity) =~ "CANARY"
+    end
+  end
+
   describe "what a host may not seal" do
+    for {resource, verifier, field} <- [
+          {Run, AshAgent.Run.Verifiers.VerifyHost, :fixtures},
+          {Invocation, AshAgent.Invocation.Verifiers.VerifyHost, :error_code},
+          {AshAgent.Test.Mission, AshAgent.Mission.Verifiers.VerifyHost, :criteria}
+        ] do
+      test "#{inspect(field)} of #{inspect(resource)} is refused by its verifier" do
+        dsl = unquote(resource).spark_dsl_config()
+        assert unquote(verifier).verify(dsl) == :ok
+
+        # What an extension that seals an attribute does to it.
+        sealed = Transformer.remove_entity(dsl, [:attributes], &(&1.name == unquote(field)))
+        assert {:error, [error]} = unquote(verifier).verify(sealed)
+        assert Exception.message(error) =~ "must keep #{inspect(unquote(field))} as an attribute"
+      end
+    end
+
     test "is named when its resource is compiled" do
       sealable = [:input, :output, :variables, :blocked_reason, :park_evidence, :verdict]
       dsl = Run.spark_dsl_config()
