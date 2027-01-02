@@ -14,6 +14,7 @@ defmodule AshAgent.Run.Journal do
   require Ash.Query
 
   alias AshAgent.Run.Info
+  alias AshAgent.Sealed
   alias AshAi.Transcript
   alias ReqLLM.Context
 
@@ -29,7 +30,7 @@ defmodule AshAgent.Run.Journal do
     |> Ash.Query.sort(seq: :asc)
     |> Ash.read(read_opts)
     |> case do
-      {:ok, steps} -> readable(steps, step, :parts, read_opts)
+      {:ok, steps} -> Sealed.open(steps, step, [:parts], read_opts)
       {:error, error} -> {:error, error}
     end
   end
@@ -105,11 +106,5 @@ defmodule AshAgent.Run.Journal do
       |> Ash.load!([field], tenant: opts[:tenant], authorize?: false)
       |> Map.get(field)
     end
-  end
-
-  defp readable(records, resource, field, opts) do
-    if Ash.Resource.Info.attribute(resource, field),
-      do: {:ok, records},
-      else: Ash.load(records, [field], opts)
   end
 end

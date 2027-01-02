@@ -39,7 +39,10 @@ defmodule AshAgent.Mission.Person do
     end
   end
 
-  defp principal(identity, changeset, context) do
+  @doc false
+  # Who the actor is. Says nothing of whether they may act: `require/5` does.
+  @spec principal(module(), Ash.Changeset.t(), map()) :: {:ok, map()} | {:error, term()}
+  def principal(identity, changeset, context) do
     case changeset.context do
       %{ash_agent: %{run_id: _}} -> {:ok, %{type: :automation, id: "agent run"}}
       %{ash_agent: %{invocation_id: _}} -> {:ok, %{type: :automation, id: "invocation"}}

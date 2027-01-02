@@ -371,8 +371,18 @@ end
    `AshAgent.Run.Changes.Wake` on your invocation resource's updates, and keep the `:step` sweep: a lost wake-up costs
    a sweep's delay, never a parked run. An invocation resource that names its run resource (`run`) and lacks `Wake`
    does not compile: without it every run idles until the sweep.
-9. The run's `input` and `output` and the step's `parts` are marked `sensitive?`: seal them if you encrypt content at
-   rest. The package reads a sealed field through the calculation that opens it.
+9. To encrypt content at rest, seal the step's `parts` and, of the run, any of `input`, `output`, `variables`,
+   `blocked_reason`, `park_evidence` and `verdict`. All but `verdict` are marked `sensitive?`. Seal `verdict` too when you
+   seal `output`: it holds the reasons of the checks, which may quote the answer, and the note of a person's decision.
+   Seal no other attribute of the fragment: the run resource gives a compiler warning that names it. The same holds
+   for an invocation (`args`, `result`, `rejection_details`) and for a mission, of which nothing can be sealed, since
+   its approval is compared with the mission as it is read.
+   The package writes a sealed field as the argument of the same name while the action's changes run, whether the
+   action declares it or not. A change of yours that seals it reads that argument in `change/3` and removes it; what
+   is left is sealed by `ash_cloak` with your vault. A field is emptied by setting its `encrypted_` column to nil, with
+   no key needed. A write that nothing seals is refused. Where you seal a run's `blocked_reason`, the log and the
+   `:park` and `:fail_fast` telemetry events leave the host's reason out (`reason` is nil).
+   Your done-condition gets the run as stored: open a sealed field with `AshAgent.Run.Journal.value/3`.
 10. A model call that fails, or a model profile your runtime cannot use now, records nothing: the run stays `running`
     until its lease expires and `recover` queues it again, so the deadline bounds the retries.
 11. Every model call holds what is left of the run's token budget before it is made (`reserve`) and is settled after

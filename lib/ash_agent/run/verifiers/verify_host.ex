@@ -5,7 +5,8 @@ defmodule AshAgent.Run.Verifiers.VerifyHost do
   @moduledoc """
   Checks that a resource including `AshAgent.Run` supplies what the fragment needs: every
   option of the `run` section; when it names a `mission`, that its invocation resource names it
-  back; and, when it uses `AshOban`, triggers named `:step` and
+  back; that it seals none of the fragment's attributes but those the package opens
+  (`AshAgent.Sealed`); and, when it uses `AshOban`, triggers named `:step` and
   `:recover` that run the actions of the same names.
   """
 
@@ -21,6 +22,8 @@ defmodule AshAgent.Run.Verifiers.VerifyHost do
     runtime: "AshAgent.Runtime"
   ]
 
+  @sealable [:input, :output, :variables, :blocked_reason, :park_evidence, :verdict]
+
   @impl true
   def verify(dsl) do
     module = Verifier.get_persisted(dsl, :module)
@@ -28,6 +31,7 @@ defmodule AshAgent.Run.Verifiers.VerifyHost do
     (Enum.map(@options, &option(dsl, &1)) ++
        [
          missions(dsl, module),
+         sealed(dsl),
          trigger(dsl, :step, "start and every step enqueue it for a run with work to do"),
          trigger(dsl, :recover, "it queues again a run whose worker died holding the lease")
        ])
@@ -38,6 +42,14 @@ defmodule AshAgent.Run.Verifiers.VerifyHost do
     |> case do
       [] -> :ok
       errors -> {:error, errors}
+    end
+  end
+
+  defp sealed(dsl) do
+    for name <- AshAgent.Sealed.unsealable(dsl, AshAgent.Run, @sealable) do
+      {[:attributes, name],
+       "a run resource must keep #{inspect(name)} as an attribute: the package reads it as one. " <>
+         "Seal only #{Enum.map_join(@sealable, ", ", &inspect/1)}"}
     end
   end
 

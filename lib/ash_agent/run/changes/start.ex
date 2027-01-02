@@ -72,10 +72,16 @@ defmodule AshAgent.Run.Changes.Start do
   alias AshAgent.Mission.{Account, Scope}
   alias AshAgent.Mission.Info, as: MissionInfo
   alias AshAgent.Run.{Enqueue, Info, Subject}
+  alias AshAgent.Sealed
 
   @impl true
   def change(changeset, _opts, context) do
+    # Read now: a host that seals them has taken them by the time the version is pinned. A
+    # function, so that a changeset shown in an error or a log does not show them.
+    variables = Sealed.given(changeset, :variables) || %{}
+
     changeset
+    |> Ash.Changeset.put_context(:ash_agent_variables, fn -> variables end)
     |> default_key()
     |> bind_mission(context)
     |> read_subject(context)
@@ -391,7 +397,7 @@ defmodule AshAgent.Run.Changes.Start do
   end
 
   defp variables(changeset, version) do
-    values = Ash.Changeset.get_attribute(changeset, :variables) || %{}
+    values = changeset.context.ash_agent_variables.()
 
     case Definition.missing_variables(version.instructions, values) do
       [] ->

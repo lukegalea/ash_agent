@@ -30,6 +30,7 @@ defmodule AshAgent.Run.Changes.Resume do
   require Ash.Expr
 
   alias AshAgent.Run.Changes.PersonTurn
+  alias AshAgent.Sealed
 
   @impl true
   def change(changeset, _opts, context) do
@@ -37,7 +38,7 @@ defmodule AshAgent.Run.Changes.Resume do
 
     changeset
     |> Ash.Changeset.filter(Ash.Expr.expr(park_count == ^data.park_count))
-    |> unpark(data)
+    |> unpark(data, context)
     |> note(Ash.Changeset.get_argument(changeset, :note), data, context)
   end
 
@@ -48,7 +49,7 @@ defmodule AshAgent.Run.Changes.Resume do
 
   def parked?(_run), do: false
 
-  defp unpark(changeset, data) do
+  defp unpark(changeset, data, context) do
     if parked?(data) do
       now = DateTime.utc_now()
 
@@ -56,12 +57,11 @@ defmodule AshAgent.Run.Changes.Resume do
       |> AshStateMachine.transition_state(:queued)
       |> Ash.Changeset.force_change_attributes(%{
         blocked_on: nil,
-        blocked_reason: nil,
         park_kind: nil,
-        park_evidence: nil,
         parked_at: nil,
         deadline_at: deadline(data.deadline_at, data.parked_at, now)
       })
+      |> Sealed.put_all(%{blocked_reason: nil, park_evidence: nil}, context)
     else
       changeset
     end

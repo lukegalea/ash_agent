@@ -36,7 +36,8 @@ defmodule AshAgent.Run.Changes.RecordStep do
   (with `failure_class` and `error_code`, and with `blocked_reason` when it failed rather
   than park once more). The counters add up what the step did. A step
   that parks the run (`parks`) waits on a park reason with `blocked_reason`, `park_kind` and
-  `park_evidence`, and records when in `parked_at`.
+  `park_evidence`, and records when in `parked_at`. A host may seal `blocked_reason`,
+  `park_evidence` and `verdict` as it does `output` (`AshAgent.Sealed`).
   """
 
   use Ash.Resource.Change
@@ -45,6 +46,10 @@ defmodule AshAgent.Run.Changes.RecordStep do
 
   alias AshAgent.ExecutionIdentity
   alias AshAgent.Run.{Enqueue, Info, Stepper}
+  alias AshAgent.Sealed
+
+  # The arguments the action names as the attributes they are written to.
+  @content [:blocked_reason, :park_evidence, :verdict]
 
   @impl true
   def change(changeset, _opts, context) do
@@ -52,6 +57,11 @@ defmodule AshAgent.Run.Changes.RecordStep do
     steps = Ash.Changeset.get_argument(changeset, :steps) || []
     outcome = Ash.Changeset.get_argument(changeset, :outcome)
     arg = &Ash.Changeset.get_argument(changeset, &1)
+
+    {content, state} = outcome |> state_attributes(changeset) |> Map.split(@content)
+
+    content =
+      if arg.(:verdict), do: Map.put(content, :verdict, arg.(:verdict)), else: content
 
     changeset
     |> Ash.Changeset.filter(Ash.Expr.expr(step_seq == ^data.step_seq))
@@ -67,10 +77,11 @@ defmodule AshAgent.Run.Changes.RecordStep do
       }
       |> Map.merge(if turn?(steps) or arg.(:parks) > 0, do: %{claims_since_turn: 0}, else: %{})
       |> Map.merge(if arg.(:self_checked), do: %{self_checked?: true}, else: %{})
-      |> Map.merge(if arg.(:verdict), do: %{verdict: arg.(:verdict)}, else: %{})
-      |> Map.merge(state_attributes(outcome, changeset))
+      |> Map.merge(state)
       |> Map.merge(if arg.(:tainted), do: %{tainted?: true}, else: %{})
     )
+    |> Sealed.drop(@content)
+    |> Sealed.put_all(content, context)
     |> Ash.Changeset.after_action(fn changeset, run ->
       with :ok <- append(changeset, context, run, data.step_seq, steps),
            :ok <- invoke(changeset, context, run, arg.(:invocations) || []) do

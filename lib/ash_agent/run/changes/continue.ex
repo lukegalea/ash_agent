@@ -71,6 +71,7 @@ defmodule AshAgent.Run.Changes.Continue do
   alias AshAgent.Mission.Person
   alias AshAgent.Run.Changes.{RecordStep, Start}
   alias AshAgent.Run.{Info, Journal, Stepper, Toolset}
+  alias AshAgent.Sealed
 
   @continuable [:completed, :failed]
 
@@ -84,7 +85,7 @@ defmodule AshAgent.Run.Changes.Continue do
          :ok <- not_continued(changeset, run),
          {:ok, version} <- version(changeset, run) do
       changeset
-      |> carry(run)
+      |> carry(run, context)
       |> Ash.Changeset.before_transaction(&person(&1, context))
       |> Ash.Changeset.before_transaction(&journal(&1, run, version))
       |> Ash.Changeset.after_action(&seed(&1, &2, context))
@@ -162,20 +163,24 @@ defmodule AshAgent.Run.Changes.Continue do
 
   # --- the new run ---------------------------------------------------------
 
-  defp carry(changeset, run) do
+  defp carry(changeset, run, context) do
     changeset
     |> Ash.Changeset.set_context(%{ash_agent_continue: run})
     |> Ash.Changeset.force_change_attributes(%{
       continued_from_id: run.id,
       mode: run.mode,
       fixtures: run.fixtures,
-      variables: Journal.value(run, :variables, tenant: changeset.tenant),
       origin: run.origin,
       subject_type: run.subject_type,
       subject_id: run.subject_id,
       mission_id: run.mission_id,
       tainted?: run.tainted?
     })
+    |> Sealed.put(
+      :variables,
+      Journal.value(run, :variables, tenant: changeset.tenant),
+      context
+    )
     |> keep(:correlation_id, run.correlation_id)
   end
 
@@ -218,7 +223,9 @@ defmodule AshAgent.Run.Changes.Continue do
       |> then(
         &if(tainted?, do: Ash.Changeset.force_change_attribute(&1, :tainted?, true), else: &1)
       )
-      |> Ash.Changeset.put_context(:ash_agent_continue_steps, seeded)
+      # A function, so that a changeset shown in an error or a log does not show the
+      # conversation.
+      |> Ash.Changeset.put_context(:ash_agent_continue_steps, fn -> seeded end)
     else
       {:error, error} -> Ash.Changeset.add_error(changeset, error)
     end
@@ -279,7 +286,7 @@ defmodule AshAgent.Run.Changes.Continue do
   end
 
   defp seed(changeset, run, context) do
-    steps = changeset.context[:ash_agent_continue_steps] || []
+    steps = changeset.context.ash_agent_continue_steps.()
 
     with :ok <- RecordStep.append(changeset, context, run, 0, steps),
          do: {:ok, run}

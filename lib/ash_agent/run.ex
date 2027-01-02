@@ -287,8 +287,11 @@ defmodule AshAgent.Run do
   ## What the fragment does not declare
 
   Tenancy, ownership, policies, triggers, relationships to host resources, encryption
-  and the `postgres` block. `input`, `output` and `variables` are marked `sensitive?`; a host that
-  encrypts content at rest seals them.
+  and the `postgres` block. `input`, `output`, `variables`, `blocked_reason` and `park_evidence`
+  are marked `sensitive?`; a host that encrypts content at rest seals them, and may seal
+  `verdict`, which holds the reasons of the checks and a person's note and so may quote the
+  answer. The package reads and writes each of the six through `AshAgent.Sealed`. Any other
+  attribute of the fragment must stay as it is.
   """
 
   use Spark.Dsl.Fragment,
@@ -674,9 +677,8 @@ defmodule AshAgent.Run do
       change transition_state(:cancelled)
       change set_attribute(:cancel_requested_at, &DateTime.utc_now/0)
       change set_attribute(:blocked_on, nil)
-      change set_attribute(:blocked_reason, nil)
+      change {AshAgent.Run.Changes.Clear, fields: [:blocked_reason, :park_evidence]}
       change set_attribute(:park_kind, nil)
-      change set_attribute(:park_evidence, nil)
       change set_attribute(:parked_at, nil)
       # Its lease stays: the worker that holds it may be in a model call, which nobody has
       # counted yet (`AshAgent.Mission.Account`). `settle` ends it.
