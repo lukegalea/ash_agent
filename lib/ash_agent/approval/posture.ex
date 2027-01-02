@@ -31,7 +31,6 @@ defmodule AshAgent.Approval.Posture do
 
   @postures [:standard, :small_team, :implementation]
   @max_implementation_days 120
-  @bases [:confirm, :four_eyes, :small_team, :implementation]
 
   @typedoc "One of the three postures."
   @type posture :: :standard | :small_team | :implementation
@@ -78,9 +77,12 @@ defmodule AshAgent.Approval.Posture do
   @spec max_implementation_days() :: pos_integer()
   def max_implementation_days, do: @max_implementation_days
 
-  @doc "The four values an approval's `approval_basis` may take."
+  @doc """
+  The four values an approval decided today may record as its `approval_basis`. Old rows
+  may hold others (`AshAgent.Approval.Basis`).
+  """
   @spec bases() :: [basis()]
-  def bases, do: @bases
+  defdelegate bases, to: AshAgent.Approval.Basis, as: :written
 
   @doc """
   The posture in force at `now`: `posture` with its `ends_at`, which nothing

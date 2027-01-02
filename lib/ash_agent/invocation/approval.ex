@@ -36,7 +36,7 @@ defmodule AshAgent.Invocation.Approval do
   approval granted for one request never runs a different one.
   """
 
-  alias AshAgent.Approval.Posture
+  alias AshAgent.Approval.{Basis, Posture}
   alias AshAgent.Digest
   alias AshAgent.Invocation.{Info, Target}
 
@@ -208,6 +208,9 @@ defmodule AshAgent.Invocation.Approval do
       target only, with `opts[:approver]` as the person deciding: the
       `decided_by_id` of an arriving decision, and at a claim the row's
       `approved_by_id`.
+    * `"approval_basis_retired"`: the approval the row carries rested on a rule that is no
+      longer there to ask again (`AshAgent.Approval.Basis.past?/1`). What ran under it
+      stays as it is recorded; nothing new runs on it.
 
   The preconditions' records are read without authorization, in `opts[:tenant]`: this is
   the machinery checking what was approved, not a person reading.
@@ -240,6 +243,9 @@ defmodule AshAgent.Invocation.Approval do
         bound(invocation, target_digest, preconditions, manifest_digest) !=
             invocation.approval_digest ->
           "approval_changed"
+
+        Basis.past?(Map.get(invocation, :approval_basis)) ->
+          "approval_basis_retired"
 
         excluded_requester?(invocation, opts, now) ->
           "approved_by_requester"
