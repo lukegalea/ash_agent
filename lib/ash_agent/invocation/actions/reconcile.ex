@@ -15,6 +15,8 @@ defmodule AshAgent.Invocation.Actions.Reconcile do
     primary_key = input.arguments.primary_key
     id = Map.get(primary_key, "id") || Map.get(primary_key, :id)
 
-    AshAgent.Invocation.Reconciler.reconcile(input.resource, id, Ash.Context.to_opts(context))
+    AshAgent.Sealed.reported(input.resource, fn ->
+      AshAgent.Invocation.Reconciler.reconcile(input.resource, id, Ash.Context.to_opts(context))
+    end)
   end
 end

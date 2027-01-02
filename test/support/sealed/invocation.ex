@@ -7,7 +7,7 @@ defmodule AshAgent.Test.Sealed.Invocation do
   use Ash.Resource,
     domain: AshAgent.Test.Domain,
     data_layer: AshPostgres.DataLayer,
-    extensions: [AshCloak],
+    extensions: [AshCloak, AshOban],
     fragments: [AshAgent.Invocation]
 
   @content [:args, :result, :rejection_details]
@@ -33,6 +33,40 @@ defmodule AshAgent.Test.Sealed.Invocation do
     release_manifest(AshAgent.Test.ReleaseManifest)
     run(AshAgent.Test.Sealed.Run)
     authority(AshAgent.Test.Authority)
+  end
+
+  oban do
+    triggers do
+      trigger :execute do
+        action :execute
+        where expr(status == :ready)
+        read_action :read
+        stream_with :full_read
+        queue :sealed
+        scheduler_cron "* * * * *"
+        max_attempts 2
+        lock_for_update? false
+        actor_persister :none
+        default_actor %{id: "machinery"}
+        worker_module_name AshAgent.Test.Sealed.Invocation.ExecuteWorker
+        scheduler_module_name AshAgent.Test.Sealed.Invocation.ExecuteScheduler
+      end
+
+      trigger :reconcile do
+        action :reconcile
+        where expr(status in [:executing, :dispatched, :outcome_unknown])
+        read_action :read
+        stream_with :full_read
+        queue :sealed
+        scheduler_cron "* * * * *"
+        max_attempts 2
+        lock_for_update? false
+        actor_persister :none
+        default_actor %{id: "machinery"}
+        worker_module_name AshAgent.Test.Sealed.Invocation.ReconcileWorker
+        scheduler_module_name AshAgent.Test.Sealed.Invocation.ReconcileScheduler
+      end
+    end
   end
 
   changes do

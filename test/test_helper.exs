@@ -11,5 +11,8 @@ Ecto.Migrator.run(AshAgent.Test.Repo, Path.expand("priv/repo/migrations"), :up, 
 
 Ecto.Adapters.SQL.Sandbox.mode(AshAgent.Test.Repo, :manual)
 
+# The jobs of the host that declares triggers, run only where a test drains them.
+{:ok, _} = Oban.start_link(repo: AshAgent.Test.Repo, testing: :manual)
+
 ScopedEnv.Test.start!()
 ExUnit.start()

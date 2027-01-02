@@ -567,6 +567,7 @@ defmodule AshAgent.Run do
       change transition_state(:queued)
       change set_attribute(:lease_expires_at, nil)
       change AshAgent.Run.Changes.EnqueueStep
+      change AshAgent.Run.Changes.NameErrors
     end
 
     update :reserve do

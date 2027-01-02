@@ -11,7 +11,7 @@ defmodule AshAgent.Test.Sealed.Run do
   use Ash.Resource,
     domain: AshAgent.Test.Domain,
     data_layer: AshPostgres.DataLayer,
-    extensions: [AshAgent.Effects, AshCloak],
+    extensions: [AshAgent.Effects, AshCloak, AshOban],
     fragments: [AshAgent.Run, AshAgent.Delegation]
 
   @content [:input, :output, :variables, :blocked_reason, :park_evidence, :verdict]
@@ -40,12 +40,61 @@ defmodule AshAgent.Test.Sealed.Run do
     done_condition(AshAgent.Test.DoneCondition)
   end
 
+  oban do
+    triggers do
+      trigger :step do
+        action :step
+        where expr(needs_step)
+        read_action :read
+        stream_with :full_read
+        queue :sealed
+        scheduler_cron "* * * * *"
+        max_attempts 2
+        lock_for_update? false
+        actor_persister :none
+        default_actor %{id: "machinery"}
+        on_error :gave_up
+        worker_module_name AshAgent.Test.Sealed.Run.StepWorker
+        scheduler_module_name AshAgent.Test.Sealed.Run.StepScheduler
+      end
+
+      trigger :recover do
+        action :recover
+        where expr(status == :running and lease_expires_at <= now())
+        read_action :read
+        stream_with :full_read
+        queue :sealed
+        scheduler_cron "* * * * *"
+        max_attempts 2
+        lock_for_update? false
+        actor_persister :none
+        default_actor %{id: "machinery"}
+        worker_module_name AshAgent.Test.Sealed.Run.RecoverWorker
+        scheduler_module_name AshAgent.Test.Sealed.Run.RecoverScheduler
+      end
+    end
+  end
+
   effects do
     action :delegate,
       kind: :execute,
       destructive?: false,
       open_world?: false,
       intent: :execute
+  end
+
+  actions do
+    update :gave_up do
+      description "What a host does when a step has failed for the last time: here, tells the test."
+      accept []
+      require_atomic? false
+      argument :error, :term
+
+      change fn changeset, _context ->
+        send(self(), {:gave_up, Ash.Changeset.get_argument(changeset, :error)})
+        changeset
+      end
+    end
   end
 
   changes do

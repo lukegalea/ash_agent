@@ -158,6 +158,56 @@ defmodule AshAgent.Sealed do
 
   def result(result, _resource), do: result
 
+  @doc """
+  What `fun`, the body of a trigger's action, returns or raises. Where the host of `resource`
+  encrypts any content, an error is named by its type, as `result/2` does, and its stack shows
+  arities. The errors `ash_oban` looks for are left as they are.
+  """
+  @spec reported(Ash.Resource.t(), (-> term())) :: term()
+  def reported(resource, fun), do: if(encrypts?(resource), do: named(fun), else: fun.())
+
+  defp named(fun) do
+    case fun.() do
+      {:error, error} -> {:error, name(error)}
+      result -> result
+    end
+  rescue
+    error -> reraise name(error), arities(__STACKTRACE__)
+  catch
+    kind, reason -> :erlang.raise(kind, exit_kind(reason), arities(__STACKTRACE__))
+  end
+
+  # A job is rescheduled, cancelled or left alone for these. ash_oban looks for one alone, in
+  # an error class or a list of it.
+  @looked_for [
+    Ash.Error.Changes.StaleRecord,
+    AshOban.Errors.TriggerNoLongerApplies,
+    AshOban.Errors.SnoozeJob,
+    AshOban.Errors.CancelJob
+  ]
+
+  # A hook of an action sees what went wrong as the changeset or as a list of errors.
+  defp name(%Ash.Changeset{errors: errors} = changeset),
+    do: if(looked_for?(errors), do: changeset, else: name(errors))
+
+  defp name(error) do
+    cond do
+      looked_for?(error) -> error
+      is_list(error) and List.improper?(error) -> kind(error)
+      is_list(error) -> Enum.map(error, &kind/1)
+      true -> kind(error)
+    end
+  end
+
+  defp looked_for?(%module{}) when module in @looked_for, do: true
+  defp looked_for?(%{errors: [error]}), do: looked_for?(error)
+  defp looked_for?([error]), do: looked_for?(error)
+  defp looked_for?(_error), do: false
+
+  # `{:timeout, {GenServer, :call, arguments}}`, say: why, and not with what.
+  defp exit_kind(reason) when is_tuple(reason) and is_atom(elem(reason, 0)), do: elem(reason, 0)
+  defp exit_kind(reason), do: kind(reason)
+
   defp kind(error) when is_exception(error), do: %AshAgent.Sealed.Error{type: type(error)}
   defp kind(reason) when is_atom(reason), do: reason
   defp kind(_term), do: :not_an_exception
@@ -171,14 +221,14 @@ defmodule AshAgent.Sealed do
   in the stack, which `Exception.format_stacktrace/1` prints.
   """
   @spec stack(Exception.stacktrace()) :: String.t()
-  def stack(stacktrace) do
-    stacktrace
-    |> Enum.map(fn
+  def stack(stacktrace), do: stacktrace |> arities() |> Exception.format_stacktrace()
+
+  defp arities(stacktrace) do
+    Enum.map(stacktrace, fn
       {module, fun, args, location} when is_list(args) -> {module, fun, length(args), location}
       {fun, args, location} when is_list(args) -> {fun, length(args), location}
       entry -> entry
     end)
-    |> Exception.format_stacktrace()
   end
 
   @doc """
