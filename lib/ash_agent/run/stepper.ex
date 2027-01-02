@@ -877,10 +877,10 @@ defmodule AshAgent.Run.Stepper do
     do: record(run, Map.merge(counts, %{outcome: :completed, output: output}), opts)
 
   defp done(run, version, output, counts, opts) do
-    condition = Info.done_condition(run.__struct__)
-
     case mission(run, opts) do
       {:ok, mission} ->
+        condition = done_condition(mission, run)
+
         case self_check(condition, run, mission) do
           nil ->
             case renew(condition, run, mission, opts) do
@@ -901,6 +901,15 @@ defmodule AshAgent.Run.Stepper do
       {:error, reason} ->
         verdict = unchecked(run, "the run's mission cannot be read: #{inspect(reason)}")
         route(run, version, output, verdict, counts, opts)
+    end
+  end
+
+  # The mission's own done-condition when it names one (`done_condition`), else the
+  # run resource's (`run` section, `AshAgent.Run.Info.done_condition/1`).
+  defp done_condition(mission, run) do
+    case Map.get(mission, :done_condition) do
+      nil -> Info.done_condition(run.__struct__)
+      module -> module
     end
   end
 

@@ -442,6 +442,55 @@ defmodule AshAgent.MissionTest do
       assert {:ok, :completed} = step(run)
     end
 
+    test "a mission's own done-condition decides its runs, not the run resource's", %{
+      nurse: nurse
+    } do
+      done_condition(self_check_prompt: "SYNTHETIC: the run's own self check.")
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
+
+      mission = mission!(published!(), %{done_condition: AshAgent.Test.MissionDoneCondition})
+      assert mission.done_condition == AshAgent.Test.MissionDoneCondition
+
+      run = mission |> approved!(nurse) |> start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert text(List.last(steps(run))) =~ "the mission's own self check"
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "a mission that names no done-condition falls back to the run resource's", %{
+      nurse: nurse
+    } do
+      done_condition(self_check_prompt: "SYNTHETIC: the run's own self check.")
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+
+      assert {:ok, :queued} = step(run)
+      assert text(List.last(steps(run))) =~ "the run's own self check"
+      assert {:ok, :completed} = step(run)
+    end
+
+    test "a mission's done-condition that is not a DoneCondition module is refused", %{
+      nurse: nurse
+    } do
+      assert {:error, error} =
+               Domain.define_mission(
+                 %{
+                   goal_item: "SYNTHETIC-ITEM-1",
+                   goal_version: 1,
+                   criteria: [@observed],
+                   criteria_lock: "lock-1",
+                   agent_key: @agent,
+                   agent_version_id: published!().id,
+                   max_tool_calls: 4,
+                   done_condition: String
+                 },
+                 actor: %{id: "author"}
+               )
+
+      assert Exception.message(error) =~ "does not implement AshAgent.Mission.DoneCondition"
+    end
+
     test "the self-check turn comes even when nothing has loaded the done-condition yet",
          %{nurse: nurse} do
       done_condition(self_check_prompt: "SYNTHETIC: check your work against each criterion.")

@@ -23,7 +23,9 @@ defmodule AshAgent.Mission.DoneCondition do
   ## Implementing one
 
   The host names its module in the run resource's `run` section (`done_condition`); the
-  default is `AshAgent.Mission.DoneCondition.Default`. `use AshAgent.Mission.DoneCondition`
+  default is `AshAgent.Mission.DoneCondition.Default`. A mission may name its own in its
+  `done_condition` (`AshAgent.Mission`), which decides its runs instead; the run resource's
+  is the fallback. `use AshAgent.Mission.DoneCondition`
   gives a module the staged check below with overridable defaults, so a host overrides only
   the stage it has something for:
 
