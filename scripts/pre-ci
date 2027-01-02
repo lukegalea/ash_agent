@@ -23,8 +23,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export MIX_ENV=test
 
-all=(compile compile-dev format credo usage-rules unused-deps codegen boundary boundary-self-test docs deps.audit hex.audit)
-push=(compile compile-dev format credo usage-rules unused-deps codegen boundary)
+all=(compile compile-dev format credo usage-rules unused-deps codegen boundary boundary-self-test review-check docs deps.audit hex.audit)
+push=(compile compile-dev format credo usage-rules unused-deps codegen boundary review-check)
 
 step() {
   case "$1" in
@@ -43,6 +43,9 @@ step() {
     boundary) scripts/check-boundary.sh ;;
     # The boundary check fails on a deliberate Phoenix reference.
     boundary-self-test) scripts/check-boundary-self-test.sh ;;
+    # The script behind the independent-review status
+    # (.github/workflows/independent-review.yml).
+    review-check) python3 -B -m unittest discover -s .github/independent-review ;;
     docs) MIX_ENV=dev mix docs ;;
     # mix_audit's advisory database.
     deps.audit) mix deps.audit ;;
