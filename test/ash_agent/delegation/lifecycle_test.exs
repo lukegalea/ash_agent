@@ -241,6 +241,30 @@ defmodule AshAgent.Delegation.LifecycleTest do
       assert inspect(told(child, "w3")) =~ "no tool calls left"
     end
 
+    test "a child asks the model, however many answers are in its journal", %{run: run} do
+      {_call, child} = child!(run, [{:text, "SYNTHETIC: a fourth"}, report()])
+      asked = length(ScriptedModel.requests())
+
+      for seq <- 1..3 do
+        Ash.Seed.seed!(
+          AshAgent.Test.Delegating.Step,
+          %{
+            run_id: child.id,
+            seq: seq,
+            role: :assistant,
+            parts: [%{"type" => "text", "text" => "SYNTHETIC: answer #{seq}"}],
+            tool_calls: []
+          },
+          tenant: clinic()
+        )
+      end
+
+      set!(child, step_seq: 3)
+      assert steps!(child) == :completed
+      assert length(ScriptedModel.requests()) == asked + 2
+      assert %{verdict: nil, blocked_on: nil} = reload(child)
+    end
+
     test "a child whose worker dies between the turn and its calls gets no more of them", %{
       run: run
     } do

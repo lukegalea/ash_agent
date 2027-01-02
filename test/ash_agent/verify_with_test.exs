@@ -130,6 +130,36 @@ defmodule AshAgent.VerifyWithTest do
                  recorder: Recorder}
       end
 
+      for {name, broken} <- [
+            routed_to_exit: :exiting_review,
+            routed_to_throw: :throwing_review
+          ] do
+        action name, :map do
+          argument :request, :string, allow_nil?: false
+          run fn input, _ctx -> {:ok, %{text: input.arguments.request}} end
+
+          prepare {VerifyWith,
+                   question: "Answers it.",
+                   on_low: {:route, broken},
+                   judge: FakeJudge,
+                   judge_opts: [answer: "review"],
+                   recorder: Recorder}
+        end
+      end
+
+      action :exiting_review do
+        argument :subject, :term
+
+        run fn input, _ctx ->
+          exit({:timeout, {GenServer, :call, [input.arguments.subject]}})
+        end
+      end
+
+      action :throwing_review do
+        argument :subject, :term
+        run fn input, _ctx -> throw(input.arguments.subject) end
+      end
+
       action :broken_review do
         argument :subject, :term
         run fn input, _ctx -> raise "cannot review #{inspect(input.arguments.subject)}" end
@@ -278,6 +308,16 @@ defmodule AshAgent.VerifyWithTest do
     assert {:ok, %{text: "card 4111"}} = run(:routed_nowhere, args)
     assert_received {:recorded, %{"routed" => "failed: " <> type}}
     assert type in ["RuntimeError", "Ash.Error.Unknown"]
+  end
+
+  test "a route that exits or throws is recorded by its type, and the result is returned" do
+    for {action, routed} <- [
+          routed_to_exit: "failed: exit, :timeout",
+          routed_to_throw: "failed: throw, a reason that is not text"
+        ] do
+      assert {:ok, %{text: "card 4111"}} = run(action, %{request: "card 4111"})
+      assert_received {:recorded, %{"verdict" => "review", "low" => true, "routed" => ^routed}}
+    end
   end
 
   test "a judge error is insufficient with its reason" do

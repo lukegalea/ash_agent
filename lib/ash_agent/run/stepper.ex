@@ -429,8 +429,8 @@ defmodule AshAgent.Run.Stepper do
     case Authority.scope(run, opts) do
       {:ok, scope} ->
         case undecided(run, version, messages) do
-          {:ok, output} ->
-            unfinished(run, version, output, opts)
+          {:ok, output, count} ->
+            unfinished(run, version, output, count, opts)
 
           nil ->
             toolset = Toolset.filter(toolset, &Scope.allows?(scope, run.__struct__, &1.resolved))
@@ -462,9 +462,12 @@ defmodule AshAgent.Run.Stepper do
       |> Enum.map(&answer_text/1)
       |> Enum.reject(&blank?/1)
 
-    with true <- length(answers) >= @max_unfinished,
+    # More than `@max_unfinished` on a journal written before there was a limit.
+    count = length(answers)
+
+    with true <- count >= @max_unfinished,
          {:ok, output} <- Output.cast(hd(answers), version.output_type) do
-      {:ok, output}
+      {:ok, output, count}
     else
       _ask_the_model -> nil
     end
@@ -473,9 +476,9 @@ defmodule AshAgent.Run.Stepper do
   defp answer_text(%{content: parts}),
     do: for(%{type: :text, text: text} <- parts || [], into: "", do: text || "")
 
-  defp unfinished(run, version, output, opts) do
+  defp unfinished(run, version, output, count, opts) do
     reason =
-      "the done-condition was started on #{@max_unfinished} answers and finished on none: " <>
+      "the done-condition was started on #{count} answers and finished on none: " <>
         "its process was ended, or it took longer than its lease"
 
     verdict = unchecked(run, reason)

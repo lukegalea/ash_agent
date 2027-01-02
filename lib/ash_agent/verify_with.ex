@@ -48,10 +48,28 @@ defmodule AshAgent.VerifyWith do
     * `{:route, action}`: the resource's `action` is run with the entry under
       `verification` and the result under `subject`, as far as it accepts those
       arguments, as the same actor and tenant (a review queue, for example). The result
-      is returned unchanged whether the route succeeds or not.
+      is returned unchanged whether the route succeeds, fails, exits or throws, and the
+      entry's `routed` says which. A route inside a transaction is the exception (below).
 
-  The preparation never fails the action. A judge is advisory by default: a
-  deterministic validation remains the safety gate.
+  The preparation never fails the action, but for a route that fails in a transaction. A
+  judge is advisory by default: a deterministic validation remains the safety gate.
+
+  ### A route in a transaction
+
+  When the judged action runs in a transaction (`transaction? true`, or a caller's on the
+  data layer of the resource or of its `touches_resources`), the route runs in it too. A
+  route that raises, exits, throws or is rolled back then fails the judged action, and
+  nothing either wrote is kept and no entry is recorded: to go on would commit what the
+  route wrote before it failed. To keep the result whatever the route does, leave the judged
+  action without a transaction; a route with `transaction? true` then has one of its own.
+
+  A review action without `transaction? true` that answers `{:error, _}` is not rolled back
+  by Ash: the rows it wrote are kept, and `routed` says that it failed. So declare
+  `transaction? true` on a review action that writes.
+
+  Two failures are not the preparation's to handle: a SQL error in the route fails a
+  transactional judged action whatever the route answers, and a linked task that dies in the
+  route ends the process that called the judged action.
 
   ## The entry
 
@@ -172,7 +190,10 @@ defmodule AshAgent.VerifyWith do
 
   defp returned(reason), do: name(reason)
 
-  defp exited(kind, reason), do: "#{kind}, #{name(reason)}"
+  @doc false
+  # What an exit or a throw is recorded as: its kind, and its type and never its value.
+  @spec exited(:exit | :throw, term()) :: String.t()
+  def exited(kind, reason), do: "#{kind}, #{name(reason)}"
 
   defp name(%_{} = struct), do: Storable.raised(struct)
   defp name(reason) when is_atom(reason), do: inspect(reason)

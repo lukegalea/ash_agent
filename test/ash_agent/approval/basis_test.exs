@@ -116,6 +116,16 @@ defmodule AshAgent.Approval.BasisTest do
     |> Ash.update()
   end
 
+  defp create_expression(value) do
+    Accepting
+    |> Ash.Changeset.for_create(:add, %{
+      invocation_key: "basis:#{Ash.UUID.generate()}",
+      target: @suspend
+    })
+    |> Ash.Changeset.atomic_set(:approval_basis, value)
+    |> Ash.create()
+  end
+
   defp stored(row) do
     AshAgent.Test.Repo.one!(
       from(i in "invocations", where: i.id == type(^row.id, Ecto.UUID), select: i.approval_basis)
@@ -289,23 +299,29 @@ defmodule AshAgent.Approval.BasisTest do
       assert stored(row) == "four_eyes"
     end
 
-    # The two writes the type's docs name: Ash does not ask the type about them.
-    test "is not refused in an expression on a create, wrapped or not" do
-      expression = Ash.Expr.expr(fragment("?::text", ^retired()))
-
-      for value <- [expression, {:atomic, expression}] do
-        row =
-          Accepting
-          |> Ash.Changeset.for_create(:add, %{
-            invocation_key: "basis:#{Ash.UUID.generate()}",
-            target: @suspend
-          })
-          |> Ash.Changeset.atomic_set(:approval_basis, value)
-          |> Ash.create!()
-
-        assert stored(row) == retired()
-        assert Basis.past?(Domain.get_invocation!(row.id).approval_basis)
+    test "is refused inside an expression on a create" do
+      for word <- [retired(), "unknown" | strangers()] -- ["Four_Eyes"] do
+        assert {:error, error} = create_expression(Ash.Expr.expr(fragment("?::text", ^word)))
+        assert Exception.message(error) =~ "must be one of"
       end
+
+      for word <- Enum.map(Basis.written(), &Atom.to_string/1) do
+        assert {:ok, row} = create_expression(Ash.Expr.expr(fragment("?::text", ^word)))
+        assert stored(row) == word
+        assert Atom.to_string(row.approval_basis) == word
+      end
+
+      assert {:ok, row} = create_expression(Ash.Expr.expr(fragment("NULL::text")))
+      assert stored(row) == nil
+    end
+
+    # The write the type's docs name: Ash does not ask the type about it.
+    test "is not refused in a wrapped expression on a create" do
+      wrapped = {:atomic, Ash.Expr.expr(fragment("?::text", ^retired()))}
+
+      assert {:ok, row} = create_expression(wrapped)
+      assert stored(row) == retired()
+      assert Basis.past?(Domain.get_invocation!(row.id).approval_basis)
     end
 
     test "is not refused in a wrapped expression on an update, and still decides nothing", %{
