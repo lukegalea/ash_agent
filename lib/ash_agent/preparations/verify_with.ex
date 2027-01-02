@@ -152,8 +152,25 @@ defmodule AshAgent.Preparations.VerifyWith do
       "failed: #{inspect(input.resource)} has no action #{inspect(action)}"
     end
   rescue
-    error -> "failed: #{Storable.raised(error)}"
+    error ->
+      let_through(action, input, :error, error, __STACKTRACE__)
+      "failed: #{Storable.raised(error)}"
   catch
-    kind, reason -> "failed: #{VerifyWith.exited(kind, reason)}"
+    kind, reason ->
+      let_through(action, input, kind, reason, __STACKTRACE__)
+      "failed: #{VerifyWith.exited(kind, reason)}"
   end
+
+  # In a transaction the route shares with the judged action, what ended the route ends that
+  # action too: going on would commit the rows the route wrote before it failed. Ash rolls a
+  # failed action back with a throw, so this is also how a rollback reaches its transaction.
+  defp let_through(action, input, kind, reason, stacktrace) do
+    route = Ash.Resource.Info.action(input.resource, action)
+
+    if [input.resource | touched(input.action) ++ touched(route)]
+       |> Enum.any?(&Ash.DataLayer.in_transaction?/1),
+       do: :erlang.raise(kind, reason, stacktrace)
+  end
+
+  defp touched(action), do: Map.get(action || %{}, :touches_resources) || []
 end
