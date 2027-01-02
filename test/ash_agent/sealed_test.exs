@@ -592,6 +592,15 @@ defmodule AshAgent.SealedTest do
       end
     end
 
+    test "is no other resource: nothing leads from one to a run" do
+      for resource <- [AshAgent.Test.Clinician, AshAgent.Test.Sealed.Step, AshAgent.Test.Referral] do
+        refute Sealed.encrypts?(resource)
+        assert Sealed.reported(resource, fn -> {:error, :"in full"} end) == {:error, :"in full"}
+        raised = fn -> Sealed.reported(resource, fn -> raise "in full" end) end
+        assert_raise RuntimeError, "in full", raised
+      end
+    end
+
     test "names them so in a log line and in the event of a step" do
       error = ArgumentError.exception("CANARY")
       assert Sealed.error(error, Run) == "ArgumentError"

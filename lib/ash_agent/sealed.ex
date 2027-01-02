@@ -106,18 +106,31 @@ defmodule AshAgent.Sealed do
   their steps or their invocations. An error may quote any of it, whichever of them it is
   about: a run's variables are in the model's conversation, and the steps hold all of it. So
   on such a host an error is named by its type, everywhere (`error/3`, `result/2`).
+
+  `false` for any other resource, a step's among them: nothing leads from it to a run. Ask
+  with the run or invocation resource whose content it handles.
   """
   @spec encrypts?(Ash.Resource.t()) :: boolean()
   def encrypts?(resource) do
-    run =
-      if AshAgent.Run.Info.invocation(resource),
-        do: resource,
-        else: AshAgent.Invocation.Info.run(resource)
+    extensions = Spark.extensions(resource)
 
-    if run,
-      do: encrypts?(run, AshAgent.Run.Info.step(run), AshAgent.Run.Info.invocation(run)),
-      else: encrypts?(nil, nil, resource)
+    cond do
+      AshAgent.Run.Dsl in extensions ->
+        encrypts_any?(resource)
+
+      AshAgent.Invocation.Dsl in extensions ->
+        case AshAgent.Invocation.Info.run(resource) do
+          nil -> encrypts?(nil, nil, resource)
+          run -> encrypts_any?(run)
+        end
+
+      true ->
+        false
+    end
   end
+
+  defp encrypts_any?(run),
+    do: encrypts?(run, AshAgent.Run.Info.step(run), AshAgent.Run.Info.invocation(run))
 
   @doc false
   def encrypts?(run, step, invocation) do
@@ -178,8 +191,9 @@ defmodule AshAgent.Sealed do
   arities. The errors `ash_oban` looks for are left as they are. A host calls it in a generic
   action of its own that a trigger runs.
 
-  A rollback still reaches the transaction around the call, with its error named. Anything else
-  that is thrown or exited with may hold content: an atom is kept, a tuple is reduced to the
+  A rollback still reaches the transaction around the call, and what was given to
+  `Repo.rollback/1` is named too: an exception by its type, an atom as it is, and any other
+  term as `:not_an_exception`. Anything else that is thrown or exited with may hold content: an atom is kept, a tuple is reduced to the
   atom it starts with, and any other term to `:not_an_exception`.
   """
   @spec reported(Ash.Resource.t(), (-> term())) :: term()

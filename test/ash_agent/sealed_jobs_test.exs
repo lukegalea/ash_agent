@@ -453,6 +453,15 @@ defmodule AshAgent.SealedJobsTest do
                end)
              ) == :timeout
 
+      for {given, named} <- [
+            {:left, :left},
+            {{:left, "CANARY"}, :not_an_exception},
+            {RuntimeError.exception("CANARY"), %Sealed.Error{type: "RuntimeError"}}
+          ] do
+        rolled_back = fn -> Sealed.reported(Run, fn -> Repo.rollback(given) end) end
+        assert Repo.transaction(rolled_back) == {:error, named}
+      end
+
       assert catch_throw(Sealed.reported(Run, fn -> throw({:halt, "CANARY"}) end)) == :halt
       assert catch_throw(Sealed.reported(Run, fn -> throw("CANARY") end)) == :not_an_exception
     end
