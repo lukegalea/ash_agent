@@ -152,6 +152,8 @@ defmodule AshAgent.OpenTelemetry do
   def status(_kind, {:error, %{__exception__: true} = exception}),
     do: error(inspect(exception.__struct__))
 
+  def status(_kind, %AshAgent.Sealed.Error{type: type}), do: error(type)
+
   def status(_kind, %{__exception__: true} = exception), do: error(inspect(exception.__struct__))
   def status(_kind, _other), do: error(@other)
 

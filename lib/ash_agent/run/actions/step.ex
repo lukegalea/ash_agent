@@ -14,6 +14,8 @@ defmodule AshAgent.Run.Actions.Step do
     primary_key = input.arguments.primary_key
     id = Map.get(primary_key, "id") || Map.get(primary_key, :id)
 
-    AshAgent.Run.Stepper.step(input.resource, id, Ash.Context.to_opts(context))
+    AshAgent.Sealed.reported(input.resource, fn ->
+      AshAgent.Run.Stepper.step(input.resource, id, Ash.Context.to_opts(context))
+    end)
   end
 end

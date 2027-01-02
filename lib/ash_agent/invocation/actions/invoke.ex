@@ -32,7 +32,13 @@ defmodule AshAgent.Invocation.Actions.Invoke do
   alias AshAgent.Invocation.{IdempotencyConflict, Info, Lineage}
 
   @impl true
-  def run(input, _opts, context) do
+  def run(input, opts, context) do
+    if AshAgent.Sealed.for_trigger?(input),
+      do: AshAgent.Sealed.reported(input.resource, fn -> invoke(input, opts, context) end),
+      else: invoke(input, opts, context)
+  end
+
+  defp invoke(input, _opts, context) do
     resource = input.resource
     opts = Ash.Context.to_opts(context)
 

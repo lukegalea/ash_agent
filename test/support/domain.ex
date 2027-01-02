@@ -150,6 +150,7 @@ defmodule AshAgent.Test.Domain do
 
     resource AshAgent.Test.Sealed.Step
     resource AshAgent.Test.Sealed.Invocation
+    resource AshAgent.Test.Sealed.Plain
     resource AshAgent.Test.Delegating.Step
     resource AshAgent.Test.Readings.Run
     resource AshAgent.Test.Readings.Step

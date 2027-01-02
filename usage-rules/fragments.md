@@ -382,6 +382,13 @@ end
    is left is sealed by `ash_cloak` with your vault. A field is emptied by setting its `encrypted_` column to nil, with
    no key needed. A write that nothing seals is refused. Where you seal a run's `blocked_reason`, the log and the
    `:park` and `:fail_fast` telemetry events leave the host's reason out (`reason` is nil).
+   Where you seal any of these fields, an error of `step`, `execute` and `reconcile`, whoever calls them, and of any
+   other action of the run or invocation resource when a trigger or a scheduled action runs it, is an `AshAgent.Sealed.Error`: in your own code around
+   them, and in a handler of the `:stop` and `:exception` telemetry events, read its `type` instead of matching on the
+   exception. Anybody else who calls an update gets its errors in full. A value
+   your code throws through `step`, `execute` or `reconcile` is reduced in the same way (a tuple to the atom it starts
+   with), so do not throw past them; a rollback reaches the transaction around the call as usual. See [triggers.md](triggers.md) for your own
+   actions.
    Your done-condition gets the run as stored: open a sealed field with `AshAgent.Run.Journal.value/3`.
 10. A model call that fails, or a model profile your runtime cannot use now, records nothing: the run stays `running`
     until its lease expires and `recover` queues it again, so the deadline bounds the retries.

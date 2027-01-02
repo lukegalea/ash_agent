@@ -378,6 +378,7 @@ defmodule AshAgent.Run do
     # change does not implement `atomic/3`, and a global one would refuse every host
     # update action on this resource that requires atomic execution, emitter or not.
     change AshAgent.OpenLineage.Change, on: [:create]
+    change AshAgent.Sealed.NameErrors, on: [:create, :update, :destroy]
   end
 
   actions do
