@@ -11,9 +11,11 @@ defmodule AshAgent.VerifyWith do
   (`AshAgent.Preparations.VerifyWith`); the package runs it after the action, builds a
   verdict entry, emits it as telemetry and hands it to the host's recorder.
 
-  The recorder runs after the action, outside its transaction: a crash between the two
-  leaves the result without its verdict, and it can never leave a verdict without its
-  result. A host that needs the two committed together records inside its own action.
+  The recorder runs once the action has answered, in an `after_action` hook. In an action
+  with no transaction a crash between the two leaves the result without its verdict. In one
+  that runs in a transaction (its own or a caller's) the recorder runs before the commit: an
+  action rolled back afterwards may already have been recorded, and a recorder that writes in
+  the same database is rolled back with it.
 
       action :compose_reply, :map do
         argument :request, :string, allow_nil?: false
@@ -62,6 +64,9 @@ defmodule AshAgent.VerifyWith do
   nothing either wrote is kept and no entry is recorded: to go on would commit what the
   route wrote before it failed. To keep the result whatever the route does, leave the judged
   action without a transaction; a route with `transaction? true` then has one of its own.
+
+  On a resource without a data layer, name the resources it writes in `touches_resources`
+  too; otherwise there is no transaction to roll back, and a caller's is not recognised.
 
   A review action without `transaction? true` that answers `{:error, _}` is not rolled back
   by Ash: the rows it wrote are kept, and `routed` says that it failed. So declare
