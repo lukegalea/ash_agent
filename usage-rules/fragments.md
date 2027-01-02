@@ -627,8 +627,8 @@ end
    written. A run is continued once: continue the latest continuation to carry on again. A run still under way, a
    cancelled run and a child run are refused. This holds for a run without a mission too. Write a policy for who may
    continue which run. The run continued is read as the actor, and so are its steps, `input`, `variables` and the
-   invocations whose results are copied: one the person may not read refuses the continuation, so give whoever may
-   `continue` a run read on its steps too. Hosts generate a migration for the column and its
+   invocations whose results are copied, with the child run where a `delegate` call's report is: one the person may
+   not read refuses the continuation, so give whoever may `continue` a run read on its steps too. Hosts generate a migration for the column and its
    unique index (`continued_once`).
    A run that completed on its verdict alone was read by nobody. When your application must not go on without a
    person (merging what the run changed, say), have them call `accept` with the digest of what they read, and check

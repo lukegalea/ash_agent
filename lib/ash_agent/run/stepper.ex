@@ -556,7 +556,10 @@ defmodule AshAgent.Run.Stepper do
         end
 
       {:error, reason} ->
-        Logger.warning("agent run #{run.id}: no model to call: #{inspect(reason)}")
+        Logger.warning(
+          "agent run #{run.id}: no model to call: " <> Sealed.error(reason, run.__struct__)
+        )
+
         {:ok, :interrupted}
     end
   end
@@ -805,7 +808,7 @@ defmodule AshAgent.Run.Stepper do
     error ->
       Logger.error(
         "agent run #{acc.run.id}: model call raised: " <>
-          Sealed.raised(error, __STACKTRACE__, acc.run.__struct__, [:input, :output])
+          Sealed.error(error, acc.run.__struct__, __STACKTRACE__)
       )
 
       {:interrupted, acc}
@@ -1222,15 +1225,14 @@ defmodule AshAgent.Run.Stepper do
     end
   end
 
-  @content [:output, :verdict, :blocked_reason, :park_evidence]
-
   # A refused step write that fails the run is logged in full: the row keeps only its
   # class and code (`fail_with/3`), and a host's own records may say nothing more. An error
-  # quotes the value it refuses, so a host that seals what a step writes gets its kind only.
+  # quotes the value it refuses, so a host that encrypts content gets its kind only.
   defp log_refused(run, error) do
     text =
-      Sealed.unless_sealed(Exception.message(error), run.__struct__, @content) ||
-        refused_kind(error)
+      if Sealed.encrypts?(run.__struct__),
+        do: refused_kind(error),
+        else: Exception.message(error)
 
     Logger.error("agent run #{run.id}: step write refused: " <> text)
   end
@@ -1343,7 +1345,7 @@ defmodule AshAgent.Run.Stepper do
 
     :telemetry.span([:ash_agent, :run, :step], metadata, fn ->
       result = run_claimed(run, opts)
-      {result, Map.put(metadata, :result, result)}
+      {result, Map.put(metadata, :result, Sealed.result(result, run.__struct__))}
     end)
   end
 

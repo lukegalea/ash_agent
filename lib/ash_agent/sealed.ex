@@ -94,15 +94,72 @@ defmodule AshAgent.Sealed do
   def unless_sealed(text, resource, fields),
     do: if(Enum.any?(fields, &sealed?(resource, &1)), do: nil, else: text)
 
+  # What a host may keep encrypted, by the resource that holds it.
+  @content %{
+    run: [:input, :output, :variables, :verdict, :blocked_reason, :park_evidence],
+    step: [:parts],
+    invocation: [:args, :result, :rejection_details]
+  }
+
   @doc """
-  A raised `error` for the log: in full, or its type and the stack when `resource` seals any of
-  `fields`, since a message may quote what the code was reading.
+  Whether the host of `resource`, a run or an invocation, encrypts any content of its runs,
+  their steps or their invocations. An error may quote any of it, whichever of them it is
+  about: a run's variables are in the model's conversation, and the steps hold all of it. So
+  on such a host an error is named by its type, everywhere (`error/3`, `result/2`).
   """
-  @spec raised(Exception.t(), Exception.stacktrace(), Ash.Resource.t(), [atom()]) :: String.t()
-  def raised(error, stacktrace, resource, fields) do
-    unless_sealed(Exception.format(:error, error, stacktrace), resource, fields) ||
-      AshAgent.Storable.raised(error) <> "\n" <> stack(stacktrace)
+  @spec encrypts?(Ash.Resource.t()) :: boolean()
+  def encrypts?(resource) do
+    run =
+      if AshAgent.Run.Info.invocation(resource),
+        do: resource,
+        else: AshAgent.Invocation.Info.run(resource)
+
+    if run,
+      do: encrypts?(run, AshAgent.Run.Info.step(run), AshAgent.Run.Info.invocation(run)),
+      else: encrypts?(nil, nil, resource)
   end
+
+  @doc false
+  def encrypts?(run, step, invocation) do
+    Enum.any?([run: run, step: step, invocation: invocation], fn {kind, resource} ->
+      resource && @content[kind] -- Enum.map(Info.attributes(resource), & &1.name) != []
+    end)
+  end
+
+  @doc """
+  `error` for a log line of `resource`'s host: in full, or its type alone when that host
+  encrypts any content (`encrypts?/1`). With a `stacktrace`, followed by the stack.
+  """
+  @spec error(term(), Ash.Resource.t(), Exception.stacktrace() | nil) :: String.t()
+  def error(error, resource, stacktrace \\ nil) do
+    cond do
+      encrypts?(resource) ->
+        type(error) <> if(stacktrace, do: "\n" <> stack(stacktrace), else: "")
+
+      is_exception(error) and is_list(stacktrace) ->
+        Exception.format(:error, error, stacktrace)
+
+      is_exception(error) ->
+        Exception.message(error)
+
+      true ->
+        inspect(error)
+    end
+  end
+
+  @doc """
+  The `result` of a step or of an invocation for a telemetry event: an error is named by its
+  type where the host of `resource` encrypts any content.
+  """
+  @spec result(term(), Ash.Resource.t()) :: term()
+  def result({:error, error} = result, resource),
+    do: if(encrypts?(resource), do: {:error, type(error)}, else: result)
+
+  def result(result, _resource), do: result
+
+  defp type(error) when is_exception(error), do: AshAgent.Storable.raised(error)
+  defp type(reason) when is_atom(reason), do: inspect(reason)
+  defp type(_term), do: "(not an exception)"
 
   @doc """
   `stacktrace` as text with arities only. A call that matched no clause carries its arguments

@@ -25,27 +25,30 @@ defmodule AshAgent.Run.Journal do
 
   @doc """
   The steps of `run` as `steps/2` reads them, for a person: `opts` names the actor they are
-  read as. `:forbidden` when that actor may not read all of them, parts included: a journal is
-  never answered for in part.
+  read as. `:forbidden` when that actor cannot read all of them, in every field, as many as the
+  run counts in its `step_seq`: a journal is never answered for in part.
   """
   @spec steps_as(Ash.Resource.record(), keyword()) ::
           {:ok, [Ash.Resource.record()]} | :forbidden | {:error, term()}
   def steps_as(run, opts) do
-    with {:ok, steps} <- read_steps(run, opts),
-         # A policy that hides a step leaves it out of the read, without a word.
-         {:ok, count} <-
-           run |> steps_query() |> Ash.count(tenant: opts[:tenant], authorize?: false) do
-      if length(steps) == count and not Enum.any?(steps, &hidden?/1),
-        do: {:ok, steps},
-        else: :forbidden
-    else
-      {:error, %Ash.Error.Forbidden{}} -> :forbidden
-      {:error, error} -> {:error, error}
+    case read_steps(run, opts) do
+      {:ok, steps} ->
+        # A policy that hides a step leaves it out of the read, without a word.
+        if length(steps) == run.step_seq and not Enum.any?(steps, &hidden?/1),
+          do: {:ok, steps},
+          else: :forbidden
+
+      {:error, %Ash.Error.Forbidden{}} ->
+        :forbidden
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
-  defp hidden?(step),
-    do: Enum.any?([:role, :parts, :tool_calls], &match?(%Ash.ForbiddenField{}, Map.get(step, &1)))
+  @copied [:seq, :role, :parts, :tool_calls, :prompt_fingerprint]
+
+  defp hidden?(step), do: Enum.any?(@copied, &match?(%Ash.ForbiddenField{}, Map.get(step, &1)))
 
   defp steps_query(run) do
     run.__struct__

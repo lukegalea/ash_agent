@@ -55,10 +55,35 @@ defmodule AshAgent.Test.Readings.Run do
     end
   end
 
-  # A `:clerk` reads the row and not this field of it.
+  # A `:clerk` reads the row and not this field of it, and a `:without_<field>` not that one.
   field_policies do
     field_policy :variables do
       forbid_if actor_attribute_equals(:role, :clerk)
+      authorize_if always()
+    end
+
+    field_policy :status do
+      forbid_if actor_attribute_equals(:role, :without_status)
+      authorize_if always()
+    end
+
+    field_policy :fixtures do
+      forbid_if actor_attribute_equals(:role, :without_fixtures)
+      authorize_if always()
+    end
+
+    field_policy :mission_id do
+      forbid_if actor_attribute_equals(:role, :without_mission_id)
+      authorize_if always()
+    end
+
+    field_policy :tainted? do
+      forbid_if actor_attribute_equals(:role, :without_tainted?)
+      authorize_if always()
+    end
+
+    field_policy :output do
+      forbid_if actor_attribute_equals(:role, :without_output)
       authorize_if always()
     end
 

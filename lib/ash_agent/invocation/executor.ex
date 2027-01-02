@@ -148,7 +148,7 @@ defmodule AshAgent.Invocation.Executor do
 
     :telemetry.span([:ash_agent, :invocation, :execute], metadata, fn ->
       result = run_claimed(claimed, opts)
-      {result, Map.put(metadata, :result, result)}
+      {result, Map.put(metadata, :result, AshAgent.Sealed.result(result, claimed.__struct__))}
     end)
   end
 
@@ -351,7 +351,7 @@ defmodule AshAgent.Invocation.Executor do
     error ->
       Logger.error(
         "invocation target #{Target.name(target.resource, target.action.name)} raised: " <>
-          AshAgent.Sealed.raised(error, __STACKTRACE__, claimed.__struct__, [:args, :result])
+          AshAgent.Sealed.error(error, claimed.__struct__, __STACKTRACE__)
       )
 
       {:error, :raised}

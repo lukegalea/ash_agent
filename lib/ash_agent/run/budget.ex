@@ -141,7 +141,7 @@ defmodule AshAgent.Run.Budget do
         Logger.error(
           "agent run #{run.id}: #{used.prompt_tokens + used.output_tokens} tokens of epoch " <>
             "#{run.lease_epoch} left unsettled: " <>
-            inspect(reason)
+            AshAgent.Sealed.error(reason, run.__struct__)
         )
 
         run

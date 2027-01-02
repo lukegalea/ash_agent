@@ -32,10 +32,20 @@ defmodule AshAgent.Test.Readings.Step do
     end
   end
 
-  # A `:clerk` reads the row and not this field of it.
+  # A `:clerk` reads the row and not this field of it, and a `:without_<field>` not that one.
   field_policies do
     field_policy :parts do
       forbid_if actor_attribute_equals(:role, :clerk)
+      authorize_if always()
+    end
+
+    field_policy :seq do
+      forbid_if actor_attribute_equals(:role, :without_seq)
+      authorize_if always()
+    end
+
+    field_policy :prompt_fingerprint do
+      forbid_if actor_attribute_equals(:role, :without_prompt_fingerprint)
       authorize_if always()
     end
 

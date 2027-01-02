@@ -20,6 +20,7 @@ defmodule AshAgent.Test.Domain do
 
     tool(:delegate, AshAgent.Test.Delegating.Run, :delegate)
     tool(:delegate_sealed, AshAgent.Test.Sealed.Run, :delegate)
+    tool(:delegate_readings, AshAgent.Test.Readings.Run, :delegate)
     tool(:delegate_reviewed, AshAgent.Test.Delegating.ReviewedRun, :delegate)
   end
 

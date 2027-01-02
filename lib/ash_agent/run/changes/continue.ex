@@ -28,10 +28,13 @@ defmodule AshAgent.Run.Changes.Continue do
       `continued_from_id` refuses the second of two that race. To carry on again, continue the
       latest continuation;
     * the actor may not read all of what it carries: every step of its journal, its `input`
-      and `variables`, and the invocation of each call it answers (below). They are read as the
+      and `variables`, the invocation of each call it answers (below), and the run a `delegate`
+      call started, whose report is the answer. They are read as the
       actor, since the copy is theirs to read, and one that is hidden refuses the continuation:
       it never carries a shortened conversation. So on a host with policies `continue` asks for
-      read on the steps as well as whatever it asks for on the run;
+      read on the steps as well as whatever it asks for on the run. A child's report is its own
+      output. What the child took into it from a run it started in turn is the child's to tell,
+      and that run is not asked about;
     * its conversation can no longer be read by anyone (`AshAgent.Run.Journal.messages/2`);
     * the actor is not a person acting as themselves (`AshAgent.Mission.Person`);
     * `start` refuses it: it is started as `start` starts a run, with the actor as the person
@@ -119,8 +122,33 @@ defmodule AshAgent.Run.Changes.Continue do
            Ash.Context.to_opts(context, tenant: changeset.tenant, not_found_error?: false)
          ) do
       {:ok, nil} -> refuse("no such run")
-      {:ok, run} -> {:ok, run}
+      {:ok, run} -> shown(run)
       {:error, error} -> {:error, error}
+    end
+  end
+
+  # What a continuation takes from the ended run's row, or is decided by.
+  @read [
+    :status,
+    :agent_version_id,
+    :executing_principal,
+    :parent_run_id,
+    :mode,
+    :fixtures,
+    :origin,
+    :subject_type,
+    :subject_id,
+    :mission_id,
+    :tainted?,
+    :correlation_id,
+    :step_seq
+  ]
+
+  # A field policy of the host's leaves a hidden field in the row it answers with.
+  defp shown(run) do
+    case Enum.find(@read, &match?(%Ash.ForbiddenField{}, Map.get(run, &1))) do
+      nil -> {:ok, run}
+      field -> hidden("its #{field}")
     end
   end
 
@@ -304,7 +332,7 @@ defmodule AshAgent.Run.Changes.Continue do
                row <- Stepper.call_invocation(run, Map.get(seqs, id), id, machinery),
                true <- Stepper.final_invocation?(row) do
             # The answer is the actor's to read from now on.
-            if sees?(row, opts),
+            if sees?(row, opts) and Child.seen?(run, row, opts),
               do: Stepper.recorded_answer(run, row, tool, actor, machinery),
               else: hidden("the results of all its tool calls")
           else
@@ -338,7 +366,7 @@ defmodule AshAgent.Run.Changes.Continue do
          do: {:ok, run}
   end
 
-  defp hidden(what), do: refuse("you may not read #{what}, which a continuation copies")
+  defp hidden(what), do: refuse("you cannot read #{what}, which a continuation copies")
 
   defp refuse(message),
     do: {:error, Ash.Error.Changes.InvalidArgument.exception(field: :run_id, message: message)}

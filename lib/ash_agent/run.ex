@@ -227,7 +227,8 @@ defmodule AshAgent.Run do
   decided with `decide`, a paused or parked one resumed), as is a cancelled one and one another run
   started (`AshAgent.Delegation`: continue the run that started it). Who may continue which run
   is the host's policy; the run continued is read as the actor, and so is everything copied
-  from it: a person who may not read one of its steps is refused.
+  from it, the report of a run it delegated to included: a person who may not read one of its
+  steps is refused.
 
   ## Accepting a run that completed
 

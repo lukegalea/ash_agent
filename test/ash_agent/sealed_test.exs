@@ -564,6 +564,75 @@ defmodule AshAgent.SealedTest do
     end
   end
 
+  describe "a host that encrypts one field of content" do
+    test "is one whose errors are named by their type" do
+      plain = {AshAgent.Test.Run, AshAgent.Test.Step, AshAgent.Test.Invocation}
+      {run, step, invocation} = plain
+      refute Sealed.encrypts?(run)
+      refute Sealed.encrypts?(invocation)
+      assert Sealed.encrypts?(Run)
+      assert Sealed.encrypts?(Invocation)
+
+      without = fn resource, field ->
+        Transformer.remove_entity(
+          resource.spark_dsl_config(),
+          [:attributes],
+          &(&1.name == field)
+        )
+      end
+
+      for field <- [:input, :output, :variables, :verdict, :blocked_reason, :park_evidence],
+          do: assert(Sealed.encrypts?(without.(run, field), step, invocation), "#{field}")
+
+      assert Sealed.encrypts?(run, without.(step, :parts), invocation)
+
+      for field <- [:args, :result, :rejection_details] do
+        assert Sealed.encrypts?(run, step, without.(invocation, field)), "#{field}"
+        assert Sealed.encrypts?(nil, nil, without.(invocation, field)), "#{field}"
+      end
+    end
+
+    test "names them so in a log line and in the event of a step" do
+      error = ArgumentError.exception("CANARY")
+      assert Sealed.error(error, Run) == "ArgumentError"
+      assert Sealed.error({:down, "CANARY"}, Invocation) == "(not an exception)"
+      assert Sealed.error(error, AshAgent.Test.Run) == "CANARY"
+      assert Sealed.error(error, AshAgent.Test.Run, []) =~ "** (ArgumentError) CANARY"
+      assert Sealed.result({:error, error}, Run) == {:error, "ArgumentError"}
+      assert Sealed.result({:error, error}, AshAgent.Test.Run) == {:error, error}
+      assert Sealed.result({:ok, :completed}, Run) == {:ok, :completed}
+    end
+  end
+
+  # The database refuses to end a row of `table`, and quotes content when it does.
+  defp refuse_ending(table) do
+    Repo.query!("""
+    CREATE FUNCTION refuse_ending() RETURNS trigger AS $$
+    BEGIN
+      RAISE EXCEPTION 'refused: CANARY' USING ERRCODE = '22P05';
+    END $$ LANGUAGE plpgsql
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER refuse_ending BEFORE UPDATE ON #{table}
+    FOR EACH ROW WHEN (NEW.status IN ('failed', 'succeeded')) EXECUTE FUNCTION refuse_ending()
+    """)
+  end
+
+  defp post_notice!(nurse) do
+    Invocation
+    |> Ash.ActionInput.for_action(
+      :invoke,
+      %{
+        target: "AshAgent.Test.CredentialCheck.post_notice",
+        args: %{licence_number: "RN-CANARY"},
+        key: "sealed-post"
+      },
+      actor: nurse
+    )
+    |> Ash.run_action!()
+  end
+
   describe "the log" do
     test "names the kind of what a model call raised", %{nurse: nurse} do
       ScriptedModel.script!([{:during, fn -> raise ArgumentError, @reason end, answer("x")}])
@@ -591,22 +660,29 @@ defmodule AshAgent.SealedTest do
       assert log =~ "step write refused: permanent error: Postgrex.Error"
     end
 
+    test "and the event of a step that could not be written name its kind", %{nurse: nurse} do
+      Application.put_env(:ash_agent, :test_prepare, fn _run, _messages ->
+        {:fail, :permanent, "no_login", "no login"}
+      end)
+
+      run = start!(nurse)
+      refuse_ending("sealed_runs")
+      sealed(fn -> assert {:error, _refused} = step(run) end)
+    end
+
+    test "and the event of a call that could not be written name its kind", %{nurse: nurse} do
+      call = post_notice!(nurse)
+      refuse_ending("sealed_invocations")
+
+      sealed(fn ->
+        assert {:error, _refused} = Executor.execute(Invocation, call.id, machinery())
+      end)
+    end
+
     test "names the kind of what a tool call raised", %{nurse: nurse} do
       Board.mode({:raise, @reason})
 
-      call =
-        Invocation
-        |> Ash.ActionInput.for_action(
-          :invoke,
-          %{
-            target: "AshAgent.Test.CredentialCheck.post_notice",
-            args: %{licence_number: "RN-CANARY"},
-            key: "sealed-post"
-          },
-          actor: nurse
-        )
-        |> Ash.run_action!()
-
+      call = post_notice!(nurse)
       log = sealed(fn -> Executor.execute(Invocation, call.id, machinery()) end)
       assert log =~ "post_notice raised: Ash.Error.Unknown"
     end
