@@ -15,6 +15,14 @@ defmodule AshAgent.Test.DoneCondition do
   use AshAgent.Mission.DoneCondition
 
   @impl true
+  def check(run, mission, output, opts) do
+    case setting(:check) do
+      nil -> super(run, mission, output, opts)
+      fun -> fun.()
+    end
+  end
+
+  @impl true
   def self_check_prompt(_run, _mission) do
     case setting(:self_check_prompt) do
       fun when is_function(fun, 0) -> fun.()
