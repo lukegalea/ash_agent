@@ -80,7 +80,13 @@ defmodule AshAgent.Mission.DoneCondition do
 
   A check that ends the step, or outlives its lease, on three answers in a row is not tried
   again: the run waits on a person with its last answer and an `insufficient` verdict that says
-  so.
+  so. The run cannot tell why a check did not finish, so a worker that was stopped during one,
+  by a deploy for example, counts as one of the three.
+
+  The agent's own limits come first. A run that reaches its `max_steps`, or another limit, on an
+  answer whose check did not finish waits on `:limit` (or `:budget`), with no verdict and with
+  no answer in `output`: the answer is the last `:assistant` step of its journal. So an agent
+  with a `max_steps` of 3 or less never gets to the verdict above.
 
   An evaluator's `verdict/2` and a judge's `judge/4` return an entry map, or
   `{:ok, entry}` / `{:error, reason}` (the shape `AshAcceptance.AgentRun.Judged.verdict/4`

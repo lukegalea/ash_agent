@@ -153,5 +153,7 @@ defmodule AshAgent.Preparations.VerifyWith do
     end
   rescue
     error -> "failed: #{Storable.raised(error)}"
+  catch
+    kind, reason -> "failed: #{VerifyWith.exited(kind, reason)}"
   end
 end

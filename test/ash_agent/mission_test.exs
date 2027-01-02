@@ -119,6 +119,21 @@ defmodule AshAgent.MissionTest do
     assert %{status: :queued} = Domain.recover_run!(reload(run), machinery())
   end
 
+  # `count` answers with nothing after them: each one's check ended its step.
+  defp answered!(run, count) do
+    for seq <- 1..count do
+      Ash.Seed.seed!(AshAgent.Test.Step, %{
+        run_id: run.id,
+        seq: seq,
+        role: :assistant,
+        parts: [%{"type" => "text", "text" => ~s({"missing": #{seq}})}],
+        tool_calls: []
+      })
+    end
+
+    Ash.Seed.update!(run, %{step_seq: count, step_count: count})
+  end
+
   defp done_condition(settings),
     do: Application.put_env(:ash_agent, :test_done_condition, settings)
 
@@ -1145,6 +1160,42 @@ defmodule AshAgent.MissionTest do
       restart!(run)
       assert {:died, _reason} = step_apart(run)
       assert length(ScriptedModel.requests()) == 2
+    end
+
+    test "a run without a mission asks the model, however many answers are in its journal",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 9})}])
+      published!()
+      run = Domain.start_run!(@agent, "SYNTHETIC: check RN-1", %{}, actor: nurse)
+      answered!(run, 3)
+
+      assert {:ok, :completed} = step(run)
+      assert %{output: %{"value" => %{"missing" => 9}}, verdict: nil} = reload(run)
+      assert length(ScriptedModel.requests()) == 1
+    end
+
+    test "the verdict names how many answers there were", %{nurse: nurse} do
+      run = published!() |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      answered!(run, 5)
+
+      assert {:ok, :waiting} = step(run)
+      assert ScriptedModel.requests() == []
+      assert %{verdict: %{"reasons" => [reason]}, output: output} = reload(run)
+      assert reason =~ "was started on 5 answers and finished on none"
+      assert output == %{"value" => %{"missing" => 5}}
+    end
+
+    test "a run that reaches its step limit first waits on it, with no answer and no verdict",
+         %{nurse: nurse} do
+      run = published!() |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+      answered!(run, 6)
+
+      assert {:ok, :waiting} = step(run)
+
+      assert %{blocked_on: :limit, error_code: "max_steps", output: nil, verdict: nil} =
+               reload(run)
+
+      assert run |> steps() |> List.last() |> text() == ~s({"missing": 6})
     end
 
     test "a check that outlives its lease is tried three times too", %{nurse: nurse} do

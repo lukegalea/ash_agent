@@ -48,7 +48,8 @@ defmodule AshAgent.VerifyWith do
     * `{:route, action}`: the resource's `action` is run with the entry under
       `verification` and the result under `subject`, as far as it accepts those
       arguments, as the same actor and tenant (a review queue, for example). The result
-      is returned unchanged whether the route succeeds or not.
+      is returned unchanged whether the route succeeds, fails, exits or throws, and the
+      entry's `routed` says which.
 
   The preparation never fails the action. A judge is advisory by default: a
   deterministic validation remains the safety gate.
@@ -172,7 +173,10 @@ defmodule AshAgent.VerifyWith do
 
   defp returned(reason), do: name(reason)
 
-  defp exited(kind, reason), do: "#{kind}, #{name(reason)}"
+  @doc false
+  # What an exit or a throw is recorded as: its kind, and its type and never its value.
+  @spec exited(:exit | :throw, term()) :: String.t()
+  def exited(kind, reason), do: "#{kind}, #{name(reason)}"
 
   defp name(%_{} = struct), do: Storable.raised(struct)
   defp name(reason) when is_atom(reason), do: inspect(reason)
