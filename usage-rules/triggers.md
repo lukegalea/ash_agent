@@ -157,7 +157,8 @@ trigger runs it.
 2. **A generic action of yours** wraps its body:
    `AshAgent.Sealed.reported(input.resource, fn -> ... end)`.
 3. **On another resource of yours** that handles the same content, use `AshAgent.Sealed.reported/2` with the run
-   resource, in an `Ash.Changeset.around_transaction/2` hook for a write. The change does nothing there.
+   resource, in an `Ash.Changeset.around_transaction/2` hook for a write. The change does nothing there, and neither
+   does `reported/2` when it is given that other resource: only a run or an invocation resource says what is encrypted.
 4. **Do in a hook what may raise.** What a change raises while the changeset is built ends the action before the
    package sees it: read and call out from `before_action`, `before_transaction` or `after_action`, and report a refusal
    with `Ash.Changeset.add_error/2`.
