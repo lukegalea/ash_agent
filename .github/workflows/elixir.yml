@@ -132,6 +132,8 @@ jobs:
       # Here because this job is required to merge.
       - name: The usage rules keep up with the code
         run: scripts/pre-ci usage-rules
+      - name: The independent-review script's tests
+        run: scripts/pre-ci review-check
 
   credo:
     name: mix credo --strict
