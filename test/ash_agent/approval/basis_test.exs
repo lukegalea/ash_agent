@@ -23,6 +23,17 @@ defmodule AshAgent.Approval.BasisTest do
     end
   end
 
+  defmodule Loaded do
+    @moduledoc "A module calculation, so what uses it is worked out in Elixir, on loaded values."
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [:approval_basis]
+
+    @impl true
+    def calculate(rows, _opts, _context), do: Enum.map(rows, & &1.approval_basis)
+  end
+
   defmodule Accepting do
     @moduledoc "A host's resource over the same rows, with an action that accepts the basis."
     use Ash.Resource,
@@ -37,11 +48,19 @@ defmodule AshAgent.Approval.BasisTest do
 
     attributes do
       uuid_primary_key :id
+      attribute :invocation_key, :string, public?: true
+      attribute :target, :string, public?: true
       attribute :approval_basis, AshAgent.Approval.Basis, public?: true
+    end
+
+    calculations do
+      calculate :loaded, AshAgent.Approval.Basis, AshAgent.Approval.BasisTest.Loaded
+      calculate :shown, AshAgent.Approval.Basis, expr(loaded)
     end
 
     actions do
       defaults [:read]
+      create :add, accept: [:invocation_key, :target, :approval_basis]
       update :record, accept: [:approval_basis], primary?: true
     end
   end
@@ -53,7 +72,9 @@ defmodule AshAgent.Approval.BasisTest do
   defp legacy, do: hd(Basis.legacy())
 
   # Words the type does not list: one no atom exists for, one whose atom surely does.
-  defp strangers, do: ["basis_#{Ash.UUID.generate()}", "standard", "false", ""]
+  # The last two are listed words in another case or with a space.
+  defp strangers,
+    do: ["basis_#{Ash.UUID.generate()}", "standard", "false", "", "Four_Eyes", "small_team "]
 
   setup do
     on_exit(&Authority.restore/0)
@@ -128,6 +149,14 @@ defmodule AshAgent.Approval.BasisTest do
       assert Ash.Type.cast_stored(Basis, nil, []) == {:ok, nil}
     end
 
+    test "a value already loaded is loaded as itself, and an atom outside the list as unknown" do
+      for basis <- Basis.values() do
+        assert Ash.Type.cast_stored(Basis, basis, []) == {:ok, basis}
+      end
+
+      assert Ash.Type.cast_stored(Basis, :standard, []) == {:ok, :unknown}
+    end
+
     test "only what an approval decided today may record is accepted" do
       for basis <- Basis.written(), value <- [basis, to_string(basis)] do
         assert Ash.Type.cast_input(Basis, value, []) == {:ok, basis}
@@ -136,6 +165,11 @@ defmodule AshAgent.Approval.BasisTest do
       for value <- [retired(), legacy(), String.upcase(retired()), :unknown, "unknown", 1, %{}] do
         assert {:error, _refused} = Ash.Type.cast_input(Basis, value, [])
       end
+    end
+
+    test "the generator gives every value written today, and none of the past" do
+      generated = Basis |> Ash.Type.generator([]) |> Enum.take(500) |> Enum.uniq()
+      assert Enum.sort(generated) == Enum.sort(Basis.written())
     end
   end
 
@@ -157,11 +191,22 @@ defmodule AshAgent.Approval.BasisTest do
       assert {stored(old), stored(strange)} == {retired(), word}
     end
 
+    test "is shown as it is by a calculation worked out in Elixir", %{nurse: nurse} do
+      for {word, basis} <- [
+            {"four_eyes", :four_eyes},
+            {retired(), legacy()},
+            {hd(strangers()), :unknown}
+          ] do
+        row = nurse |> approved!() |> store!(word) |> accepting()
+        assert Ash.load!(row, :shown).shown == basis
+      end
+    end
+
     test "can be looked for by the retired word, not by unknown", %{nurse: nurse} do
       approved!(nurse)
       old = nurse |> approved!() |> store!(retired())
 
-      for value <- [retired(), legacy()] do
+      for value <- [retired(), String.upcase(retired()), legacy()] do
         assert [%{id: id}] =
                  Invocation |> Ash.Query.filter_input(%{approval_basis: value}) |> Ash.read!()
 
@@ -183,6 +228,19 @@ defmodule AshAgent.Approval.BasisTest do
         assert {stale.status, stale.error_code} == {:stale, "approval_basis_retired"}
         assert stored(row) == word
       end
+    end
+
+    test "once stale is asked again with a new key: the same key returns the old row", %{
+      nurse: nurse
+    } do
+      row = nurse |> approved!() |> store!(retired())
+      assert :stale = Domain.execute_invocation!(%{"id" => row.id}, actor: %{id: "machinery"})
+
+      again = &Domain.invoke!(@suspend, row.args, %{key: &1}, actor: nurse)
+
+      assert %{id: id, status: :stale} = again.(row.invocation_key)
+      assert id == row.id
+      assert %{status: :awaiting_approval} = again.("basis:#{Ash.UUID.generate()}")
     end
   end
 
@@ -229,6 +287,40 @@ defmodule AshAgent.Approval.BasisTest do
       assert stored(row) == "small_team"
       assert {:ok, _row} = write_expression(accepting(row), "four_eyes")
       assert stored(row) == "four_eyes"
+    end
+
+    # The two writes the type's docs name: Ash does not ask the type about them.
+    test "is not refused in an expression on a create, wrapped or not" do
+      expression = Ash.Expr.expr(fragment("?::text", ^retired()))
+
+      for value <- [expression, {:atomic, expression}] do
+        row =
+          Accepting
+          |> Ash.Changeset.for_create(:add, %{
+            invocation_key: "basis:#{Ash.UUID.generate()}",
+            target: @suspend
+          })
+          |> Ash.Changeset.atomic_set(:approval_basis, value)
+          |> Ash.create!()
+
+        assert stored(row) == retired()
+        assert Basis.past?(Domain.get_invocation!(row.id).approval_basis)
+      end
+    end
+
+    test "is not refused in a wrapped expression on an update, and still decides nothing", %{
+      nurse: nurse
+    } do
+      row = approved!(nurse)
+      wrapped = {:atomic, Ash.Expr.expr(fragment("?::text", ^retired()))}
+
+      assert %{status: :success} =
+               Accepting
+               |> Ash.Query.filter(id == ^row.id)
+               |> Ash.bulk_update(:record, %{}, atomic_update: %{approval_basis: wrapped})
+
+      assert stored(row) == retired()
+      assert Approval.stale_reason(Domain.get_invocation!(row.id)) == "approval_basis_retired"
     end
 
     test "a basis a decision computes is always one that may be written" do
