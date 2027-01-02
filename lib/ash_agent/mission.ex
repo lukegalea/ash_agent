@@ -35,6 +35,7 @@ defmodule AshAgent.Mission do
   | envelope | `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls`, which all the mission's runs share (`AshAgent.Mission.Account`; `max_prompt_tokens` does not count what a provider read from its cache), and `deadline` (seconds from each run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
   | write scope | `write_scope`: what a run of the mission may call or change, `%{"actions" => [...], "paths" => [...]}` (`AshAgent.Mission.Scope`). One that names no action allows none |
   | admitted agents | `admitted_agents`: the agents its runs may delegate to, each a key with an optional pinned version (`AshAgent.Mission.Admission`). `nil` admits any published agent, `[]` none |
+  | done condition | `done_condition`: the `AshAgent.Mission.DoneCondition` module this mission's runs are decided by; the run resource's when unset, bound by the approval |
   | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |
   | subject | `subject_type` and `subject_id`: the record the mission is about, as a run's |
   | pins | `code_revision`, `policy_version` and `evaluator_suite`, recorded by `approve` from the host's `pins` module (`AshAgent.Mission.Pins`) |
@@ -143,7 +144,8 @@ defmodule AshAgent.Mission do
                  :agent_version_id,
                  :subject_type,
                  :subject_id,
-                 :durable?
+                 :durable?,
+                 :done_condition
                ]
 
       validate attribute_does_not_equal(:criteria, []),
@@ -151,6 +153,7 @@ defmodule AshAgent.Mission do
 
       validate AshAgent.Mission.Validations.WriteScope
       validate AshAgent.Mission.Validations.AdmittedAgents
+      validate AshAgent.Mission.Validations.DoneCondition
       change AshAgent.Mission.Changes.AdmittedAgents
     end
 
@@ -185,6 +188,7 @@ defmodule AshAgent.Mission do
       validate attribute_does_not_equal(:status, :retired)
       validate AshAgent.Mission.Validations.WriteScope
       validate AshAgent.Mission.Validations.AdmittedAgents
+      validate AshAgent.Mission.Validations.DoneCondition
       change AshAgent.Mission.Changes.Approve
     end
 
@@ -292,6 +296,17 @@ defmodule AshAgent.Mission do
       What a run of the mission may call or change:
       `%{"actions" => ["Resource.action", ...], "paths" => [glob, ...]}`. Fixed once the
       mission is defined. See `AshAgent.Mission.Scope`.
+      """
+    end
+
+    attribute :done_condition, :atom do
+      allow_nil? true
+      public? true
+
+      description """
+      The module implementing `AshAgent.Mission.DoneCondition` for this mission's runs
+      (`AshAgent.Mission.DoneCondition`); the run resource's `done_condition` is used when
+      unset. Bound by the approval, so a change to it returns the mission to draft.
       """
     end
 

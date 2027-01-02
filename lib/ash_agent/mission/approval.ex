@@ -67,7 +67,18 @@ defmodule AshAgent.Mission.Approval do
       "agent" => %{"key" => mission.agent_key, "version_id" => mission.agent_version_id}
     }
     |> admitted(mission)
+    |> done_condition(mission)
     |> pins(mission)
+  end
+
+  # The mission's done-condition, when it names one: a change to it changes what the
+  # run's criterion checks are decided by, so the approval binds it. Written only when
+  # set, so a mission that keeps the run's done-condition keeps the digest it had.
+  defp done_condition(bound, mission) do
+    case Map.get(mission, :done_condition) do
+      nil -> bound
+      module -> Map.put(bound, "done_condition", Atom.to_string(module))
+    end
   end
 
   defp admitted(bound, mission) do

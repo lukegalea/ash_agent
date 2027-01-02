@@ -74,3 +74,23 @@ defmodule AshAgent.Test.DoneCondition.Evaluator do
     end
   end
 end
+
+defmodule AshAgent.Test.MissionDoneCondition do
+  @moduledoc """
+  A mission's own done-condition for the tests: the same stages as
+  `AshAgent.Test.DoneCondition`, with a self-check prompt a test can tell apart from
+  the run resource's.
+  """
+
+  use AshAgent.Mission.DoneCondition
+
+  @impl true
+  def self_check_prompt(_run, _mission), do: "SYNTHETIC: the mission's own self check."
+
+  @impl true
+  def evaluator, do: AshAgent.Test.DoneCondition.Evaluator
+
+  @impl true
+  def evidence(run, _mission, output, _opts),
+    do: {:ok, %{run_id: run.id, answer: (output || %{})["value"]}}
+end
