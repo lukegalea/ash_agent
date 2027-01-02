@@ -29,15 +29,20 @@ defmodule AshAgent.Approval.Basis do
 
   ## Writing
 
-  Only `written/0` is accepted. The legacy value and `:unknown` are refused by every
-  action input, change and atomic update, and no action of the package writes them. A
-  filter may name the legacy value, to find the rows, but not `:unknown`, which no
-  column holds.
+  Only `written/0` is accepted. Action inputs and changes refuse the legacy value and
+  `:unknown`, and so does the database for an expression in an atomic update. No action of
+  the package writes them. A filter may name the legacy value, to find the rows, but not
+  `:unknown`, which no column holds.
 
-  One way past this is Ash's: an atomic update that wraps its expression in
-  `{:atomic, expression}` tells Ash that the value needs no check, so this type is not asked
-  and any word is stored. Do not wrap a write of `approval_basis`. A word stored that way is
-  read as above, and nothing is decided on a value of the past.
+  Ash does not ask the type about two writes, and any word is stored by them:
+
+    * an expression set on a create (`Ash.Changeset.atomic_set/3`), wrapped in
+      `{:atomic, expression}` or not;
+    * an expression wrapped in `{:atomic, expression}` on an update, or on the update an
+      upsert makes.
+
+  Do not write `approval_basis` in these ways. A word stored so is read as above, and
+  nothing is decided on a value of the past.
 
   ## Deciding
 
@@ -85,7 +90,8 @@ defmodule AshAgent.Approval.Basis do
   @written_values Keyword.keys(@written)
   @legacy_values Keyword.keys(@legacy)
   @past_values @legacy_values ++ Keyword.keys(@unknown)
-  @stored Map.new(@written_values ++ @legacy_values, &{Atom.to_string(&1), &1})
+  @listed_values @written_values ++ @legacy_values
+  @stored Map.new(@listed_values, &{Atom.to_string(&1), &1})
   @refusal "must be one of %{values}"
 
   defoverridable cast_input: 2, apply_atomic_constraints: 2, generator: 1
@@ -116,10 +122,12 @@ defmodule AshAgent.Approval.Basis do
   end
 
   # A word outside the list is not an error: one row's would fail the read of every row.
-  # The text is compared as it is: `match/1` ignores case, for people's input.
+  # The text is compared as it is: `match/1` ignores case, for people's input. Ash also
+  # passes a value it has already loaded, for a calculation it works out in Elixir.
   @impl Ash.Type
   def cast_stored(nil, _constraints), do: {:ok, nil}
 
+  def cast_stored(value, _constraints) when value in @listed_values, do: {:ok, value}
   def cast_stored(value, _constraints), do: {:ok, Map.get(@stored, value, :unknown)}
 
   # What a filter names: the old rows can be looked for.

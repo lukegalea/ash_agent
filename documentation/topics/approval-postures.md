@@ -41,10 +41,11 @@ the administrator role, where `:small_team` also allows a self-approval among se
 word loads as `:unknown`, so that one row never makes a list unreadable; the word itself stays in the column.
 Words are compared exactly, so `Four_Eyes` is not `four_eyes`.
 
-Both are read and never written: inputs, changes and atomic updates refuse them. Nothing is decided on them
+Both are read and never written: inputs, changes and expressions in an atomic update refuse them
+(`AshAgent.Approval.Basis` names the two writes that Ash does not check). Nothing is decided on them
 either (`AshAgent.Approval.Basis.past?/1`). An approved row that still waits to run on such a basis becomes
 `stale` at its claim with `error_code: "approval_basis_retired"`. To ask again, request it with a new
-`invocation_key`: a request with the same key returns the old, stale row.
+`invocation_key`: the same request with the same key returns the old, stale row.
 
 After a basis value is added, an older build treats approvals recorded with it as stale.
 
