@@ -50,7 +50,8 @@ defmodule AshAgent.Mission.Dsl do
         The done-conditions a mission may name as its own in `done_condition`. A name outside the
         list is refused, and with no list a mission names none: its runs are decided by the run
         resource's done-condition (`AshAgent.Mission.NamedCondition`). Each must implement
-        `AshAgent.Mission.DoneCondition`, which is checked when the resource compiles.
+        `AshAgent.Mission.DoneCondition`: a module that does not gives a compiler warning when
+        this resource is compiled, and a mission that names it is refused.
         """
       ]
     ]

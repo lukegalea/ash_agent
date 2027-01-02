@@ -281,7 +281,7 @@ defmodule AshAgent.Storable do
   reading, so name its type (`raised/1`).
   """
   @spec reason(term()) :: String.t()
-  def reason(%{__exception__: true} = error), do: error |> Exception.message() |> text()
+  def reason(%_{__exception__: true} = error), do: error |> Exception.message() |> text()
   def reason(term) when is_atom(term), do: term |> inspect() |> clean()
   def reason(term), do: text(term)
 

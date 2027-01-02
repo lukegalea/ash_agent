@@ -14,8 +14,10 @@ defmodule AshAgent.Mission.NamedCondition do
         done_conditions [MyClinic.Missions.Transcription, MyClinic.Missions.Audit]
       end
 
-  Each listed module must implement the behaviour, which is checked when the mission resource
-  compiles (`AshAgent.Mission.Verifiers.VerifyHost`).
+  Each listed module must implement the behaviour. The compiler warns of one that does not when
+  it compiles the mission resource (`AshAgent.Mission.Verifiers.VerifyHost`); the warning is
+  an error only with `--warnings-as-errors`. What refuses the name is the check made here, when it
+  is used.
 
   A name that is not listed, or is blank, is refused when a mission is defined and when it is approved, and a
   host that lists none lets no mission name one. It is looked up again when a run's answer is

@@ -56,7 +56,8 @@ defmodule AshAgent.Run.Stepper do
        with `"empty_turn"`. A run under
        a mission is not done when its answer casts: its done-condition decides
        (`AshAgent.Mission.DoneCondition`), after one self-check turn when the host gives
-       one.
+       one. A done-condition that ended the step on three answers in a row is not tried
+       again: a person decides on the last answer, and no model call is made.
 
   ## A child run
 
@@ -427,8 +428,14 @@ defmodule AshAgent.Run.Stepper do
   defp call_model(run, version, toolset, actor, messages, opts) do
     case Authority.scope(run, opts) do
       {:ok, scope} ->
-        toolset = Toolset.filter(toolset, &Scope.allows?(scope, run.__struct__, &1.resolved))
-        ask_model(run, version, toolset, actor, messages, opts)
+        case undecided(run, version, messages) do
+          {:ok, output} ->
+            unfinished(run, version, output, opts)
+
+          nil ->
+            toolset = Toolset.filter(toolset, &Scope.allows?(scope, run.__struct__, &1.resolved))
+            ask_model(run, version, toolset, actor, messages, opts)
+        end
 
       {:error, :mission_not_approved} ->
         fail(run, :denied, "mission_not_approved", opts)
@@ -436,6 +443,50 @@ defmodule AshAgent.Run.Stepper do
       {:error, error} ->
         {:error, error}
     end
+  end
+
+  # An answer is journaled before the done-condition is asked about it, and whatever becomes of
+  # the check adds a turn after the answer or ends the step's work. So answers with nothing after
+  # them are those whose step ended in the check: its process was killed, or the check outlived
+  # its lease. `recover` queues the run again each time, and the model is asked again. After
+  # `@max_unfinished` of them a person decides on the last, and the model is not asked.
+  @max_unfinished 3
+
+  defp undecided(%{mission_id: nil}, _version, _messages), do: nil
+
+  defp undecided(_run, version, messages) do
+    answers =
+      messages
+      |> Enum.reverse()
+      |> Enum.take_while(&(&1.role == :assistant and &1.tool_calls in [nil, []]))
+      |> Enum.map(&answer_text/1)
+      |> Enum.reject(&blank?/1)
+
+    with true <- length(answers) >= @max_unfinished,
+         {:ok, output} <- Output.cast(hd(answers), version.output_type) do
+      {:ok, output}
+    else
+      _ask_the_model -> nil
+    end
+  end
+
+  defp answer_text(%{content: parts}),
+    do: for(%{type: :text, text: text} <- parts || [], into: "", do: text || "")
+
+  defp unfinished(run, version, output, opts) do
+    reason =
+      "the done-condition was started on #{@max_unfinished} answers and finished on none: " <>
+        "its process was ended, or it took longer than its lease"
+
+    verdict = unchecked(run, reason)
+
+    verdict =
+      case mission(run, opts) do
+        {:ok, mission} -> decided_by(verdict, mission |> done_condition(run) |> elem(0))
+        {:error, _unreadable} -> verdict
+      end
+
+    route(run, version, output, verdict, %{}, opts)
   end
 
   defp ask_model(run, version, toolset, actor, messages, opts) do
