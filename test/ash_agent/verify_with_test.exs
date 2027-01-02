@@ -17,6 +17,7 @@ defmodule AshAgent.VerifyWithTest do
       case opts[:answer] do
         :raise -> raise "judge down"
         :error -> {:error, :timeout}
+        answer when is_function(answer, 0) -> answer.()
         verdict -> {:ok, %{"verdict" => verdict, "reasons" => ["fake"], "cited" => ["a1"]}}
       end
     end
@@ -117,6 +118,23 @@ defmodule AshAgent.VerifyWithTest do
         end
       end
 
+      action :routed_nowhere, :map do
+        argument :request, :string, allow_nil?: false
+        run fn input, _ctx -> {:ok, %{text: input.arguments.request}} end
+
+        prepare {VerifyWith,
+                 question: "Answers it.",
+                 on_low: {:route, :broken_review},
+                 judge: FakeJudge,
+                 judge_opts: [answer: "review"],
+                 recorder: Recorder}
+      end
+
+      action :broken_review do
+        argument :subject, :term
+        run fn input, _ctx -> raise "cannot review #{inspect(input.arguments.subject)}" end
+      end
+
       action :default_judge, :string do
         run fn _input, _ctx -> {:ok, "x"} end
         prepare {VerifyWith, question: "Answers it.", recorder: Recorder}
@@ -199,7 +217,67 @@ defmodule AshAgent.VerifyWithTest do
   test "a raising judge never fails the action" do
     assert {:ok, "still returned"} = run(:raising)
     assert_received {:recorded, %{"verdict" => "insufficient", "reasons" => [reason]}}
-    assert reason =~ "judge down"
+    assert reason == "the judge raised: RuntimeError"
+  end
+
+  test "of what a judge raises, exits with or returns unread, only a name is recorded" do
+    evidence = %{"result" => "card 4111", "request" => %{}}
+
+    for {answer, reason} <- [
+          {fn -> raise ArgumentError, "bad: card 4111" end, "the judge raised: ArgumentError"},
+          {fn -> :erlang.error({:badkey, "card 4111"}) end, "the judge raised: KeyError"},
+          {fn -> throw("card 4111") end, "the judge exited: throw, a reason that is not text"},
+          {fn -> exit({:timeout, {GenServer, :call, ["card 4111"]}}) end,
+           "the judge exited: exit, :timeout"},
+          {fn -> {:ok, %{"verdict" => "card 4111"}} end, "the judge returned an unknown verdict"},
+          {fn -> {:ok, "card 4111"} end, "the judge returned no verdict"},
+          {fn -> "card 4111" end,
+           "the judge returned neither {:ok, verdict} nor {:error, reason}"},
+          {fn -> {:error, {:unreadable, "card 4111"}} end, "the judge failed: :unreadable"},
+          {fn -> {:error, Ash.Error.to_error_class(RuntimeError.exception("card 4111"))} end,
+           "the judge failed: Ash.Error.Unknown"},
+          {fn -> {:error, %{answer: "card 4111"}} end,
+           "the judge failed: a reason that is not text"}
+        ] do
+      entry = AshAgent.VerifyWith.judge(FakeJudge, %{}, evidence, answer: answer)
+      assert %{"verdict" => "insufficient", "low" => true, "reasons" => [^reason]} = entry
+    end
+  end
+
+  test "a reason the judge returns as a text or an exception is recorded as it gives it" do
+    for error <- ["the endpoint is down", RuntimeError.exception("the endpoint is down")] do
+      entry = AshAgent.VerifyWith.judge(FakeJudge, %{}, %{}, answer: fn -> {:error, error} end)
+      assert entry["reasons"] == ["the judge failed: the endpoint is down"]
+    end
+  end
+
+  test "a recorder that fails is logged by name, without the entry" do
+    defmodule FailingRecorder do
+      @moduledoc false
+      @behaviour AshAgent.VerifyWith.Recorder
+
+      @impl true
+      def record(%{"how" => "raise"} = entry, _source), do: raise("no room for #{inspect(entry)}")
+      def record(entry, _source), do: exit({:noproc, entry})
+    end
+
+    for {how, line} <- [{"raise", "raised: RuntimeError"}, {"exit", "exited: exit, :noproc"}] do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          entry = %{"how" => how, "reasons" => ["card 4111"]}
+          assert :ok = AshAgent.VerifyWith.record(FailingRecorder, entry, nil)
+        end)
+
+      assert log =~ "the recorder #{line}"
+      refute log =~ "4111"
+    end
+  end
+
+  test "a route that fails is recorded by the error's type" do
+    args = %{request: "card 4111"}
+    assert {:ok, %{text: "card 4111"}} = run(:routed_nowhere, args)
+    assert_received {:recorded, %{"routed" => "failed: " <> type}}
+    assert type in ["RuntimeError", "Ash.Error.Unknown"]
   end
 
   test "a judge error is insufficient with its reason" do

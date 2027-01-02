@@ -59,6 +59,12 @@ defmodule AshAgent.VerifyWith do
   `cited`, `resource`, `action`, `lineage` (`AshAgent.Lineage.from_context/1`: the
   agent run that called the action, or `nil`), and `routed`/`flagged` when those ran.
 
+  When the judge, the route or the recorder raised, the reason, `routed` and the log line
+  name the exception's type and never its message, which may quote what was judged. Of
+  another term a judge exits with or returns they name an atom, or a tuple's leading atom,
+  and nothing else. A judge says more by returning `{:error, reason}` with a text or an
+  exception of its own: both are recorded as it gives them. An Ash error is named by its type.
+
   ## Telemetry
 
   `[:ash_agent, :verify_with, :verdict]` with measurement `duration` (native time
@@ -72,6 +78,8 @@ defmodule AshAgent.VerifyWith do
 
   Both can also be given per action (`judge:`, `recorder:`, `judge_opts:`).
   """
+
+  alias AshAgent.Storable
 
   require Logger
 
@@ -127,9 +135,9 @@ defmodule AshAgent.VerifyWith do
     judge.verify(criterion, evidence, judge_opts || [])
     |> read()
   rescue
-    error -> insufficient("the judge raised: #{Exception.message(error)}")
+    error -> insufficient("the judge raised: #{Storable.raised(error)}")
   catch
-    kind, reason -> insufficient("the judge exited: #{inspect({kind, reason})}")
+    kind, reason -> insufficient("the judge exited: #{exited(kind, reason)}")
   end
 
   defp read({:ok, %{"verdict" => verdict} = v}) when is_binary(verdict) do
@@ -141,21 +149,38 @@ defmodule AshAgent.VerifyWith do
         "cited" => List.wrap(v["cited"])
       }
     else
-      insufficient("the judge returned an unknown verdict: #{inspect(verdict)}")
+      insufficient("the judge returned an unknown verdict")
     end
   end
 
-  defp read({:ok, other}), do: insufficient("the judge returned no verdict: #{inspect(other)}")
-  defp read({:error, reason}), do: insufficient("the judge failed: #{describe(reason)}")
-  defp read(other), do: insufficient("the judge returned #{inspect(other)}")
+  defp read({:ok, _other}), do: insufficient("the judge returned no verdict")
+  defp read({:error, reason}), do: insufficient("the judge failed: #{returned(reason)}")
+
+  defp read(_other),
+    do: insufficient("the judge returned neither {:ok, verdict} nor {:error, reason}")
 
   defp insufficient(reason),
     do: %{"verdict" => "insufficient", "low" => true, "reasons" => [reason], "cited" => []}
 
-  @doc false
-  @spec describe(term()) :: String.t()
-  def describe(%{__exception__: true} = error), do: Exception.message(error)
-  def describe(reason), do: inspect(reason)
+  # A reason the judge chose to return. An Ash error may wrap what an action raised, so it
+  # is named by its type, as a raised one is.
+  defp returned(reason) when is_binary(reason), do: Storable.text(reason)
+
+  defp returned(%{__exception__: true} = error) do
+    if Ash.Error.ash_error?(error), do: Storable.raised(error), else: Storable.reason(error)
+  end
+
+  defp returned(reason), do: name(reason)
+
+  defp exited(kind, reason), do: "#{kind}, #{name(reason)}"
+
+  defp name(%_{} = struct), do: Storable.raised(struct)
+  defp name(reason) when is_atom(reason), do: inspect(reason)
+
+  defp name(reason) when is_tuple(reason) and tuple_size(reason) > 0 and is_atom(elem(reason, 0)),
+    do: inspect(elem(reason, 0))
+
+  defp name(_reason), do: "a reason that is not text"
 
   @doc """
   Hands `entry` to `recorder` (or the configured one; none records nothing), with
@@ -175,11 +200,11 @@ defmodule AshAgent.VerifyWith do
     :ok
   rescue
     error ->
-      Logger.warning("AshAgent.VerifyWith: the recorder raised: #{Exception.message(error)}")
+      Logger.warning("AshAgent.VerifyWith: the recorder raised: #{Storable.raised(error)}")
       :ok
   catch
     kind, reason ->
-      Logger.warning("AshAgent.VerifyWith: the recorder exited: #{inspect({kind, reason})}")
+      Logger.warning("AshAgent.VerifyWith: the recorder exited: #{exited(kind, reason)}")
       :ok
   end
 end

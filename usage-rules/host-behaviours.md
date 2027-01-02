@@ -217,7 +217,8 @@ invocation, or only the run for a direct governed read, and is `nil` outside an 
    agent run's model reads it, declare `verify_with` in the action's effects declaration instead
    (`AshAgent.Run.ToolResult`).
 2. A judge answers only with the four verdicts. Never return `met` for an answer you could not check: unknown is
-   `insufficient`.
+   `insufficient`. What it raises is recorded by type only: return `{:error, "why"}` to say more, and never quote the
+   result in it.
 3. Keep the verifier advisory unless a person or a deterministic check owns the consequence: route low verdicts to a
    review action rather than failing the action.
 4. Record entries in your own store through a recorder; the package keeps none.
