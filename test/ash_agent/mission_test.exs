@@ -374,6 +374,35 @@ defmodule AshAgent.MissionTest do
       assert %{verdict: %{"verdict" => "met"}} = reload(run)
     end
 
+    test "a judged criterion's entry keeps the judge's cited atoms and its results",
+         %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
+
+      judge = fn criterion, _run, _mission, _opts ->
+        %{
+          "id" => criterion["id"],
+          "verdict" => "met",
+          "reasons" => ["SYNTHETIC"],
+          "cited" => ["A000000000000"],
+          "judged" => [%{"verdict" => "supports", "cited" => ["A000000000000"]}]
+        }
+      end
+
+      done_condition(judge: judge)
+
+      run =
+        published!()
+        |> mission!(%{criteria: [@judged]})
+        |> approved!(nurse)
+        |> start!(nurse)
+
+      assert {:ok, :completed} = step(run)
+
+      assert %{verdict: %{"criteria" => [entry]}} = reload(run)
+      assert entry["cited"] == ["A000000000000"]
+      assert entry["judged"] == [%{"verdict" => "supports", "cited" => ["A000000000000"]}]
+    end
+
     test "a person may send a run under review back with a repair turn, or reject it",
          %{nurse: nurse} do
       ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
