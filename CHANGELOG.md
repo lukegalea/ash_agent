@@ -14,6 +14,9 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Nothing has been released yet.
 
+- A mission can name its own done-condition (`done_condition`), which decides its runs instead of the run resource's. A host lists the done-conditions a mission may name (`done_conditions` in the `mission` section); any other name is refused when the mission is defined and when it is approved, and a host that lists none lets a mission name none. The approval binds the name. It is stored as text and looked up when used, so a mission whose module was renamed or removed still loads, lists and retires, and its run waits on a person with an `insufficient` verdict. **Hosts generate a migration** for the new `text` column on their mission table; a host that already has the column needs no other.
+- A run's verdict and the verdict event record which done-condition decided, and whether the mission or the run resource named it.
+- A done-condition that exits or throws, or whose `self_check_prompt/2` or `lease_for/2` raises, gives an `insufficient` verdict and a person decides, where the step crashed.
 - The loop guards (`AshAgent.Loop.Guards`) count identical calls, reads and failing reruns since the last user turn, not over the whole conversation, so a run resumed or continued with a person's note is no longer stopped again before the model reads it. Unchecked edits and debug prints are still read over the whole conversation.
 - A run failed as `"park_limit"` keeps the reason of the park that was one too many in `blocked_reason`.
 - A park's text that is too long for `blocked_reason` is cut after a whole word, not in the middle of one.

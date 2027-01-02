@@ -565,12 +565,12 @@ end
    approval asked for from inside an agent's work (an in-loop tool call, an executing invocation) is refused
    (`AshAgent.Mission.NotAPerson`). It binds the digest the person was shown (`AshAgent.Mission.Approval.digest/1`,
    over the goal, the criteria lock, the envelope, the write scope, the agent version and, when it sets them, the
-   admitted agents): a mission revised since is
-   refused. Write a policy for who may
+   admitted agents and the done-condition): a mission revised since is
+   refused. Show the person the done-condition the mission names, because it decides when the work is done. Write a policy for who may
    approve which mission.
 3. `revise` changes the goal, the lock or the envelope; a change to what the approval bound returns the mission to
-   draft. The write scope, the admitted agents and the agent version have no action that changes them: a new scope,
-   list or version is a new mission. `retire` ends it. Either stops the mission's runs, its children included, at their next call
+   draft. The write scope, the admitted agents, the done-condition and the agent version have no action that changes
+   them: another one is a new mission. `retire` ends it. Either stops the mission's runs, its children included, at their next call
    (`AshAgent.Mission.Authority`): a call not yet claimed becomes `stale` and a run fails as `:denied`, both with
    `"mission_not_approved"`, after the results that were already out are recorded. A call that is executing finishes.
    A mission approved again on other terms is for another run: the runs of the earlier approval stay stopped. That
@@ -589,6 +589,13 @@ end
    as `:rejected`, `"criteria_not_met"`; anything else (`insufficient`, `review`, an unknown value, a check that
    raised) makes it wait on `:review` with its answer held. The verdict is recorded on the run (`verdict`) in the same
    write that moves it. Unknown never passes.
+   A mission may name a done-condition of its own in `done_condition`, which decides its runs instead of the run
+   resource's. A host lists the done-conditions a mission may name, `done_conditions [MyClinic.Missions.Audit]` in the
+   `mission` section; any other name is refused at `define` and at `approve`, and with no list a mission names none.
+   The name is kept as text. One that is no longer listed, or whose module no longer implements the behaviour, makes
+   the verdict `insufficient`, so remove a module from the list only when no mission under way names it. The run's
+   verdict records what decided in `done_condition` (`AshAgent.Mission.Verdict`). Hosts generate a migration for the
+   column.
 6. A run waiting on `:review` is decided by a person with `decide`: `:accept` completes it with the answer it holds,
    `:repair` queues it with the note as a repair turn, `:reject` fails it as `:rejected`, `"verdict_rejected"`. Write
    a policy for who may decide.

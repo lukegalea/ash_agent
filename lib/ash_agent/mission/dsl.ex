@@ -39,6 +39,15 @@ defmodule AshAgent.Mission.Dsl do
         and evaluator suite version are current. `approve` records them and the approval binds them.
         Without one, a mission records none and nothing is compared.
         """
+      ],
+      done_conditions: [
+        type: {:list, {:behaviour, AshAgent.Mission.DoneCondition}},
+        default: [],
+        doc: """
+        The done-conditions a mission may name as its own in `done_condition`. A name outside the
+        list is refused, and with no list a mission names none: its runs are decided by the run
+        resource's done-condition (`AshAgent.Mission.NamedCondition`).
+        """
       ]
     ]
   }

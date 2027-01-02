@@ -35,7 +35,7 @@ defmodule AshAgent.Mission do
   | envelope | `max_prompt_tokens`, `max_output_tokens` and `max_tool_calls`, which all the mission's runs share (`AshAgent.Mission.Account`; `max_prompt_tokens` does not count what a provider read from its cache), and `deadline` (seconds from each run's start). A meter is checked when a step is claimed, so a spent meter stops the next model call, not the current one: one call can overshoot it by that call's tokens or tool calls |
   | write scope | `write_scope`: what a run of the mission may call or change, `%{"actions" => [...], "paths" => [...]}` (`AshAgent.Mission.Scope`). One that names no action allows none |
   | admitted agents | `admitted_agents`: the agents its runs may delegate to, each a key with an optional pinned version (`AshAgent.Mission.Admission`). `nil` admits any published agent, `[]` none |
-  | done condition | `done_condition`: the `AshAgent.Mission.DoneCondition` module this mission's runs are decided by; the run resource's when unset, bound by the approval |
+  | done condition | `done_condition`: the name of the `AshAgent.Mission.DoneCondition` module this mission's runs are decided by, one the host lists in `done_conditions` (`AshAgent.Mission.NamedCondition`); the run resource's when unset |
   | agent version | `agent_key` and `agent_version_id`: the version every run of the mission pins |
   | subject | `subject_type` and `subject_id`: the record the mission is about, as a run's |
   | pins | `code_revision`, `policy_version` and `evaluator_suite`, recorded by `approve` from the host's `pins` module (`AshAgent.Mission.Pins`) |
@@ -49,9 +49,9 @@ defmodule AshAgent.Mission do
 
   `define` writes a `:draft`. `approve` is a person's act over the digest they were shown,
   and makes it `:approved`. `revise` changes the goal, the lock or the envelope; a change
-  to what the approval bound returns it to `:draft`. The write scope, the admitted agents
-  and the agent version have no action that changes them: a mission that needs others is a
-  new mission. The approval binds them too (`AshAgent.Mission.Approval`), so a host action
+  to what the approval bound returns it to `:draft`. The write scope, the admitted agents,
+  the done-condition and the agent version have no action that changes them: a mission that
+  needs others is a new mission. The approval binds them too (`AshAgent.Mission.Approval`), so a host action
   that changed them would leave the approval stale. `retire`
   ends it: no run starts under a retired mission.
 
@@ -299,14 +299,16 @@ defmodule AshAgent.Mission do
       """
     end
 
-    attribute :done_condition, :atom do
-      allow_nil? true
+    attribute :done_condition, :string do
       public? true
+      constraints max_length: 512
 
       description """
-      The module implementing `AshAgent.Mission.DoneCondition` for this mission's runs
-      (`AshAgent.Mission.DoneCondition`); the run resource's `done_condition` is used when
-      unset. Bound by the approval, so a change to it returns the mission to draft.
+      The name of the `AshAgent.Mission.DoneCondition` module that decides this mission's runs,
+      one the host lists in `done_conditions`; the run resource's `done_condition` decides them
+      when unset. Kept as text and looked up when used, so a name whose module is gone still
+      loads. Fixed once the mission is defined, and bound by the approval. See
+      `AshAgent.Mission.NamedCondition`.
       """
     end
 

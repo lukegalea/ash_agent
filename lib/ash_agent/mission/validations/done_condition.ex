@@ -3,31 +3,22 @@
 
 defmodule AshAgent.Mission.Validations.DoneCondition do
   @moduledoc """
-  Refuses a mission whose `done_condition` is not a module implementing
+  Refuses a mission whose `done_condition` is not one of the done-conditions the host lists
+  (`AshAgent.Mission.NamedCondition`), or is one that does not implement
   `AshAgent.Mission.DoneCondition`, when it is defined and again when it is approved.
   """
 
   use Ash.Resource.Validation
 
+  alias AshAgent.Mission.NamedCondition
+
   @impl true
   def validate(changeset, _opts, _context) do
-    case Ash.Changeset.get_attribute(changeset, :done_condition) do
-      nil ->
-        :ok
-
-      module when is_atom(module) ->
-        if Code.ensure_loaded?(module) and function_exported?(module, :check, 4) do
-          :ok
-        else
-          {:error,
-           field: :done_condition,
-           message: "#{inspect(module)} does not implement AshAgent.Mission.DoneCondition"}
-        end
-
-      other ->
-        {:error,
-         field: :done_condition,
-         message: "done_condition must be a module, got: #{inspect(other)}"}
+    with name when not is_nil(name) <- Ash.Changeset.get_attribute(changeset, :done_condition),
+         {:error, message} <- NamedCondition.resolve(changeset.resource, name) do
+      {:error, field: :done_condition, message: message}
+    else
+      _none_or_listed -> :ok
     end
   end
 end

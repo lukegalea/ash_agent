@@ -15,7 +15,12 @@ defmodule AshAgent.Test.DoneCondition do
   use AshAgent.Mission.DoneCondition
 
   @impl true
-  def self_check_prompt(_run, _mission), do: setting(:self_check_prompt)
+  def self_check_prompt(_run, _mission) do
+    case setting(:self_check_prompt) do
+      fun when is_function(fun, 0) -> fun.()
+      prompt -> prompt
+    end
+  end
 
   @impl true
   def lease_for(run, mission) do
@@ -73,6 +78,12 @@ defmodule AshAgent.Test.DoneCondition.Evaluator do
       true -> %{"verdict" => "not_met", "reasons" => ["the answer does not hold it"]}
     end
   end
+end
+
+defmodule AshAgent.Test.FormerDoneCondition do
+  @moduledoc "A module the host still lists, with a `check/4`, that no longer has the behaviour."
+
+  def check(_run, _mission, _output, _opts), do: {:ok, %{"verdict" => "met"}}
 end
 
 defmodule AshAgent.Test.MissionDoneCondition do
