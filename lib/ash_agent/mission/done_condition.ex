@@ -57,7 +57,9 @@ defmodule AshAgent.Mission.DoneCondition do
        returns `insufficient`: with no judge, a person decides.
 
   A stage that raises or returns an error makes the criteria it covers `insufficient`,
-  with the reason: a check that could not run never passes.
+  with the reason: a check that could not run never passes. Of what it raised the
+  reason names the type only, because an exception's message may quote a check's output;
+  return `{:error, reason}` to say more.
 
   An evaluator's `verdict/2` and a judge's `judge/4` return an entry map, or
   `{:ok, entry}` / `{:error, reason}` (the shape `AshAcceptance.AgentRun.Judged.verdict/4`
@@ -280,16 +282,16 @@ defmodule AshAgent.Mission.DoneCondition do
   end
 
   defp observe(criteria, _evaluator, {:error, reason}),
-    do: insufficient(criteria, "observed", "no evidence: #{describe(reason)}")
+    do: insufficient(criteria, "observed", "no evidence: #{Storable.reason(reason)}")
 
   defp evidence(module, run, mission, output, opts) do
     case module.evidence(run, mission, output, opts) do
       {:ok, evidence} -> {:ok, evidence}
       {:error, reason} -> {:error, reason}
-      other -> {:error, other}
+      _other -> {:error, "evidence/4 returned neither {:ok, evidence} nor {:error, reason}"}
     end
   rescue
-    error -> {:error, Exception.message(error)}
+    error -> {:error, "evidence/4 raised #{Storable.raised(error)}"}
   end
 
   defp journeys(module, run, mission, entries, opts) do
@@ -297,7 +299,7 @@ defmodule AshAgent.Mission.DoneCondition do
       {:ok, extra} when is_list(extra) ->
         Enum.map(extra, fn e ->
           e = e |> stringify() |> Map.put_new("stage", "journeys")
-          e |> Map.drop(@entry_extras) |> keep(e)
+          e |> Map.drop(@entry_extras) |> reasons() |> keep(e)
         end)
 
       {:error, reason} ->
@@ -306,7 +308,7 @@ defmodule AshAgent.Mission.DoneCondition do
             "id" => "journeys",
             "stage" => "journeys",
             "verdict" => "insufficient",
-            "reasons" => ["the journeys could not be run: #{describe(reason)}"]
+            "reasons" => ["the journeys could not be run: #{Storable.reason(reason)}"]
           }
         ]
     end
@@ -317,7 +319,7 @@ defmodule AshAgent.Mission.DoneCondition do
           "id" => "journeys",
           "stage" => "journeys",
           "verdict" => "insufficient",
-          "reasons" => ["the journeys could not be run: #{Exception.message(error)}"]
+          "reasons" => ["the journeys could not be run: #{Storable.raised(error)}"]
         }
       ]
   end
@@ -338,17 +340,20 @@ defmodule AshAgent.Mission.DoneCondition do
       {:error, reason} ->
         entry(criterion, stage, %{
           "verdict" => "insufficient",
-          "reasons" => ["the check could not run: #{describe(reason)}"]
+          "reasons" => ["the check could not run: #{Storable.reason(reason)}"]
         })
 
-      other ->
-        entry(criterion, stage, %{"verdict" => "insufficient", "reasons" => [describe(other)]})
+      _other ->
+        entry(criterion, stage, %{
+          "verdict" => "insufficient",
+          "reasons" => ["the check returned no verdict entry"]
+        })
     end
   rescue
     error ->
       entry(criterion, stage, %{
         "verdict" => "insufficient",
-        "reasons" => ["the check raised: #{Exception.message(error)}"]
+        "reasons" => ["the check raised: #{Storable.raised(error)}"]
       })
   end
 
@@ -365,10 +370,22 @@ defmodule AshAgent.Mission.DoneCondition do
       "version" => criterion["version"],
       "stage" => stage,
       "verdict" => Verdict.normal(result["verdict"]),
-      "reasons" => Enum.map(List.wrap(result["reasons"]), &to_string/1)
+      "reasons" => result["reasons"] || []
     }
+    |> reasons()
     |> keep(result)
   end
+
+  # An entry's reasons are text whatever the judge gave: one that is not must not cost the
+  # entry its verdict.
+  defp reasons(%{"reasons" => reasons} = entry) do
+    reasons =
+      if is_list(reasons) and List.improper?(reasons), do: [reasons], else: List.wrap(reasons)
+
+    %{entry | "reasons" => Enum.map(reasons, &Storable.text/1)}
+  end
+
+  defp reasons(entry), do: entry
 
   # What a judge rested on travels with its entry, so the run's verdict can be followed to
   # the judge's record. A field the judge did not return is left out (not recorded); an
@@ -377,7 +394,7 @@ defmodule AshAgent.Mission.DoneCondition do
     Enum.reduce(@entry_extras, entry, fn key, acc ->
       case result[key] do
         nil -> acc
-        value -> bounded(acc, key, Storable.data(value))
+        value -> bounded(acc, key, value)
       end
     end)
   end
@@ -386,15 +403,17 @@ defmodule AshAgent.Mission.DoneCondition do
   # kept whole or not at all, so what is stored is always what the judge said. Nothing kept
   # of something leaves the field out: an empty list would say that there was nothing.
   defp bounded(entry, key, value) do
-    items = List.wrap(value)
-    kept = fitting(items)
+    if is_list(value) and not List.improper?(value) do
+      kept = fitting(value)
 
-    cond do
-      length(kept) == length(items) -> Map.put(entry, key, value)
-      kept == [] -> entry
-      true -> Map.put(entry, key, kept)
+      if(kept == [] and value != [], do: entry, else: Map.put(entry, key, kept))
+      |> cut(key, length(kept), length(value))
+    else
+      case Storable.fit(value, @max_extra_bytes) do
+        {:ok, value, _bytes} -> Map.put(entry, key, value)
+        :error -> cut(entry, key, 0, 1)
+      end
     end
-    |> cut(key, length(kept), length(items))
   end
 
   defp cut(entry, _key, all, all), do: entry
@@ -404,21 +423,17 @@ defmodule AshAgent.Mission.DoneCondition do
     Map.update(entry, "cut", note, &if(is_map(&1), do: Map.merge(&1, note), else: note))
   end
 
+  # The list's brackets take two bytes, and each item but the first a comma.
   defp fitting(items) do
     items
-    |> Enum.reduce_while({[], @max_extra_bytes}, fn item, {kept, left} ->
-      # One byte more for what separates it from the next.
-      case left - byte_size(Jason.encode!(item)) - 1 do
-        left when left >= 0 -> {:cont, {[item | kept], left}}
-        _full -> {:halt, {kept, left}}
+    |> Enum.reduce_while({[], @max_extra_bytes - 1}, fn item, {kept, left} ->
+      case Storable.fit(item, left - 1) do
+        {:ok, item, bytes} -> {:cont, {[item | kept], left - bytes - 1}}
+        :error -> {:halt, {kept, left}}
       end
     end)
     |> then(fn {kept, _left} -> Enum.reverse(kept) end)
   end
 
-  defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
-
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe(%{__exception__: true} = error), do: Exception.message(error)
-  defp describe(reason), do: inspect(reason)
+  defp stringify(%{} = map), do: Map.new(map, fn {key, value} -> {Storable.text(key), value} end)
 end

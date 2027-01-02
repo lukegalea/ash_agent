@@ -50,7 +50,14 @@ defmodule AshAgent.Mission.Verdict do
   the field is absent and `cut` says `"kept" => 0`, so read `cut` before taking an absent
   field as not recorded. A cut changes no verdict.
 
-  They are stored as JSON: a tuple, say, is its `inspect/1` (`AshAgent.Storable.data/1`).
+  They are stored as JSON: a tuple, say, is its `inspect/1`, and a struct without a usable
+  JSON form is stored as its type name (`AshAgent.Storable.data/1`). An item nested about 90
+  levels deep or more, or with a number of more than 1,000 digits, is left out like one that
+  does not fit.
+
+  `reasons` are made text the same way, so a reason of another type does not change the
+  verdict. When a stage raised, the reason names the exception's type and never its message,
+  which may quote what the check was reading.
 
   ## The verdict event
 
@@ -73,6 +80,8 @@ defmodule AshAgent.Mission.Verdict do
 
   A write that is refused (a lease lost, a decision that no longer applies) emits nothing.
   """
+
+  alias AshAgent.Storable
 
   @event [:ash_agent, :mission, :verdict]
 
@@ -153,9 +162,9 @@ defmodule AshAgent.Mission.Verdict do
   @spec repair_prompt(map()) :: String.t()
   def repair_prompt(verdict) do
     lines =
-      for entry <- failed(verdict["criteria"] || []) do
-        reasons = Enum.join(List.wrap(entry["reasons"]), "; ")
-        "- #{entry["id"]}: #{if reasons == "", do: "not met", else: reasons}"
+      for entry <- verdict["criteria"] |> List.wrap() |> Enum.filter(&is_map/1) |> failed() do
+        reasons = entry["reasons"] |> List.wrap() |> Enum.map_join("; ", &Storable.text/1)
+        "- #{Storable.text(entry["id"])}: #{if reasons == "", do: "not met", else: reasons}"
       end
 
     Enum.join(

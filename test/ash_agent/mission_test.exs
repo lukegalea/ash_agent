@@ -462,6 +462,146 @@ defmodule AshAgent.MissionTest do
       refute Map.has_key?(entry, "cut")
     end
 
+    test "a reason or a key that is no text leaves a not_met its repair turn", %{nurse: nurse} do
+      version = published!()
+
+      for {reasons, shown} <- [
+            {[{:missing, 3}, ~D[2026-01-01], :late, %{a: 1}],
+             ["{:missing, 3}", "2026-01-01", "late", "%{a: 1}"]},
+            {{:missing, 3}, ["{:missing, 3}"]},
+            {["a" | {:b}], [~s(["a" | {:b}])]},
+            {"plain", ["plain"]}
+          ] do
+        result = %{"verdict" => "not_met", "reasons" => reasons, {:a, "key"} => {1, 2}}
+        assert {{:ok, :queued}, run} = judged(nurse, result, version)
+        assert %{"verdict" => "not_met", "criteria" => [entry]} = run.verdict
+        assert entry["reasons"] == shown
+        assert text(List.last(steps(run))) =~ Enum.join(shown, "; ")
+      end
+    end
+
+    test "a host's own check is read whatever its keys and reasons are", %{nurse: nurse} do
+      ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+
+      done_condition(
+        check: fn ->
+          entries = [%{"id" => {:ac, 1}, "verdict" => "not_met", "reasons" => [%{a: {1}}]}, :odd]
+          {:ok, %{{:a, 1} => 1, verdict: "not_met", criteria: entries}}
+        end
+      )
+
+      run = published!() |> mission!() |> approved!(nurse) |> start!(nurse)
+      assert {:ok, :queued} = step(run)
+      assert %{"verdict" => "not_met", "{:a, 1}" => 1} = reload(run).verdict
+      assert text(List.last(steps(run))) =~ ~s(- {:ac, 1}: %{"a" => "{1}"})
+    end
+
+    test "what raised is named by its type: its message may quote what it was reading",
+         %{nurse: nurse} do
+      version = published!()
+      boom = fn -> raise "SYNTHETIC-OUTPUT " <> String.duplicate("x", 100_000) end
+      wrong = fn -> %{output: "SYNTHETIC-OUTPUT"} end
+
+      for {settings, reason} <- [
+            {[judge: fn _, _, _, _ -> boom.() end], "the check raised: RuntimeError"},
+            {[judge: fn _, _, _, _ -> {:ok, {:odd, wrong.()}} end],
+             "the check returned no verdict entry"},
+            {[evidence: fn _ -> boom.() end], "no evidence: evidence/4 raised RuntimeError"},
+            {[evidence: fn _ -> wrong.() end],
+             "no evidence: evidence/4 returned neither {:ok, evidence} nor {:error, reason}"},
+            {[journeys: fn _, _, _ -> boom.() end],
+             "the journeys could not be run: RuntimeError"},
+            {[check: boom], "the done-condition raised: RuntimeError"},
+            {[check: wrong], "the done-condition gave no verdict"}
+          ] do
+        done_condition(settings)
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        criteria = if settings[:judge], do: [@judged], else: [@observed]
+        run = version |> mission!(%{criteria: criteria}) |> approved!(nurse) |> start!(nurse)
+
+        assert {:ok, :waiting} = step(run)
+        verdict = reload(run).verdict
+        assert verdict["verdict"] == "insufficient"
+
+        assert reason in Enum.flat_map([verdict | verdict["criteria"]], &(&1["reasons"] || []))
+        refute inspect(verdict, limit: :infinity) =~ "SYNTHETIC-OUTPUT"
+      end
+    end
+
+    test "a value the database would refuse, or that repeats itself, is left out",
+         %{nurse: nurse} do
+      deep = Enum.reduce(1..20_000, "x", fn _level, term -> [term] end)
+      number = Integer.pow(10, 140_000)
+      version = published!()
+
+      # Built where it is returned: a copy between processes would write it out in full.
+      shared = fn -> Enum.reduce(1..40, "x", fn _level, term -> [term, term] end) end
+
+      for make <- [fn -> deep end, fn -> number end, shared] do
+        done_condition(
+          judge: fn _criterion, _run, _mission, _opts ->
+            term = make.()
+            account = %{"cited" => ["A1", term, "A2"], "judged" => term, "ledger" => %{row: term}}
+            Map.merge(account, %{"verdict" => "met", "reasons" => []})
+          end
+        )
+
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}])
+        run = version |> mission!(%{criteria: [@judged]}) |> approved!(nurse) |> start!(nurse)
+        assert {:ok, :completed} = step(run)
+        run = reload(run)
+        assert %{"verdict" => "met", "criteria" => [entry]} = run.verdict
+        assert entry["cited"] == ["A1"]
+        assert entry["cut"]["cited"] == %{"kept" => 1, "of" => 3}
+        assert %{"kept" => 0} = entry["cut"]["judged"]
+        assert entry["cut"]["ledger"] == %{"kept" => 0, "of" => 1}
+
+        # Outside the three fields: a journey's entry and a host's own check.
+        ScriptedModel.script!([{:text, ~s({"missing": 0})}, {:text, ~s({"missing": 0})}])
+
+        done_condition(
+          journeys: fn _run, _mission, _observed ->
+            {:ok, [%{id: "J-1", verdict: "met", note: make.()}]}
+          end
+        )
+
+        run = version |> mission!() |> approved!(nurse) |> start!(nurse)
+        assert {:ok, :completed} = step(run)
+        assert inspect(reload(run).verdict, limit: :infinity) =~ "(left out: "
+
+        done_condition(check: fn -> {:ok, %{"verdict" => "met", "note" => make.()}} end)
+        run = version |> mission!() |> approved!(nurse) |> start!(nurse)
+        assert {:ok, :completed} = step(run)
+        assert inspect(reload(run).verdict, limit: :infinity) =~ "(left out: "
+      end
+    end
+
+    test "a list of 32,768 bytes of JSON is kept whole, and one byte more is cut",
+         %{nurse: nurse} do
+      version = published!()
+
+      # ["a…","b","c"]: 2 brackets, 2 commas and 6 quotation marks round 32,758 letters.
+      fits = [String.duplicate("a", 32_756), "b", "c"]
+      over = [String.duplicate("a", 32_757), "b", "c"]
+      assert byte_size(Jason.encode!(fits)) == 32_768
+
+      # One text: two quotation marks.
+      text = String.duplicate("a", 32_766)
+
+      {_, %{verdict: %{"criteria" => [entry]}}} =
+        judged(nurse, %{"cited" => fits, "judged" => over, "ledger" => text}, version)
+
+      assert entry["cited"] == fits
+      assert entry["judged"] == Enum.take(over, 2)
+      assert entry["ledger"] == text
+      assert entry["cut"] == %{"judged" => %{"kept" => 2, "of" => 3}}
+
+      {_, %{verdict: %{"criteria" => [entry]}}} =
+        judged(nurse, %{"ledger" => text <> "a"}, version)
+
+      assert entry["cut"] == %{"ledger" => %{"kept" => 0, "of" => 1}}
+    end
+
     test "an empty cited is kept: the judge cited nothing", %{nurse: nurse} do
       version = published!()
       assert {_, %{verdict: %{"criteria" => [entry]}}} = judged(nurse, %{"cited" => []}, version)
@@ -790,7 +930,7 @@ defmodule AshAgent.MissionTest do
 
       assert {:ok, :waiting} = step(run)
       assert %{"verdict" => "insufficient", "criteria" => [entry]} = reload(run).verdict
-      assert hd(entry["reasons"]) =~ "no evidence store"
+      assert entry["reasons"] == ["no evidence: evidence/4 raised RuntimeError"]
     end
 
     test "a judge may return the {:ok, entry} / {:error, reason} shape as is", %{nurse: nurse} do
@@ -816,7 +956,7 @@ defmodule AshAgent.MissionTest do
       assert %{"verdict" => "insufficient", "criteria" => [entry]} = reload(run).verdict
       assert hd(entry["reasons"]) =~ "judge offline"
 
-      # An exception (a stopped acceptance judge) reads as its message, not its struct.
+      # An exception (a stopped acceptance judge) that is returned reads as its message, not its struct.
       done_condition(
         judge: fn _criterion, _run, _mission, _opts ->
           {:error, RuntimeError.exception("SYNTHETIC: the decider timed out")}

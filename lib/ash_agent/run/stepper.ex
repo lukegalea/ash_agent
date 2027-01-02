@@ -976,7 +976,7 @@ defmodule AshAgent.Run.Stepper do
   defp verdict(condition, run, mission, output, opts) do
     case condition.check(run, mission, output, opts) do
       {:ok, %{} = verdict} ->
-        verdict = Map.new(verdict, fn {key, value} -> {to_string(key), value} end)
+        verdict = Map.new(verdict, fn {key, value} -> {AshAgent.Storable.text(key), value} end)
 
         # Read from what the host returned, before it is made storable: that must not make
         # a verdict of something that was none.
@@ -984,11 +984,15 @@ defmodule AshAgent.Run.Stepper do
         |> AshAgent.Storable.data()
         |> Map.put("verdict", Verdict.normal(verdict["verdict"]))
 
-      other ->
-        unchecked(run, "the done-condition gave no verdict: #{inspect(other)}")
+      {:error, reason} ->
+        reason = AshAgent.Storable.reason(reason)
+        unchecked(run, "the done-condition gave no verdict: #{reason}")
+
+      _other ->
+        unchecked(run, "the done-condition gave no verdict")
     end
   rescue
-    error -> unchecked(run, "the done-condition raised: #{Exception.message(error)}")
+    error -> unchecked(run, "the done-condition raised: #{AshAgent.Storable.raised(error)}")
   end
 
   defp unchecked(run, reason),
