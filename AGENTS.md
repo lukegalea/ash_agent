@@ -60,7 +60,8 @@ The sha is the full one of the head commit that was reviewed (`gh pr view <n> --
 be on that line: no bold, quote, code block or short sha. What was checked goes below it. The status is pending until
 there is a `pass` for the head commit, pending again after every push, and red after a later `changes needed`. A new
 `pass` comment turns it green again; an edited or deleted comment is read again. A pull request that holds only
-Dependabot's own commits, committed and signed by GitHub, needs no review.
+Dependabot's own commits, committed and signed by GitHub with no co-author, needs no review, unless it changes the
+check's own workflow or script.
 
 It stops accidents, not someone determined: whoever can comment as the owner can record a review that never happened. It records a review; a human still
 approves the merge.
@@ -68,8 +69,8 @@ approves the merge.
 - **Pull requests opened before the check existed** have no status until their next push or comment. Recording the
   review is enough.
 - **A pull request from a fork, or with a merge conflict,** has no status after a push until there is a comment: GitHub
-  gives the first a token that can only read, and runs nothing for the second. It cannot merge meanwhile. Recording the
-  review is enough.
+  gives the first a token that can only read, and runs nothing for the second. For a pull request
+  from a fork, comment first: the status is set by a comment. Recording the review is enough.
 - **A pull request moved to another base branch needs a new review,** of the same commit against the new base. The
   status belongs to the commit and does not change by itself, so do not merge on the old one.
 - **`gh pr checks --watch` waits for the review too.** To wait for CI alone, use `gh run watch <run-id>`.
@@ -81,14 +82,15 @@ approves the merge.
   The required checks are in the repository's `main-guard` ruleset:
 
   ```bash
-  # Take it off, keeping the ruleset as it was:
+  # Take it off, saving the ruleset as it is now. Note the file's name, in case the shell is closed:
+  saved="$(mktemp)" && echo "$saved"
   gh api repos/lukegalea/ash_agent/rulesets/29734755 \
-    --jq '{name, target, enforcement, conditions, bypass_actors, rules}' > main-guard.json
+    --jq '{name, target, enforcement, conditions, bypass_actors, rules}' > "$saved"
   jq '(.rules[] | select(.type == "required_status_checks").parameters.required_status_checks)
-      |= map(select(.context != "independent-review"))' main-guard.json |
+      |= map(select(.context != "independent-review"))' "$saved" |
     gh api -X PUT repos/lukegalea/ash_agent/rulesets/29734755 --input -
-  # Put it back:
-  gh api -X PUT repos/lukegalea/ash_agent/rulesets/29734755 --input main-guard.json
+  # Put it back. This writes the whole ruleset as it was saved, so it undoes changes made to it in between:
+  gh api -X PUT repos/lukegalea/ash_agent/rulesets/29734755 --input "$saved" && rm "$saved"
   ```
 
 The rules are at the top of `.github/independent-review/independent_review.py`. The same script and workflow are in
