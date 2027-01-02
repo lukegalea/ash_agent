@@ -32,7 +32,7 @@ defmodule AshAgent.Preparations.VerifyWith do
 
   use Ash.Resource.Preparation
 
-  alias AshAgent.VerifyWith
+  alias AshAgent.{Storable, VerifyWith}
 
   @impl true
   def supports(_opts), do: [Ash.ActionInput]
@@ -146,12 +146,12 @@ defmodule AshAgent.Preparations.VerifyWith do
       |> case do
         :ok -> "ok"
         {:ok, _} -> "ok"
-        {:error, error} -> "failed: #{VerifyWith.describe(error)}"
+        {:error, error} -> "failed: #{Storable.raised(error)}"
       end
     else
       "failed: #{inspect(input.resource)} has no action #{inspect(action)}"
     end
   rescue
-    error -> "failed: #{Exception.message(error)}"
+    error -> "failed: #{Storable.raised(error)}"
   end
 end
