@@ -626,11 +626,15 @@ end
    its own (`repair_count` and `park_count` start at 0) and its answer is judged by the same done-condition. The ended run is not
    written. A run is continued once: continue the latest continuation to carry on again. A run still under way, a
    cancelled run and a child run are refused. This holds for a run without a mission too. Write a policy for who may
-   continue which run; the run continued is read as the actor. Hosts generate a migration for the column and its
+   continue which run. The run continued is read as the actor, and so are its steps, `input`, `variables` and the
+   invocations whose results are copied: one the person may not read refuses the continuation, so give whoever may
+   `continue` a run read on its steps too. Hosts generate a migration for the column and its
    unique index (`continued_once`).
    A run that completed on its verdict alone was read by nobody. When your application must not go on without a
    person (merging what the run changed, say), have them call `accept` with the digest of what they read, and check
    that `accepted_digest` is the digest of what you are about to use: a missing one, or another, is not an acceptance.
+   The package stores the digest it is given and compares it with nothing, so compute it on the server from what was
+   shown, never take it from a client. A run whose content can no longer be read (its key is gone) is not accepted.
    Never read `verdict` for it, not even `verdict["decision"]`, which names no digest. `accept` takes a `completed` run
    only (`decide` a run under review first), from a person acting as themselves, once: a second is refused, the same
    digest included, so a caller that may ask twice reads `accepted_digest` first. It records `accepted_digest`,

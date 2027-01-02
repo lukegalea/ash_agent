@@ -94,6 +94,9 @@ defmodule AshAgent.SealedTest do
   defp value(record, field), do: record |> reload() |> Journal.value(field, [])
   defp step(run), do: Stepper.step(Run, run.id, machinery())
 
+  defp sealed_column(value),
+    do: value |> :erlang.term_to_binary() |> Vault.seal() |> Base.encode64()
+
   defp act(run, action, input, actor),
     do: run |> reload() |> Ash.Changeset.for_update(action, input, actor: actor) |> Ash.update()
 
@@ -510,6 +513,45 @@ defmodule AshAgent.SealedTest do
       assert {:ok, :failed} = step(run)
       assert %{error_code: "journal_unreadable"} = reload(run)
       assert ScriptedModel.requests() == []
+    end
+  end
+
+  describe "a completed run whose key is gone" do
+    test "is not accepted, nor continued", %{nurse: nurse} do
+      ScriptedModel.script!([answer("one CANARY form")])
+      run = start!(nurse)
+      assert {:ok, :completed} = step(run)
+      Vault.destroy_key()
+
+      assert {:error, error} = act(run, :accept, %{digest: "sha256:1"}, nurse)
+      assert Exception.message(error) =~ "can no longer be read"
+      assert %{status: :completed, accepted_at: nil, accepted_digest: nil} = reload(run)
+
+      assert {:error, _unreadable} =
+               Run
+               |> Ash.Changeset.for_create(:continue, %{run_id: run.id, note: @note},
+                 actor: nurse
+               )
+               |> Ash.create()
+
+      assert [_only_this] = Ash.read!(Run)
+    end
+
+    test "is not accepted when only its answer is left to read", %{nurse: nurse} do
+      run =
+        Ash.Seed.seed!(Run, %{
+          run_key: "only-an-answer",
+          agent_key: @agent,
+          agent_version_id: Ash.UUID.generate(),
+          status: :completed,
+          encrypted_variables: sealed_column(%{}),
+          encrypted_output: sealed_column(%{"value" => "CANARY"})
+        })
+
+      assert value(run, :output) == %{"value" => "CANARY"}
+      Vault.destroy_key()
+      assert {:error, error} = act(run, :accept, %{digest: "sha256:1"}, nurse)
+      assert Exception.message(error) =~ "can no longer be read"
     end
   end
 

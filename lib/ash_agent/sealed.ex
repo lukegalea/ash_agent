@@ -72,13 +72,17 @@ defmodule AshAgent.Sealed do
       else: Ash.Changeset.get_attribute(changeset, field)
   end
 
-  @doc "`records` of `resource` with those of `fields` that are sealed opened."
+  @doc """
+  `records` of `resource` with those of `fields` that are sealed opened, read with `opts`
+  (`tenant`, and the `actor` and `authorize?` of a read made for a person; by default the
+  machinery's).
+  """
   @spec open([Ash.Resource.record()], Ash.Resource.t(), [atom()], keyword()) ::
           {:ok, [Ash.Resource.record()]} | {:error, term()}
   def open(records, resource, fields, opts) do
     case Enum.filter(fields, &sealed?(resource, &1)) do
       [] -> {:ok, records}
-      sealed -> Ash.load(records, sealed, tenant: opts[:tenant], authorize?: false)
+      sealed -> Ash.load(records, sealed, Keyword.merge([authorize?: false], opts))
     end
   end
 

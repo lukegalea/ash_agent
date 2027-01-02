@@ -226,7 +226,8 @@ defmodule AshAgent.Run do
   mission's envelope like any start. A run still under way is refused (one waiting on review is
   decided with `decide`, a paused or parked one resumed), as is a cancelled one and one another run
   started (`AshAgent.Delegation`: continue the run that started it). Who may continue which run
-  is the host's policy; the run continued is read as the actor.
+  is the host's policy; the run continued is read as the actor, and so is everything copied
+  from it: a person who may not read one of its steps is refused.
 
   ## Accepting a run that completed
 
@@ -238,14 +239,19 @@ defmodule AshAgent.Run do
 
   `digest` names what the person read: the host computes it, over the change the run made, and
   compares `accepted_digest` with the digest of what it is about to use. It is required, and the
-  package does not interpret it. The run records `accepted_digest`, `accepted_by` (the person's
-  principal, with string keys) and `accepted_at`, together or not at all. There is only one
-  decision to record, so a run with an `accepted_at` is accepted and one without is not.
+  package does not interpret it: it has no account of its own of what the person read, so it
+  stores the digest the caller sends and compares it with nothing. An `accepted_digest` is the
+  caller's word until the host compares it. Compute it on the server, from what was shown, and
+  never take one a browser or a client sent. The run records `accepted_digest`, `accepted_by` (the
+  person's principal, with string keys) and `accepted_at`, together or not at all. There is only
+  one decision to record, so a run with an `accepted_at` is accepted and one without is not.
 
     * Only a person acting as themselves accepts (`AshAgent.Mission.Person`), as for `decide`.
       Who may is the host's policy.
     * Only a `completed` run is accepted. One waiting on `:review` is decided with `decide`
       first. `decide :accept` completes a run and is not this record: it names no digest.
+    * A run whose `input`, steps or `output` can no longer be read, because the host sealed
+      them and their key is gone, is refused: nobody can have read what they accept.
     * It is recorded once. A second acceptance is refused, of the same digest or another, by the
       same person or another, and so is the later of two at once; no action changes or clears
       it. A caller that may ask twice reads `accepted_digest` first. Work that changed since is

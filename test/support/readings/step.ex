@@ -22,8 +22,25 @@ defmodule AshAgent.Test.Readings.Step do
   end
 
   policies do
+    # Who may write is not what these hosts are for.
+    policy action_type([:create, :update, :action]) do
+      authorize_if always()
+    end
+
     policy action_type(:read) do
       authorize_if expr(visible? == true)
+    end
+  end
+
+  # A `:clerk` reads the row and not this field of it.
+  field_policies do
+    field_policy :parts do
+      forbid_if actor_attribute_equals(:role, :clerk)
+      authorize_if always()
+    end
+
+    field_policy :* do
+      authorize_if always()
     end
   end
 end
