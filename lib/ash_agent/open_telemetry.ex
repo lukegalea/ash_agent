@@ -147,6 +147,8 @@ defmodule AshAgent.OpenTelemetry do
     if outcome in ok_outcomes(kind), do: :ok, else: error(Atom.to_string(outcome))
   end
 
+  def status(_kind, {:error, %AshAgent.Sealed.Error{type: type}}), do: error(type)
+
   def status(_kind, {:error, %{__exception__: true} = exception}),
     do: error(inspect(exception.__struct__))
 

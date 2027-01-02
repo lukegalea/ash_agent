@@ -598,9 +598,36 @@ defmodule AshAgent.SealedTest do
       assert Sealed.error({:down, "CANARY"}, Invocation) == "(not an exception)"
       assert Sealed.error(error, AshAgent.Test.Run) == "CANARY"
       assert Sealed.error(error, AshAgent.Test.Run, []) =~ "** (ArgumentError) CANARY"
-      assert Sealed.result({:error, error}, Run) == {:error, "ArgumentError"}
+
+      assert Sealed.result({:error, {:down, "CANARY"}}, Run) == {:error, :not_an_exception}
       assert Sealed.result({:error, error}, AshAgent.Test.Run) == {:error, error}
       assert Sealed.result({:ok, :completed}, Run) == {:ok, :completed}
+    end
+
+    test "an event names any exception by its type, in one that can always be shown" do
+      errors = [
+        ArgumentError.exception("CANARY"),
+        KeyError.exception(key: "CANARY", term: %{"CANARY" => 1}),
+        %FunctionClauseError{module: __MODULE__, function: :CANARY, arity: 1},
+        Ash.Error.to_error_class([RuntimeError.exception("CANARY")]),
+        Ash.Error.Changes.InvalidArgument.exception(field: :a, message: "CANARY"),
+        %Postgrex.Error{postgres: %{code: :x, message: "CANARY"}},
+        DBConnection.ConnectionError.exception("CANARY"),
+        %Ecto.ConstraintError{type: :unique, constraint: "CANARY", message: "CANARY"},
+        %Ecto.StaleEntryError{message: "CANARY"}
+      ]
+
+      for error <- errors do
+        type = inspect(error.__struct__)
+        assert {:error, %Sealed.Error{type: ^type} = kept} = Sealed.result({:error, error}, Run)
+        assert Exception.message(kept) =~ type
+        refute Exception.format(:error, kept) <> inspect(kept) =~ "CANARY"
+
+        for kind <- [:step, :tool], result <- [error, kept] do
+          assert AshAgent.OpenTelemetry.status(kind, {:error, result}) ==
+                   {:error, %{"error.type" => type}}
+        end
+      end
     end
   end
 

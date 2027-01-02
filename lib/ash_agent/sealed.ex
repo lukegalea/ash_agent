@@ -148,14 +148,19 @@ defmodule AshAgent.Sealed do
   end
 
   @doc """
-  The `result` of a step or of an invocation for a telemetry event: an error is named by its
-  type where the host of `resource` encrypts any content.
+  The `result` of a step or of an invocation for a telemetry event: where the host of `resource`
+  encrypts any content, an `AshAgent.Sealed.Error` that names its type stands for an exception
+  (`AshAgent.OpenTelemetry.status/2` reads the type from it).
   """
   @spec result(term(), Ash.Resource.t()) :: term()
   def result({:error, error} = result, resource),
-    do: if(encrypts?(resource), do: {:error, type(error)}, else: result)
+    do: if(encrypts?(resource), do: {:error, kind(error)}, else: result)
 
   def result(result, _resource), do: result
+
+  defp kind(error) when is_exception(error), do: %AshAgent.Sealed.Error{type: type(error)}
+  defp kind(reason) when is_atom(reason), do: reason
+  defp kind(_term), do: :not_an_exception
 
   defp type(error) when is_exception(error), do: AshAgent.Storable.raised(error)
   defp type(reason) when is_atom(reason), do: inspect(reason)
